@@ -53,6 +53,7 @@ import { stopFakeScreens } from '../voice/fake';
 import { needsTorScreen } from '../voice/policy';
 import { DEFAULT_MEDIA, sanitizeMedia, type MediaPrefs } from '../voice/media';
 import { isLang, t, tc, type Lang } from '../i18n';
+import { emojiPlain } from '../lib/emoji';
 import {
   applyBatch,
   chKey,
@@ -1434,7 +1435,7 @@ export const useStore = create<Store>()((set, get) => {
     setChannelP2p(space, channel, enabled) {
       const client = get().client;
       if (!client) return;
-      const name = findChannel(get().views, space, channel)?.settings.name ?? '';
+      const name = emojiPlain(findChannel(get().views, space, channel)?.settings.name ?? '');
       get().openModal({
         kind: 'confirm',
         title: enabled ? t('P2P 전용으로 바꾸기') : t('Tor로 되돌리기'),

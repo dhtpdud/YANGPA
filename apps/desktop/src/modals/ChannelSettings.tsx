@@ -10,8 +10,10 @@ import { AlertTriangle, Flame, Hash, Link2, MessagesSquare, Trash2, Unlink, Volu
 import { useMemo, useState, type ReactNode } from 'react';
 import type { ChannelKind, ChatTtl, ForumTag, HistoryVisibility, JoinMode, PermissionOverwrite, SecurityLevel } from '../api/types';
 import { AnonIcon, P2pIcon, Toggle } from '../components/common';
+import { EmojiNameInput } from '../components/EmojiPicker';
 import { t, tc } from '../i18n';
 import { ANON_HINT, canSetAnonymous } from '../lib/anon';
+import { emojiPlain, mapOutsideEmoji } from '../lib/emoji';
 import {
   TTL_MAX_SECS,
   TTL_MIN_SECS,
@@ -351,12 +353,11 @@ export function ChannelSettingsModal({
           )}
           <div className="grid2">
             <Field label={t('이름')}>
-              <input
-                className="input"
+              <EmojiNameInput
+                space={space}
                 value={name}
-                maxLength={100}
                 placeholder={kind === 'category' ? t('예: 대화') : t('예: 잡담')}
-                onChange={(e) => setName(kind === 'category' ? e.target.value : e.target.value.replace(/\s+/g, '-').toLowerCase())}
+                onChange={(v) => setName(kind === 'category' ? v : mapOutsideEmoji(v, (s) => s.replace(/\s+/g, '-').toLowerCase()))}
               />
             </Field>
             {parentChoices.length > 0 && (
@@ -366,7 +367,7 @@ export function ChannelSettingsModal({
                   {parentChoices.map(({ c, chain }) => (
                     <option key={c.channel} value={c.channel}>
                       {chain
-                        .map((x) => x.settings.name)
+                        .map((x) => emojiPlain(x.settings.name))
                         .reverse()
                         .join(' › ')}
                     </option>
@@ -582,8 +583,8 @@ export function ChannelSettingsModal({
               {followsParent ? <Link2 size={16} /> : <Unlink size={16} />}
               <span className="grow">
                 {followsParent
-                  ? t('「{name}」 카테고리 권한과 같습니다. 카테고리 권한을 바꾸면 이 채널도 함께 바뀝니다.', { name: parentCat.settings.name })
-                  : t('「{name}」 카테고리 권한과 다릅니다.', { name: parentCat.settings.name })}
+                  ? t('「{name}」 카테고리 권한과 같습니다. 카테고리 권한을 바꾸면 이 채널도 함께 바뀝니다.', { name: emojiPlain(parentCat.settings.name) })
+                  : t('「{name}」 카테고리 권한과 다릅니다.', { name: emojiPlain(parentCat.settings.name) })}
               </span>
               {!followsParent && (
                 <button

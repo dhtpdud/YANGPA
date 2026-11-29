@@ -3,6 +3,7 @@
 
 import { ANONYMOUS_USER, type FriendView, type RateLimitView, type RateScope, type SpaceView, type UploadRate, type UserId } from '../api/types';
 import { t } from '../i18n';
+import { emojiPlain } from './emoji';
 import { ANON_NAME } from './anon';
 import { displayName } from './misc';
 
@@ -90,7 +91,7 @@ export function describeScope(scope: RateScope, ctx: ScopeNames): { kind: string
       return { kind: t('크루'), label: spaceName(scope.space, ctx) };
     case 'channel': {
       const ch = ctx.views[scope.space]?.channels.find((c) => c.channel === scope.channel);
-      return { kind: t('채널'), label: t('#{channel} · {space}', { channel: ch?.settings.name ?? t('알 수 없는 채널'), space: spaceName(scope.space, ctx) }) };
+      return { kind: t('채널'), label: t('#{channel} · {space}', { channel: ch ? emojiPlain(ch.settings.name) : t('알 수 없는 채널'), space: spaceName(scope.space, ctx) }) };
     }
     case 'user':
       return { kind: t('사람'), label: userName(scope.user, ctx) };

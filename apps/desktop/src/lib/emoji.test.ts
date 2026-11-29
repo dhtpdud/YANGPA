@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { emojiPlain, formatEmoji, hasEmoji, isEmojiOnly, parseEmojiLimits, parseEmojiTokens, parseReactionEmoji, validEmojiName } from './emoji';
+import { emojiPlain, formatEmoji, hasEmoji, isEmojiOnly, mapOutsideEmoji, parseEmojiLimits, parseEmojiTokens, parseReactionEmoji, validEmojiName } from './emoji';
 
 describe('커스텀 이모지 표기', () => {
   it('정지·애니메이션 표기를 위치와 함께 찾는다', () => {
@@ -50,6 +50,11 @@ describe('역할 이름 등의 이모지 표기·크루 이모지 한도', () =>
   it('표기를 :이름:으로 바꾼다', () => {
     expect(emojiPlain('운영 <:yangpa:1> 팀 <a:dance:2>')).toBe('운영 :yangpa: 팀 :dance:');
     expect(emojiPlain('보통 이름')).toBe('보통 이름');
+  });
+  it('채널 이름 소문자화는 표기 밖에만 쓴다', () => {
+    const slug = (v: string) => mapOutsideEmoji(v, (s) => s.replace(/\s+/g, '-').toLowerCase());
+    expect(slug('<:Pepe:1>Game News <a:Dance:2>')).toBe('<:Pepe:1>game-news-<a:Dance:2>');
+    expect(slug('일반 채널')).toBe('일반-채널');
   });
 
   it('한도 입력을 읽는다(빈 칸은 한도 없음)', () => {

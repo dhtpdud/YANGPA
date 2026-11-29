@@ -9,12 +9,12 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import { ArrowDown, CloudOff, Hash, Flame, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { ChannelView, GapView, MessageView } from '../api/types';
-import { t } from '../i18n';
+import { t, tn } from '../i18n';
 import { formatDay } from '../lib/format';
 import { gapKey, buildRows, type Row } from '../lib/rows';
 import { cx, hasPerm } from '../lib/misc';
 import { chKey, useStore } from '../store/store';
-import { Spinner } from './common';
+import { EmojiText, Spinner } from './common';
 import { MessageItem } from './MessageItem';
 import { useTrText } from './Translated';
 
@@ -270,7 +270,7 @@ export function MessageList({
         return (
           <div className="ch-start">
             <div className={volatile ? 'ch-start-icon volatile' : 'ch-start-icon'}>{volatile ? <Flame size={34} /> : <Hash size={34} />}</div>
-            <h2>{thread ? t('글타래의 시작') : t('#{name}에 오신 것을 환영합니다', { name: chName })}</h2>
+            <h2>{thread ? t('글타래의 시작') : tn('#{name}에 오신 것을 환영합니다', { name: <EmojiText text={chName} /> })}</h2>
             <p>
               {volatile
                 ? t('이 채널의 메시지는 디스크에 저장되지 않고, 수명이 지나면 모든 참가자 기기에서 지워집니다.')

@@ -22,6 +22,7 @@ import {
 import { useState } from 'react';
 import type { ChannelView, SpaceView } from '../api/types';
 import { t } from '../i18n';
+import { emojiPlain } from '../lib/emoji';
 import { isP2pLocked, leaveEffectText, volatileLifetimeText } from '../lib/channel';
 import { formatDuration, formatExpiresIn, formatTtl } from '../lib/format';
 import { cx, displayName } from '../lib/misc';
@@ -30,7 +31,7 @@ import { viewerAvailable } from '../supporter/viewer';
 import { isNarrow } from '../lib/platform';
 import { chKey, findChannel, useStore } from '../store/store';
 import { CaptureShield } from './CaptureShield';
-import { AnonIcon, Avatar, ChannelIcon, Empty, P2pIcon, ProposeFriendButton, Spinner, VolatileBadge } from './common';
+import { AnonIcon, Avatar, ChannelIcon, EmojiText, Empty, P2pIcon, ProposeFriendButton, Spinner, VolatileBadge } from './common';
 import { Composer } from './Composer';
 import { ForumView } from './ForumView';
 import { MessageList } from './MessageList';
@@ -321,7 +322,9 @@ function FullGate({ channel }: { channel: ChannelView }) {
       <div className="jg-icon">
         <Flame size={40} />
       </div>
-      <h2>#{channel.settings.name}</h2>
+      <h2>
+        #<EmojiText text={channel.settings.name} />
+      </h2>
       <ul className="jg-list">
         <li>{t('상시 참여 인원이 가득 찼습니다(최대 {n}대).', { n: channel.volatile_cap ?? 0 })}</li>
         <li>{t('자리가 나면 자동으로 참여합니다. 그 전에 오간 메시지는 이 기기에 오지 않습니다.')}</li>
@@ -345,7 +348,7 @@ function JoinGate({ space, channel }: { space: string; channel: ChannelView }) {
     <div className="join-gate">
       <div className="jg-icon">{s.security === 'volatile' ? <Flame size={40} /> : <LogIn size={40} />}</div>
       <h2>
-        #<TrText text={s.name} space={space} />
+        #<TrText text={s.name} space={space} emoji />
       </h2>
       <p className="muted jg-topic">
         <TrText text={s.topic} space={space} channel={channel.channel} />
@@ -392,7 +395,10 @@ export function P2pGate({ space, channel }: { space: string; channel: ChannelVie
       <div className="jg-icon p2p">
         <Lock size={36} />
       </div>
-      <h2>{voice ? s.name : `#${s.name}`}</h2>
+      <h2>
+        {!voice && '#'}
+        <EmojiText text={s.name} />
+      </h2>
       <p className="muted row gap-s">
         <P2pIcon /> {t('P2P 전용 채널 · 이 기기는 아직 참가하지 않았습니다')}
       </p>
@@ -518,7 +524,7 @@ export function SpacePane({ space }: { space: SpaceView }) {
       </>
     );
   } else {
-    const placeholder = t('{channel}에 메시지 보내기', { channel: `${volatile ? '🔥 ' : '#'}${chName}` });
+    const placeholder = t('{channel}에 메시지 보내기', { channel: `${volatile ? '🔥 ' : '#'}${emojiPlain(chName)}` });
     body = (
       <>
         {volatile && <VolatileBanner space={space.space} channel={channel} />}

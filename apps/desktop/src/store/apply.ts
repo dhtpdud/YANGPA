@@ -31,6 +31,7 @@ import { subroleResultText, subroleToastKind } from '../supporter/subrole';
 import { isMine, participantUsers } from '../lib/anon';
 import { isP2pLocked } from '../lib/channel';
 import { t } from '../i18n';
+import { emojiPlain } from '../lib/emoji';
 import { upsertSorted } from '../lib/rows';
 
 export interface ChannelMsgs {
@@ -396,7 +397,7 @@ export function applyBatch(s: ApplyState, batch: Notification[]): { patch: Parti
         effects.push({
           type: 'toast',
           kind: 'warn',
-          text: t('#{name}에 온라인 시더가 없습니다. 다른 사람이 오프라인일 때 기록을 못 받을 수 있습니다.', { name: name ?? t('채널') }),
+          text: t('#{name}에 온라인 시더가 없습니다. 다른 사람이 오프라인일 때 기록을 못 받을 수 있습니다.', { name: name ? emojiPlain(name) : t('채널') }),
         });
         break;
       }

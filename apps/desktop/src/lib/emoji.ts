@@ -105,6 +105,17 @@ export function emojiPlain(text: string): string {
   return out;
 }
 
+/** 커스텀 이모지 표기 밖의 글에만 `f`를 씁니다(채널 이름 소문자화가 표기 안 이름을 바꾸지 않게). */
+export function mapOutsideEmoji(text: string, f: (s: string) => string): string {
+  let out = '';
+  let at = 0;
+  for (const k of parseEmojiTokens(text)) {
+    out += f(text.slice(at, k.start)) + text.slice(k.start, k.end);
+    at = k.end;
+  }
+  return out + f(text.slice(at));
+}
+
 /**
  * 이름·별명에 쓸 수 없는 그림 문자(이모지)가 있는지. 뱃지와 헷갈리지 않게 막습니다. 데몬의 `yangpa_core::badge::has_emoji`와
  * 같은 범위입니다(©®™·화살표 같은 글자 기호는 둠).

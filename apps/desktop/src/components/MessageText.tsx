@@ -10,7 +10,7 @@ import { parseMarkdown, type Block, type Inline } from '../lib/markdown';
 import { cx, displayName, roleColor } from '../lib/misc';
 import { isSafeHttpUrl } from '../lib/text';
 import { findChannel, useStore } from '../store/store';
-import { CustomEmoji } from './common';
+import { CustomEmoji, EmojiText } from './common';
 
 interface RenderCtx {
   members: Map<string, MemberView>;
@@ -66,10 +66,10 @@ function RoleTag({ space, id }: { space?: string; id: string }) {
 function ChannelTag({ space, id }: { space?: string; id: string }) {
   const ch = useStore((s) => (space ? findChannel(s.views, space, id) : undefined));
   const open = useStore((s) => s.openChannelLink);
-  if (!space || !ch || ch.settings.kind === 'category') return <span className="mention">#{ch ? ch.settings.name : t('알 수 없는 채널')}</span>;
+  if (!space || !ch || ch.settings.kind === 'category') return <span className="mention">#{ch ? <EmojiText text={ch.settings.name} /> : t('알 수 없는 채널')}</span>;
   return (
     <button type="button" className="mention" onClick={() => open(space, id)}>
-      #{ch.settings.name}
+      #<EmojiText text={ch.settings.name} />
     </button>
   );
 }

@@ -13,7 +13,6 @@ import {
   ImagePlus,
   Plus,
   Shield,
-  SmilePlus,
   Trash2,
   UserX,
 } from 'lucide-react';
@@ -23,7 +22,7 @@ import type { ChannelCoverage, InviteView, Role, RoleId, SeederPolicy } from '..
 import { EVERYONE_ROLE } from '../api/types';
 import type { EmojiLimits } from '../api/types';
 import { Avatar, ChannelIcon, CustomEmoji, EmojiText, NoAddressWarning, Popover, SpaceIcon, Spinner, Toggle, copyText } from '../components/common';
-import { EmojiPicker } from '../components/EmojiPicker';
+import { EmojiNameInput } from '../components/EmojiPicker';
 import { t, tc, tn } from '../i18n';
 import { MAX_EMOJIS, emojiPlain, hasEmoji, parseEmojiLimits, validEmojiName } from '../lib/emoji';
 import { formatBytes, formatFull } from '../lib/format';
@@ -357,7 +356,6 @@ function RoleEditor({ space, role, canManage, onDelete }: { space: string; role:
   const client = useStore((s) => s.client);
   const call = useStore((s) => s.call);
   const [name, setName] = useState(role.name);
-  const [picker, setPicker] = useState<DOMRect | null>(null);
   const [color, setColor] = useState(roleColor(role.color) ?? '#99aab5');
   const [perms, setPerms] = useState<string[]>(permissionNames(role.permissions));
   const display0 = roleDisplayOf(view, role.id);
@@ -397,29 +395,7 @@ function RoleEditor({ space, role, canManage, onDelete }: { space: string; role:
       {!everyone && (
         <div className="grid2">
           <Field label={t('이름')}>
-            <div className="row gap-s">
-              <input className="input grow" value={name} maxLength={100} disabled={!canManage} onChange={(e) => setName(e.target.value)} />
-              <button type="button" className="icon-btn" title={t('이모지 넣기')} disabled={!canManage} onClick={(e) => setPicker(e.currentTarget.getBoundingClientRect())}>
-                <SmilePlus size={18} />
-              </button>
-            </div>
-            {name !== emojiPlain(name) && (
-              <span className="role-chip small role-name-preview">
-                <EmojiText text={name} />
-              </span>
-            )}
-            {picker && (
-              <Popover anchor={picker} onClose={() => setPicker(null)}>
-                <EmojiPicker
-                  space={space}
-                  onPick={(emoji) => {
-                    setPicker(null);
-                    // 100자를 넘으면 넣지 않습니다(잘라 넣으면 표기가 반쯤 깨진 채 저장됨).
-                    setName((n) => (Array.from(n + emoji).length <= 100 ? n + emoji : n));
-                  }}
-                />
-              </Popover>
-            )}
+            <EmojiNameInput space={space} value={name} onChange={setName} disabled={!canManage} previewClass="role-chip small" />
           </Field>
           <Field label={t('색')}>
             <div className="row gap">
@@ -965,7 +941,7 @@ function Seeders({ space }: { space: string }) {
           <AlertTriangle size={16} />
           <span>
             {t('{n}개 채널에 지금 온라인 시더가 없습니다:', { n: zero.length })}{' '}
-            {zero.map((z) => `#${view.channels.find((c) => c.channel === z.channel)?.settings.name ?? '?'}`).join(', ')}
+            {zero.map((z) => `#${emojiPlain(view.channels.find((c) => c.channel === z.channel)?.settings.name ?? '?')}`).join(', ')}
           </span>
         </div>
       )}
@@ -997,7 +973,7 @@ function Seeders({ space }: { space: string }) {
             return (
               <div key={c.channel} className={cx('tr', !volatile && n === 0 && archives === 0 && 'warn-row')}>
                 <ChannelIcon channel={c} />
-                <span className="grow">{c.settings.name}</span>
+                <span className="grow"><EmojiText text={c.settings.name} /></span>
                 {volatile ? (
                   <span className="muted small">
                     <Flame size={12} /> {t('휘발성: 시딩하지 않음')}

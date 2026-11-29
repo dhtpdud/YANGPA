@@ -44,9 +44,9 @@ function TranslatedBody({ text, space, channel, members, me }: BodyProps) {
   );
 }
 
-/** 채널·크루 이름. ‘채널·크루 이름도 번역’을 켠 크루에서만 번역합니다(원문은 툴팁). */
+/** 채널·카테고리·크루 이름(크루 이모지는 그림으로). ‘채널·크루 이름도 번역’을 켠 크루에서만 번역합니다(원문은 툴팁). */
 export function TrName({ text, space }: { text: string; space: SpaceView | undefined }) {
-  return <TrText text={text} space={space?.space} />;
+  return <TrText text={text} space={space?.space} emoji />;
 }
 
 interface TrTextProps {
@@ -54,7 +54,7 @@ interface TrTextProps {
   space: SpaceId | undefined;
   /** 있으면 그 채널의 내용(채널 권한·휘발성 규칙을 따름), 없으면 이름(‘채널·크루 이름도 번역’을 켰을 때만). */
   channel?: ChannelId;
-  /** 커스텀 이모지 표기를 그림으로(역할 이름). */
+  /** 커스텀 이모지 표기를 그림으로(역할·채널 이름). */
   emoji?: boolean;
 }
 

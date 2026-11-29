@@ -9,7 +9,7 @@ import { NO_ATTACH_TEXT, usePendingFiles, type PendingFiles } from '../hooks/att
 import { anonName, isAnonymousMessage, isMine } from '../lib/anon';
 import { isP2pLocked } from '../lib/channel';
 import { t, tn } from '../i18n';
-import { formatEmoji } from '../lib/emoji';
+import { emojiPlain, formatEmoji } from '../lib/emoji';
 import { searchUnicodeEmoji } from '../lib/emojiData';
 import { formatClock } from '../lib/media';
 import { cx, displayName, excerpt, hasPerm, roleColor } from '../lib/misc';
@@ -19,7 +19,7 @@ import { hasChannelPerm } from '../lib/perms';
 import { encodeMentions } from '../lib/text';
 import { chKey, isVolatile, useStore } from '../store/store';
 import { AlignButtons } from './AlignButtons';
-import { Avatar, ChannelIcon, CustomEmoji, Popover, Spinner } from './common';
+import { Avatar, ChannelIcon, CustomEmoji, EmojiText, Popover, Spinner } from './common';
 import { EmojiPicker } from './EmojiPicker';
 import { TypingIndicator } from './TypingIndicator';
 
@@ -174,7 +174,7 @@ export function Composer({
     if (tag && view) {
       const q = tag[2].toLowerCase();
       // 휘발성 채널 ID는 디스크에 남는 다른 채널의 글에 싣지 않습니다.
-      const items = view.channels.filter((c) => c.settings.kind !== 'category' && !isVolatile(c) && c.settings.name.toLowerCase().includes(q)).slice(0, 8);
+      const items = view.channels.filter((c) => c.settings.kind !== 'category' && !isVolatile(c) && emojiPlain(c.settings.name).toLowerCase().includes(q)).slice(0, 8);
       setSuggest(items.length ? { kind: 'channel', start: caret - tag[2].length - 1, items } : null);
       setSel(0);
       return;
@@ -225,7 +225,7 @@ export function Composer({
       pick(`@${displayName(m)}`, `<@${m.user}>`);
     } else if (suggest.kind === 'channel') {
       const c = suggest.items[i];
-      if (c) pick(`#${c.settings.name}`, `<#${c.channel}>`);
+      if (c) pick(`#${emojiPlain(c.settings.name)}`, `<#${c.channel}>`);
     } else {
       const e = suggest.items[i];
       if (e) insertAt(suggest.start, `${e.insert} `);
@@ -273,7 +273,9 @@ export function Composer({
             ? suggest.items.map((c, i) => (
                 <button key={c.channel} type="button" className={cx('suggest-item', i === sel && 'active')} onMouseDown={(e) => e.preventDefault()} onClick={() => accept(i)}>
                   <ChannelIcon channel={c} size={16} />
-                  <span>{c.settings.name}</span>
+                  <span>
+                    <EmojiText text={c.settings.name} />
+                  </span>
                 </button>
               ))
             : suggest.kind === 'mention'

@@ -31,7 +31,7 @@ import { chKey, useStore } from '../store/store';
 import { TOR_CALL_NOTE, isPeerConnected, isTorCall, needsTorScreen } from '../voice/policy';
 import { openPip, pipSupported } from '../voice/pip';
 import type { ContentHint, RxState, ScreenLayer, VoiceSnapshot } from '../voice/session';
-import { Avatar, Spinner } from './common';
+import { Avatar, EmojiText, Spinner } from './common';
 
 function StreamVideo({ stream, muted = true, className }: { stream: MediaStream | undefined; muted?: boolean; className?: string }) {
   const ref = useRef<HTMLVideoElement>(null);
@@ -159,7 +159,9 @@ export function VoiceView({ space, channel }: { space: SpaceView; channel: Chann
         <div className="vl-icon">
           <Volume2 size={40} />
         </div>
-        <h2>{channel.settings.name}</h2>
+        <h2>
+          <EmojiText text={channel.settings.name} />
+        </h2>
         <p className="muted">{people.length ? t('{n}명이 대화 중', { n: people.length }) : t('아직 아무도 없습니다')}</p>
         <div className="vl-people">
           {people.map((p) => (

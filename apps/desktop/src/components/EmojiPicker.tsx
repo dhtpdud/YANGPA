@@ -1,14 +1,14 @@
 // 이모지 고르기: 이 공간의 커스텀 이모지, (공간 설정과 권한이 모두 있으면) 다른 공간 이모지, 유니코드 분류·검색.
 
-import { Search } from 'lucide-react';
+import { Search, SmilePlus } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import type { EmojiView, SpaceView } from '../api/types';
 import { t } from '../i18n';
-import { formatEmoji } from '../lib/emoji';
+import { emojiPlain, formatEmoji } from '../lib/emoji';
 import { EMOJI_CATEGORIES, searchUnicodeEmoji } from '../lib/emojiData';
 import { canUseExternalEmoji, cx } from '../lib/misc';
 import { useStore } from '../store/store';
-import { CustomEmoji } from './common';
+import { CustomEmoji, EmojiText, Popover } from './common';
 
 // 이모지 분류 이름(lib/emojiData.ts는 한국어 원문뿐이라 id로 번역을 고릅니다).
 const CATEGORY_LABELS: Record<string, string> = {
@@ -112,5 +112,48 @@ export function EmojiPicker({ space, onPick }: { space?: string; onPick: (emoji:
         ) : null}
       </div>
     </div>
+  );
+}
+
+/**
+ * 이름 입력란 + 이모지 넣기 버튼 + 그림 미리보기(역할·채널·카테고리 이름). 이름에는 `<:이름:ID>` 표기 그대로 저장합니다.
+ * 이모지는 `onChange`로 넣으니, 입력을 바꾸는 쪽(채널 이름 소문자화 등)은 표기를 건드리지 않게 `mapOutsideEmoji`를 씁니다.
+ */
+export function EmojiNameInput(p: {
+  space: string;
+  value: string;
+  onChange: (v: string) => void;
+  disabled?: boolean;
+  placeholder?: string;
+  /** 미리보기 칸의 class(역할은 역할 칩 모양). */
+  previewClass?: string;
+}) {
+  const [picker, setPicker] = useState<DOMRect | null>(null);
+  return (
+    <>
+      <div className="row gap-s">
+        <input className="input grow" value={p.value} maxLength={100} disabled={p.disabled} placeholder={p.placeholder} onChange={(e) => p.onChange(e.target.value)} />
+        <button type="button" className="icon-btn" title={t('이모지 넣기')} disabled={p.disabled} onClick={(e) => setPicker(e.currentTarget.getBoundingClientRect())}>
+          <SmilePlus size={18} />
+        </button>
+      </div>
+      {p.value !== emojiPlain(p.value) && (
+        <span className={cx('name-emoji-preview', p.previewClass)}>
+          <EmojiText text={p.value} />
+        </span>
+      )}
+      {picker && (
+        <Popover anchor={picker} onClose={() => setPicker(null)}>
+          <EmojiPicker
+            space={p.space}
+            onPick={(emoji) => {
+              setPicker(null);
+              // 100자를 넘으면 넣지 않습니다(잘라 넣으면 표기가 반쯤 깨진 채 저장됨).
+              if (Array.from(p.value + emoji).length <= 100) p.onChange(p.value + emoji);
+            }}
+          />
+        </Popover>
+      )}
+    </>
   );
 }

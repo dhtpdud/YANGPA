@@ -50,6 +50,7 @@ import { useThumbUrl } from '../hooks/media';
 import { loadPins, markPinned, pinBlobs, usePinStore } from '../hooks/pins';
 import { setSharing } from '../hooks/sharing';
 import { t, tc } from '../i18n';
+import { emojiPlain } from '../lib/emoji';
 import { anonName, isAnonymousMessage } from '../lib/anon';
 import { formatBytes, formatFull, formatStamp } from '../lib/format';
 import {
@@ -143,7 +144,7 @@ function useNames(): LibraryNames {
     return {
       crew,
       channel: (space, channel) =>
-        summary.get(space)?.kind === 'space' ? crew(space) : (views[space]?.channels.find((c) => c.channel === channel)?.settings.name ?? t('알 수 없는 채널')),
+        summary.get(space)?.kind === 'space' ? crew(space) : emojiPlain(views[space]?.channels.find((c) => c.channel === channel)?.settings.name ?? t('알 수 없는 채널')),
       author: (f) => {
         const m = f.item.message;
         if (isAnonymousMessage(m)) return anonName(m);

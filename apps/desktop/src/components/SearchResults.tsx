@@ -7,7 +7,7 @@ import { currentLang, t } from '../i18n';
 import { cx } from '../lib/misc';
 import { pageList } from '../lib/search';
 import { SEARCH_PAGE_MAX, SEARCH_PAGE_MIN, useStore } from '../store/store';
-import { Spinner } from './common';
+import { EmojiText, Spinner } from './common';
 import { MessageItem } from './MessageItem';
 
 const num = (n: number) => n.toLocaleString(currentLang());
@@ -84,7 +84,9 @@ export function SearchResults({ space }: { space: SpaceView }) {
                 }
               }}
             >
-              {ch && <div className="sp-ch">#{ch.settings.name}</div>}
+              {ch && <div className="sp-ch">
+                  #<EmojiText text={ch.settings.name} />
+                </div>}
               <MessageItem
                 m={m}
                 grouped={false}

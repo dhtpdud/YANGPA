@@ -30,6 +30,7 @@ import {
 import { useMemo, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import type { ChannelId, ChannelView, SpaceId, SpaceView } from '../api/types';
 import { t, tc } from '../i18n';
+import { emojiPlain } from '../lib/emoji';
 import { ANON_NAME, anonParticipantLabel, isAnonymousUser } from '../lib/anon';
 import type { DropWhere } from '../lib/channel';
 import { formatDuration } from '../lib/format';
@@ -37,7 +38,7 @@ import { cx, displayName, hasPerm } from '../lib/misc';
 import { isMuted, ruleKey } from '../lib/notify';
 import { channelChildren, useStore } from '../store/store';
 import { isPeerConnected } from '../voice/policy';
-import { AnonIcon, Avatar, ChannelIcon, P2pIcon, Popover, Spinner } from './common';
+import { AnonIcon, Avatar, ChannelIcon, EmojiText, P2pIcon, Popover, Spinner } from './common';
 import { MenuButton, MenuSep, NotifyItems, copyId, openPersonMenu } from './menus';
 import { StatusMenu, myDot, myStatusText } from './StatusMenu';
 import { TrName } from './Translated';
@@ -166,7 +167,7 @@ export function ChannelRow({ space, c, active, drag }: { space: SpaceView; c: Ch
           setMenu(new DOMRect(e.clientX, e.clientY, 0, 0));
         }}
       >
-        <button type="button" className="ch-btn" onClick={() => void selectChannel(space.space, c.channel)} title={c.settings.topic || c.settings.name}>
+        <button type="button" className="ch-btn" onClick={() => void selectChannel(space.space, c.channel)} title={c.settings.topic || emojiPlain(c.settings.name)}>
           <ChannelIcon channel={c} />
           {c.p2p && <P2pIcon className="ch-p2p" />}
           {c.anonymous && <AnonIcon className="ch-anon" />}
@@ -573,7 +574,7 @@ export function UserPanel() {
               <Signal size={14} /> {connected ? t('통화 연결됨') : t('연결 중…')}
             </span>
             <span className="up-voice-ch">
-              {vch?.settings.name ?? t('통화')} / {vspace?.kind === 'space' ? '1:1' : vspace?.settings.name}
+              {vch ? <EmojiText text={vch.settings.name} /> : t('통화')} / {vspace?.kind === 'space' ? '1:1' : vspace?.settings.name}
             </span>
           </button>
           <button type="button" className="icon-btn" title={t('연결 끊기')} onClick={() => void leaveVoice()}>

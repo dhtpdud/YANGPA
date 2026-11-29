@@ -5,6 +5,7 @@
 
 import type { AttachmentView, ChannelId, ChannelView, LibraryItem, SpaceId, SpaceSummary } from '../api/types';
 import { t } from '../i18n';
+import { emojiPlain } from '../lib/emoji';
 import { dayKey, formatDay } from '../lib/format';
 import { plainName } from '../lib/text';
 
@@ -413,7 +414,7 @@ export function buildFolders(files: readonly LibraryFile[], spaces: readonly Spa
         } else {
           const cid = id.slice(id.indexOf('/') + 1);
           const ch = lookup(f.space, cid);
-          node = { id, kind: id.startsWith('cat:') ? 'category' : 'channel', label: ch?.settings.name ?? t('알 수 없는 채널'), space: f.space, channel: ch, count: 0, children: [] };
+          node = { id, kind: id.startsWith('cat:') ? 'category' : 'channel', label: ch ? emojiPlain(ch.settings.name) : t('알 수 없는 채널'), space: f.space, channel: ch, count: 0, children: [] };
         }
         nodes.set(id, node);
         parent.children.push(node);

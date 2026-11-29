@@ -3,7 +3,7 @@
 use base64::Engine;
 use yangpa_core::UserId;
 use yangpa_core::body::{MessageBody, ReactionEmoji, Secret32};
-use yangpa_core::emoji::{format_emoji, parse_emoji_tokens};
+use yangpa_core::emoji::{emoji_plain, format_emoji, parse_emoji_tokens};
 use yangpa_core::event::EventHeader;
 use yangpa_core::ids::{ChannelId, ChannelRootId, EventId, RoleId, SpaceId};
 use yangpa_core::model::{Permissions, SpaceKind, SpaceState};
@@ -178,8 +178,8 @@ pub(crate) fn notify_view(node: &Node, space: &SpaceId, rec: &MessageRecord) -> 
     let state = node.space_state(space);
     let title = match state.as_deref() {
         Some(st) if st.kind == SpaceKind::Crew => {
-            let channel = st.channels.get(&rec.channel).map(|c| c.name.as_str());
-            notify_title(&author, &st.settings.name, channel)
+            let channel = st.channels.get(&rec.channel).map(|c| emoji_plain(&c.name));
+            notify_title(&author, &emoji_plain(&st.settings.name), channel.as_deref())
         }
         _ => author.clone(),
     };
@@ -377,7 +377,8 @@ fn notify_text(text: &str, name_of: impl Fn(Tag) -> Option<String>) -> String {
                 } else {
                     '@'
                 });
-                out.push_str(name_of(tag).as_deref().unwrap_or("…"));
+                // 역할·채널 이름에도 이모지 표기가 들어갈 수 있습니다.
+                out.push_str(&name_of(tag).map_or_else(|| "…".to_owned(), |n| emoji_plain(&n)));
                 rest = &tail[end + 1..];
                 continue;
             }

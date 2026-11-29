@@ -4506,7 +4506,7 @@ button.att-peer:hover {
 .emoji-by .avatar {
   flex-shrink: 0;
 }
-.role-name-preview {
+.name-emoji-preview {
   align-self: flex-start;
   margin-top: 6px;
 }

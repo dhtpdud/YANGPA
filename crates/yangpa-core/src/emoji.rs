@@ -71,6 +71,21 @@ pub fn parse_emoji_tokens(text: &str) -> Vec<EmojiToken<'_>> {
     out
 }
 
+/// 커스텀 이모지 표기를 `:이름:`으로 바꾼 글(그림을 넣을 수 없는 OS 알림 등). 앱의 `emojiPlain`과 같습니다.
+pub fn emoji_plain(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for t in parse_emoji_tokens(text) {
+        out.push_str(&text[at..t.range.start]);
+        out.push(':');
+        out.push_str(t.name);
+        out.push(':');
+        at = t.range.end;
+    }
+    out.push_str(&text[at..]);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -90,6 +105,15 @@ mod tests {
         assert_eq!(toks[0].id, id);
         assert!(toks[1].animated);
         assert_eq!(&text[toks[1].range.clone()], "<a:dance:42>");
+    }
+
+    #[test]
+    fn plain() {
+        assert_eq!(
+            emoji_plain("<:양파:1>-잡담 <a:dance:42><x>"),
+            ":양파:-잡담 :dance:<x>"
+        );
+        assert_eq!(emoji_plain("일반"), "일반");
     }
 
     #[test]

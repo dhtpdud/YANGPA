@@ -6,6 +6,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { AiTranslation, ChannelView, SpaceView } from '../api/types';
 import { t } from '../i18n';
 import { trContext, type TrCtx } from '../lib/aiTr';
+import { mapOutsideEmoji } from '../lib/emoji';
 import { useStore } from '../store/store';
 
 /** 한 요청에 넣는 글 수·글자 수(데몬 상한 64개·16000자보다 작게: 응답이 잘리지 않게). */
@@ -160,7 +161,8 @@ export function useTranslated(text: string | undefined, space: SpaceView | undef
   const me = useStore((s) => s.identity?.user);
   const gen = useSyncExternalStore(subscribeGen, () => generation);
   const sep = !channel && text ? slugSep(text) : null;
-  const sent = sep && text ? text.replace(SEP_RUN, ' ') : text;
+  // 이모지 표기(`<:pepe_happy:1>`) 안의 `_`는 풀지 않습니다(풀면 그림이 깨짐).
+  const sent = sep && text ? mapOutsideEmoji(text, (s) => s.replace(SEP_RUN, ' ')) : text;
   const ctx = worth(sent) ? trContext(prefs, space, channel, me) : null;
   const key = ctx ? `${gen}\n${ctx.cacheKey}\n${JSON.stringify(ctx.params)}\n${sent}` : '';
   const [result, setResult] = useState<{ key: string; r: AiTranslation | null } | null>(null);

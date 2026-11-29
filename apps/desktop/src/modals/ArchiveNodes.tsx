@@ -5,8 +5,9 @@
 import { Archive, Plus, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import type { ArchiveView } from '../api/types';
-import { ChannelIcon, Spinner, isPrivateChannel } from '../components/common';
+import { ChannelIcon, EmojiText, Spinner, isPrivateChannel } from '../components/common';
 import { t } from '../i18n';
+import { emojiPlain } from '../lib/emoji';
 import { formatFull } from '../lib/format';
 import { cx, hasPerm } from '../lib/misc';
 import { useStore } from '../store/store';
@@ -40,7 +41,7 @@ export function ArchiveNodes({ space }: { space: string }) {
   const privateChannels = view.channels.filter(
     (c) => isPrivateChannel(c) && c.settings.security !== 'volatile' && c.settings.kind !== 'category' && c.settings.kind !== 'voice',
   );
-  const channelName = (id: string) => view.channels.find((c) => c.channel === id)?.settings.name ?? '?';
+  const channelName = (id: string) => emojiPlain(view.channels.find((c) => c.channel === id)?.settings.name ?? '?');
 
   const designate = async () => {
     if (!client || !url.trim()) return;
@@ -137,7 +138,7 @@ export function ArchiveNodes({ space }: { space: string }) {
                         setPicked(e.target.checked ? [...picked, c.channel] : picked.filter((x) => x !== c.channel))
                       }
                     />
-                    <ChannelIcon channel={c} size={14} /> {c.settings.name}
+                    <ChannelIcon channel={c} size={14} /> <EmojiText text={c.settings.name} />
                   </label>
                 ))}
               </div>

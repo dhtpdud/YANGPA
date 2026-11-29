@@ -19,7 +19,7 @@ import { chKey, useStore } from '../store/store';
 import { Attachment, useMediaSave, useSaveAttachment } from '../components/Attachment';
 import { AudioWave } from './AudioWave';
 import { CaptureShield } from '../components/CaptureShield';
-import { Avatar, Spinner } from '../components/common';
+import { Avatar, EmojiText, Spinner } from '../components/common';
 import { MessageText } from '../components/MessageText';
 
 /** 남은 항목이 이 수 이하면 이전 메시지를 더 읽습니다. */
@@ -345,7 +345,9 @@ export function ContentViewer(props: ViewerProps) {
               <span>{author}</span>
             </button>
           ) : (
-            <span className="vw-title">#{ch?.settings.name}</span>
+            <span className="vw-title">
+              #<EmojiText text={ch?.settings.name ?? ''} />
+            </span>
           )}
           <div className="vw-sub">{sub}</div>
           {item && item.type !== 'text' && item.msg.text.trim() && <div className="vw-caption">{excerpt(item.msg.text, 300)}</div>}

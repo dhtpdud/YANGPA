@@ -5,7 +5,7 @@ import { Ban, Check, Flag, Info, MessageSquare, RefreshCw, UserX } from 'lucide-
 import { useCallback, useEffect, useState } from 'react';
 import { RpcError } from '../api/client';
 import { ANONYMOUS_USER, ErrorCode, type BanView, type MessageView, type ReportAction, type ReportStatus, type ReportView, type SpaceView } from '../api/types';
-import { Avatar, Spinner } from '../components/common';
+import { Avatar, EmojiText, Spinner } from '../components/common';
 import { t, tn } from '../i18n';
 import { ANON_NAME, isAnonymousMessage } from '../lib/anon';
 import { formatFull, formatRelative } from '../lib/format';
@@ -310,7 +310,7 @@ function ReportRow({ space, view, report: r, onDone }: { space: string; view: Sp
           <strong>{displayName(reporter, t('알 수 없는 사용자'))}</strong>
           <span className="muted small">
             {tn('님이 #{channel}의 메시지를 신고 · {when}', {
-              channel: channel?.settings.name ?? '?',
+              channel: <EmojiText text={channel?.settings.name ?? '?'} />,
               when: <span title={formatFull(r.reported_at)}>{formatRelative(r.reported_at)}</span>,
             })}
           </span>
