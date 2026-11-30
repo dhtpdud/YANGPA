@@ -951,10 +951,22 @@ impl Task {
                 }
             }
             SwarmEvent::OutgoingConnectionError {
+                connection_id,
                 peer_id: Some(peer),
                 error,
-                ..
             } => {
+                // PeerId 없이 건 주소 연결이 맺어진 뒤 거절됨(피어당 연결 수 한도 등). 핸드셰이크로 그 주소의 주인이
+                // 확인됐으니 이미 이어진 상대면 그 연결을 씁니다. 여기서 답하지 않으면 부른 쪽이 시간 초과까지 기다립니다.
+                if let Some(tx) = self.addr_dials.remove(&connection_id) {
+                    let r = if matches!(error, DialError::Denied { .. })
+                        && self.swarm.is_connected(&peer)
+                    {
+                        Ok(peer)
+                    } else {
+                        Err(map_dial_error(&error))
+                    };
+                    let _ = tx.send(r);
+                }
                 if self.retry_dial_with_new_port(peer, &error) {
                     return;
                 }

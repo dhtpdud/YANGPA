@@ -1410,7 +1410,7 @@ pub(crate) fn forget_stranger(node: &Arc<Node>, user: &UserId) {
 }
 
 /// 인증을 마친 직후(연결을 건 쪽): 프로필·링크용 주소를 주고받고, 내 다른 기기면 기기 목록·메모를 맞추고, 전하지 못한
-/// 친구 삭제를 전합니다.
+/// 친구 삭제·크루 탈퇴를 전합니다.
 pub(crate) fn on_authenticated(node: &Arc<Node>, peer: PeerId, user: UserId, device: DeviceId) {
     crate::supporter::share_to(node, peer, user);
     crate::badges::on_authed(node, peer, user, device);
@@ -1426,18 +1426,23 @@ pub(crate) fn on_authenticated(node: &Arc<Node>, peer: PeerId, user: UserId, dev
             notes::sync_with(&node, peer, device).await;
         }
         friends::deliver_leaves(&node, peer, &user).await;
+        crate::crews::deliver_leaves(&node, peer, &user, &device).await;
     });
 }
 
-/// 상대가 건 인증을 받아 준 직후(받은 쪽): 전하지 못한 친구 삭제를 전합니다. 프로필 교환은 건 쪽이 합니다.
+/// 상대가 건 인증을 받아 준 직후(받은 쪽): 전하지 못한 친구 삭제·크루 탈퇴를 전합니다. 프로필 교환은 건 쪽이 합니다.
 pub(crate) fn on_auth_accepted(node: &Arc<Node>, peer: PeerId, user: UserId) {
     crate::supporter::share_to(node, peer, user);
-    if let Some((_, device)) = node.peers.identity_of(&peer) {
+    let device = node.peers.identity_of(&peer).map(|(_, d)| d);
+    if let Some(device) = device {
         crate::badges::on_authed(node, peer, user, device);
     }
     crate::cards::on_peer(node);
     node.spawn_detached(move |node| async move {
         friends::deliver_leaves(&node, peer, &user).await;
+        if let Some(device) = device {
+            crate::crews::deliver_leaves(&node, peer, &user, &device).await;
+        }
     });
 }
 

@@ -1070,8 +1070,9 @@ pub(crate) fn round_locked(node: &Arc<Node>, l: &Locked<'_>, space: SpaceId) -> 
             .get(g)
             .map(|t| t.seq())
             .or_else(|| table.covers.get(g).map(|c| c.seq()));
+        // 사슬 끝을 모를 때(`tip_seq` 0)도 기다립니다: 비공개 그룹 밖에서 확정 기기가 되면 그 그룹 스트림이 없어 0으로
+        // 보이는데, 그대로 새 그룹을 내면 옛 그룹과 같은 순번 1로 갈라져 옛 키로 쓴 글을 새 확정 기기가 못 엽니다.
         if table_seq.is_none()
-            && tip_seq > 0
             && node
                 .keygroup
                 .received

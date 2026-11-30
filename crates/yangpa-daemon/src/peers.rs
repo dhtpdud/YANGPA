@@ -328,6 +328,7 @@ fn is_trusted(node: &Node, peer: &PeerId, auth: &PeerAuth) -> bool {
         .is_some_and(|f| f.is_active())
         || friends::has_outgoing_request(node, &auth.user)
         || friends::has_pending_leave(node, &auth.user)
+        || crews::has_pending_leave(node, &auth.user, &auth.device)
         || crews::trusted_for_join(node, peer, &auth.user)
         || crate::archive::trusts(node, &auth.user, &auth.device)
 }

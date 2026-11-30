@@ -792,8 +792,10 @@ fn maybe_handover(
     let target = state.committer;
     node.spawn_detached(move |node| async move {
         // 확정 기기 변경을 낸 직후라 새 확정 기기가 아직 그 변경을 받지 못했으면 거절합니다(받는 쪽은 그때 나와 따라잡기를
-        // 돌림). 그 기기가 공개 끝으로 이어받기 전(`key_handover_wait`) 안에서 간격을 늘려 가며 다시 보냅니다.
-        let deadline = Instant::now() + node.cfg.key_handover_wait;
+        // 돌림). 넘길 까닭이 남은 동안 간격을 늘려 가며 다시 보냅니다: 다음 상태 변화가 없을 수 있어 짧게 멈추면 이
+        // 기기는 낡은 표를 계속 들고, 새 확정 기기는 공개 끝으로 이어받은 표로 전체 재키합니다(늦게 닿아도 받는 쪽이 온전한
+        // 표로 바꿈). 주기 점검(`sync_interval`)이 다시 부를 때까지만.
+        let deadline = Instant::now() + node.cfg.sync_interval;
         let mut delay = Duration::from_millis(250);
         loop {
             match send_handover(&node, space, &table, &to).await {
@@ -1176,8 +1178,10 @@ pub(crate) async fn receive_handover(
     if !on_chain(&table) {
         return YpResponse::error(WireErrorCode::BadRequest, "내 크루 사슬 끝과 다른 표");
     }
-    if committer::load_table(node, &space).is_some_and(|t| on_chain(&t)) {
-        // 이미 사슬 끝과 맞는 표가 있으면 덮어쓰지 않습니다(같은 넘기기를 다시 받았거나 내가 이어 낸 표).
+    if committer::load_table(node, &space).is_some_and(|t| on_chain(&t) && !t.crew.is_recovering())
+    {
+        // 이미 사슬 끝과 맞는 표가 있으면 덮어쓰지 않습니다(같은 넘기기를 다시 받았거나 내가 이어 낸 표). 기다림이 끝나
+        // 공개 끝으로 이어받은 표(비밀을 몰라 다음 작업이 전체 재키)는 늦게 온 온전한 표로 바꿉니다.
         drop(l);
         return YpResponse::Ok;
     }

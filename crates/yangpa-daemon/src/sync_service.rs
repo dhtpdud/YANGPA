@@ -959,6 +959,11 @@ pub(crate) async fn handle_push(
     }
     // 직접 전파는 공간 활동으로 셉니다(휴면이면 깨움). gossip은 세지 않습니다.
     policy::on_push(node, &space);
+    let key_groups: HashSet<EventId> = events
+        .iter()
+        .filter(|e| matches!(e.header.stream(), StreamId::KeyGroup(_)))
+        .map(SignedEvent::id)
+        .collect();
     match ingest::ingest_live(node, space, events, peer).await {
         Ok(r) => {
             if !r.throttled.is_empty() {
@@ -968,7 +973,9 @@ pub(crate) async fn handle_push(
                     "작성 기기 속도 제한으로 받은 상태 이벤트를 버림(따라잡기로 받음)"
                 );
             }
-            if r.missing_parents || r.held > 0 {
+            // 지금 상태로 거부한 키 그룹 갱신도 따라잡습니다: 보낸 멤버는 내가 아직 받지 못한 역할·채널을 보고 보냈을 수
+            // 있습니다. 따라잡기는 공간 스트림부터 맞춘 뒤 키 그룹을 받아, 안 하면 주기 따라잡기까지 멈춥니다.
+            if r.missing_parents || r.held > 0 || r.has_rejected_by_state(&key_groups) {
                 spawn_pull(node, space, peer, Pull::Gap);
             }
             YpResponse::Ok

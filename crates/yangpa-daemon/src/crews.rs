@@ -752,6 +752,8 @@ pub(crate) async fn join(node: &Arc<Node>, url: &str) -> Result<(SpaceId, bool)>
     };
     // 받아 준 노드가 응답 직후 보내는 인증(Auth)을 받아 줄 수 있게 요청 전에 남깁니다.
     remember_join(node, &space, &pending)?;
+    // 다시 들어가면 예전에 못 전한 탈퇴가 나중에 닿아 다시 내보내지 않게 버립니다.
+    let _ = node.store.delete_setting(&leaving_key(&space));
     reach(node, peer, &link.contact).await;
     let redeem = async {
         let auth = PeerAuth::create(
@@ -996,16 +998,16 @@ pub(crate) async fn deliver_now(
         .count()
 }
 
-/// 크루에서 나갑니다. 멤버면 `MemberLeave`를 발행하고, 다른 멤버 노드 하나 이상이 받은 것을 확인한 뒤에만 이
-/// 기기의 공간 데이터를 지웁니다(아무도 못 받으면 내 기기가 크루 키 그룹에서 빠지지 않으므로). 이미 멤버가 아니면(추방됐거나
-/// 전에 나가기를 부른 뒤 전하지 못함) 남은 탈퇴 이벤트를 다시 전해 보고 지웁니다. 해산한 크루면 해산한 소유자만 해산
-/// 이벤트를 다시 전하고(멤버는 해산을 이미 받음) 지웁니다.
+/// 크루에서 나가고 이 기기의 공간 데이터를 바로 지웁니다. 멤버면 `MemberLeave`를 발행해 다른 멤버 노드에 전해 보고,
+/// 아무도 못 받으면 다음에 그 멤버 기기와 인증될 때 전하게 남깁니다([`deliver_leaves`]. 전해져야 내 기기가 크루 키
+/// 그룹에서 빠짐). 이미 멤버가 아니면(추방됐거나 예전 빌드에서 전하지 못함) 남은 탈퇴 이벤트를, 해산한 크루면 해산한
+/// 소유자만 해산 이벤트를 같은 식으로 다시 전합니다(멤버는 해산을 이미 받음).
 pub(crate) async fn leave(node: &Arc<Node>, space: SpaceId, state: &SpaceState) -> Result<()> {
     let me = node.me()?;
     let user = me.user();
     if state.disbanded {
         let ev = my_last_event(node, &space, &user, EventKind::CrewDisband)?;
-        return deliver_then_purge(node, space, state, ev, DISBAND_UNSENT).await;
+        return deliver_then_purge(node, space, state, ev, None).await;
     }
     let leave_ev = if state.is_member(&user) {
         if state.owner == user {
@@ -1018,33 +1020,27 @@ pub(crate) async fn leave(node: &Arc<Node>, space: SpaceId, state: &SpaceState) 
     } else {
         my_last_event(node, &space, &user, EventKind::MemberLeave)?
     };
-    deliver_then_purge(
-        node,
-        space,
-        state,
-        leave_ev,
-        "탈퇴를 아직 다른 멤버에게 전하지 못했습니다. 멤버 노드와 연결된 뒤 다시 부르세요",
-    )
-    .await
+    deliver_then_purge(node, space, state, leave_ev, None).await
 }
 
 const DISBAND_UNSENT: &str =
     "해산을 아직 다른 멤버에게 전하지 못했습니다. 멤버 노드와 연결된 뒤 나가기로 다시 전하세요";
 
-/// 크루를 해산합니다(소유자 확인은 API가). 나가기처럼 다른 멤버 노드 하나 이상이 받은 뒤에만 이 기기의 데이터를
-/// 지웁니다. 못 전하면 해산한 채 남고, 나가기가 해산 이벤트를 다시 전합니다.
+/// 크루를 해산합니다(소유자 확인은 API가). 다른 멤버 노드 하나 이상이 받은 뒤에만 이 기기의 데이터를 지웁니다.
+/// 못 전하면 해산한 채 남고, 나가기가 해산 이벤트를 다시 전합니다(그때도 못 전하면 남겨 두고 지움).
 pub(crate) async fn disband(node: &Arc<Node>, space: SpaceId, state: &SpaceState) -> Result<()> {
     let ev = author::publish(node, space, None, &EventBody::CrewDisband, KeyChoice::State).await?;
-    deliver_then_purge(node, space, state, Some(ev), DISBAND_UNSENT).await
+    deliver_then_purge(node, space, state, Some(ev), Some(DISBAND_UNSENT)).await
 }
 
-/// 다른 멤버가 있으면 `ev`를 하나 이상의 멤버 노드에 전한 뒤에만(못 전하면 `unsent` 오류) 이 기기의 공간 데이터를 지웁니다.
+/// 다른 멤버가 있으면 `ev`를 멤버 노드에 바로 전해 보고 이 기기의 공간 데이터를 지웁니다. 아무도 못 받으면 `unsent`가
+/// 있으면 그 오류로 멈추고(지우지 않음), 없으면 다음에 멤버 기기와 인증될 때 전하게 남깁니다.
 async fn deliver_then_purge(
     node: &Arc<Node>,
     space: SpaceId,
     state: &SpaceState,
     ev: Option<SignedEvent>,
-    unsent: &str,
+    unsent: Option<&str>,
 ) -> Result<()> {
     if let Some(ev) = ev {
         let user = node.me()?.user();
@@ -1052,11 +1048,122 @@ async fn deliver_then_purge(
             .space_state(&space)
             .unwrap_or_else(|| Arc::new(state.clone()));
         let others = st.members.keys().any(|u| *u != user);
-        if others && deliver_now(node, space, &st, vec![ev]).await == 0 {
-            return Err(Error::Network(unsent.into()));
+        if others && deliver_now(node, space, &st, vec![ev.clone()]).await == 0 {
+            if let Some(unsent) = unsent {
+                return Err(Error::Network(unsent.into()));
+            }
+            // 지우기 전에 남깁니다(사이에 꺼져도 다음에 전하도록).
+            remember_leaving(node, space, &st, ev)?;
         }
     }
     purge_local(node, &space).await
+}
+
+// 나가며 아무 멤버 노드에도 전하지 못한 탈퇴(·해산) 이벤트. 공간은 이미 지웠으므로 이벤트와 전할 멤버 기기를 따로
+// 남기고, 그 기기가 인증되면 전합니다(친구 삭제의 `friends::Leaving`과 같은 방식).
+const LEAVING_PREFIX: &str = "crew.leaving.";
+/// 이 기간 안에 전하지 못한 탈퇴는 포기합니다(그동안만 그 멤버 기기의 인증을 받아 줌).
+const LEAVING_EXPIRY_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+/// 남길 멤버 기기 수 상한.
+const LEAVING_MAX_DEVICES: usize = 64;
+
+#[derive(Serialize, Deserialize)]
+struct Leaving {
+    space: SpaceId,
+    event: SignedEvent,
+    devices: Vec<(UserId, DeviceId)>,
+    at: Timestamp,
+}
+
+fn leaving_key(space: &SpaceId) -> String {
+    format!("{LEAVING_PREFIX}{space}")
+}
+
+fn remember_leaving(
+    node: &Node,
+    space: SpaceId,
+    st: &SpaceState,
+    event: SignedEvent,
+) -> Result<()> {
+    let mine = node.me()?.device_id();
+    let mut devices: Vec<(UserId, DeviceId)> = st
+        .members
+        .keys()
+        .flat_map(|u| st.member_active_devices(u).map(|d| (*u, d.device)))
+        .filter(|(_, d)| *d != mine)
+        .collect();
+    // 확정 기기(나를 그룹에서 빼는 키 갱신을 냄)와 소유자 기기를 앞에 둡니다.
+    devices.sort_by_key(|(u, d)| (*d != st.committer, *u != st.owner));
+    // shortcut: 큰 크루는 앞의 64대에만 남김(받은 멤버가 평소 동기화로 퍼뜨림). 그 기기들이 다 사라진 크루가 문제 되면 늘릴 것.
+    devices.truncate(LEAVING_MAX_DEVICES);
+    let l = Leaving {
+        space,
+        event,
+        devices,
+        at: Timestamp::now(),
+    };
+    node.store.put_setting(&leaving_key(&space), &l)?;
+    Ok(())
+}
+
+/// 아직 전하지 못한 탈퇴 기록들. 기한이 지난 것은 지웁니다.
+fn pending_leaves(node: &Node) -> Vec<(String, Leaving)> {
+    let now = Timestamp::now().0;
+    let rows = node
+        .store
+        .settings_with_prefix(LEAVING_PREFIX)
+        .unwrap_or_default();
+    rows.into_iter()
+        .filter_map(|(k, v)| match serde_json::from_value::<Leaving>(v) {
+            Ok(l) if l.at.0.saturating_add(LEAVING_EXPIRY_MS) >= now => Some((k, l)),
+            _ => {
+                let _ = node.store.delete_setting(&k);
+                None
+            }
+        })
+        .collect()
+}
+
+/// 이 기기에 전할 탈퇴가 남았는지(`peers::is_trusted`: 공간을 지워 멤버로는 믿을 근거가 없으므로).
+pub(crate) fn has_pending_leave(node: &Node, user: &UserId, device: &DeviceId) -> bool {
+    pending_leaves(node)
+        .iter()
+        .any(|(_, l)| l.devices.contains(&(*user, *device)))
+}
+
+/// 인증된 멤버 기기에 남은 탈퇴를 전합니다(`identity::on_authenticated`·`on_auth_accepted`). 받으면(이미 나를 멤버로
+/// 보지 않아도) 그 기록을 지웁니다. 받은 멤버가 평소 동기화로 나머지에게 퍼뜨립니다.
+pub(crate) async fn deliver_leaves(
+    node: &Arc<Node>,
+    peer: PeerId,
+    user: &UserId,
+    device: &DeviceId,
+) {
+    for (key, l) in pending_leaves(node) {
+        if !l.devices.contains(&(*user, *device)) {
+            continue;
+        }
+        let req = YpRequest::PushEvents {
+            space: l.space,
+            events: vec![l.event],
+        };
+        match identity::request_after_auth(node, peer, req).await {
+            Ok(
+                YpResponse::Ok
+                | YpResponse::Error {
+                    code: WireErrorCode::NotMember,
+                    ..
+                },
+            ) => {
+                let _ = node.store.delete_setting(&key);
+                debug!("남은 크루 탈퇴를 전함");
+                // 전하려고 연결한 사이 다시 받은 프로필·기기 목록.
+                identity::forget_stranger(node, user);
+            }
+            Ok(_) => {}
+            Err(e) => debug!(error = %e, "크루 탈퇴 전달 실패(다음 인증 때 다시)"),
+        }
+    }
 }
 
 /// 저장소에 남은 내 그 종류 상태 이벤트(가장 나중 것).

@@ -1419,6 +1419,37 @@ async fn leave_removes_member_everywhere_and_purges_local_data() {
     sees_text(&b, space, channel, "C 없이").await;
 }
 
+/// 다른 멤버가 모두 꺼져 있어도 나가기는 바로 지웁니다. 못 전한 탈퇴는 남겨 두었다가 멤버가 다시 켜져 연결되면 전하고
+/// (공간을 지운 C도 그 멤버의 인증을 받아 줌), 받은 멤버가 나머지에게 퍼뜨립니다.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn leave_while_members_offline_purges_now_and_delivers_later() {
+    let cl = Cluster::new();
+    let (mut a, mut b, mut c, space, _channel) = three_member_crew(&cl).await;
+    let a_dev = testkit::device_id(&a.node).unwrap();
+    a.shutdown().await;
+    b.shutdown().await;
+    c.ok::<m::CrewLeave>(SpaceParams { space }).await;
+    assert!(!testkit::known_spaces(&c.node).contains(&space));
+    // 다시 켜도(메모리의 전파 대기열은 사라짐) 남긴 기록으로 전합니다.
+    c.restart().await;
+    assert!(
+        testkit::has_pending_crew_leave(&c.node, &a.user(), &a_dev),
+        "아무도 못 받은 탈퇴를 남김"
+    );
+
+    a.start_again().await;
+    b.start_again().await;
+    connect_both(&a, &c).await;
+    wait_member(&a, space, c.user(), false).await;
+    eventually("전한 탈퇴 기록을 지움", || async {
+        (!testkit::has_pending_crew_leave(&c.node, &a.user(), &a_dev)).then_some(())
+    })
+    .await;
+    connect_both(&a, &b).await;
+    wait_member(&b, space, c.user(), false).await;
+    assert!(!testkit::known_spaces(&c.node).contains(&space));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn disband_ends_crew_for_all_and_leave_purges() {
     let cl = Cluster::new();

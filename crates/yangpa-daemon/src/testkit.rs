@@ -1345,6 +1345,11 @@ pub fn has_pending_leave(node: &Node, user: &UserId) -> bool {
     crate::friends::has_pending_leave(node, user)
 }
 
+/// 이 멤버 기기에 전할 크루 탈퇴가 남았는지.
+pub fn has_pending_crew_leave(node: &Node, user: &UserId, device: &DeviceId) -> bool {
+    crate::crews::has_pending_leave(node, user, device)
+}
+
 /// 받아들였지만 아직 상태가 없는 공간인지.
 pub fn is_adopting(node: &Node, space: &SpaceId, from: &UserId) -> bool {
     crate::identity::is_adopting(node, space, from)

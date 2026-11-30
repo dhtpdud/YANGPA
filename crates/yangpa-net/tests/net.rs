@@ -792,6 +792,42 @@ async fn penalize_disconnects_and_bans() {
     );
 }
 
+/// 이미 이어진 상대의 주소로 `dial_addr`를 다시 걸었는데 새 연결이 연결 수 한도로 거절되면, 시간 초과까지 기다리지
+/// 않고 이어져 있는 그 상대를 돌려준다(친구가 보낸 짧은 초대 링크를 열면 onion을 다시 걸어 시간 초과로 멈추던 일).
+#[tokio::test]
+async fn dial_addr_denied_by_limit_returns_connected_peer() {
+    // QUIC은 한 소켓에서 같은 상대에게 연결을 여럿 엽니다(TCP는 포트 재사용 때문에 두 번째 연결이 막힘).
+    let quic = |c: &mut NetConfig| {
+        c.listen = vec![
+            "/ip4/127.0.0.1/tcp/0".parse().unwrap(),
+            "/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap(),
+        ];
+    };
+    // 전체 한도 1: 두 번째 연결은 맺어진 뒤 거절됩니다(피어당 한도와 같은 길).
+    let a = node(default_responder(), |c| {
+        quic(c);
+        c.max_connections = 1;
+    })
+    .await;
+    let b = node(default_responder(), quic).await;
+    let b_quic =
+        b.h.status()
+            .await
+            .listen_addrs
+            .into_iter()
+            .find(|a| a.to_string().contains("/quic-v1"))
+            .expect("QUIC 수신 주소");
+    assert_eq!(a.h.dial_addr(b_quic.clone()).await, Ok(b.peer));
+    let again = tokio::time::timeout(Duration::from_secs(5), a.h.dial_addr(b_quic))
+        .await
+        .expect("거절된 연결을 시간 초과까지 기다리면 안 됨");
+    assert_eq!(again, Ok(b.peer));
+    assert_eq!(
+        a.h.request(b.peer, YpRequest::Ping).await.unwrap(),
+        YpResponse::Pong
+    );
+}
+
 #[tokio::test]
 async fn relay_reservation_gives_link_safe_address() {
     // r: 공인 주소를 아는 릴레이 서버. 릴레이는 확인된 외부 주소가 있어야 예약을 받으므로 미리 정한 포트로 띄웁니다.
