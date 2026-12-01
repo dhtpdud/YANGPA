@@ -156,6 +156,8 @@ GUI·CLI·MCP 서버가 모두 이 API를 씁니다. 원격 접근은 기본 비
   (`Range`, 받은 양이 늘지 않은 시도가 6번 이어지면 `network`). 진행·끝은 `update.progress`. 이름이 그 꼴이 아니면 `-32602`, 이미 받는
   중이면 그대로 둠. `direct`(기본 false)면 목록·서명·파일을 모두 Tor 대신 일반 인터넷으로 받음(GitHub가 이 기기의 IP를 봄, 연결 시도마다 30초).
   서명·SHA-256 확인은 같고, Tor 받기가 실패해도 저절로 직접 연결로 바꾸지 않음. 데몬이 뜰 때 `updates/`를 지움
+- `update.cancel() → {}` (owner) — 받는 중이면 멈추고 `updates/`를 지움. 끝은 `update.progress`(`error: cancelled`). 받는 중이
+  아니면 아무것도 하지 않음
 
 ### AI 번역
 내 AI API 프로필로, 또는 크루가 역할에 내준 프로필로 글을 번역합니다. 규칙은 protocol.md "AI 번역 프로필", decisions.md "AI 번역".
@@ -919,6 +921,6 @@ IP만 보임), 아무도 신뢰하지 않으면 Tor입니다. 크루 신뢰는 �
 | `device.synced` | `{}` — 연결된 기기의 첫 동기화가 끝남(`identity.get`의 `first_syncing`이 꺼짐) |
 | `supporter.updated` | `{error?}` — 후원 확인 상태가 바뀌었거나 로그인이 끝났음(`supporter.status`로 다시 읽음). 로그인 실패면 `error`: `denied`(거절)·`expired`(시간 초과)·`creator`(크리에이터 본인 계정이라 버림)·`network`(확인 실패)·`failed`. 공간에 묶이지 않음 |
 | `subrole.updated` | `{space?, result}` — 크루 구독자 역할의 크리에이터 연결(`space` 없음)이나 구독 증명(`space` 있음)이 끝났음. `result`: `linked`(크리에이터 연결)·`granted`(역할 받음)·`not_subscribed`·`pending`(맡은 기기가 아직 확인 중)·`invalid`(증명이 틀림)·`unreachable`(맡은 기기에 닿지 못함)·`denied`·`expired`·`no_campaign`·`too_wide`(계정 확인보다 넓은 권한이 열리는 계정이라 보내지 않음)·`relink`(이 기기의 Patreon 크리에이터 연결로 후원 목록을 읽지 못함)·`network`·`failed` |
-| `update.progress` | `{version, done, total, ready?, error?}` — `update.download` 진행(바이트, 0.5초마다). `ready`면 서명·SHA-256을 확인하고 다 받음. 실패면 `error`: `unsigned`(서명 없는 릴리스이거나 목록에 없음)·`network`·`hash`(SHA-256 불일치)·`failed`(디스크). 공간에 묶이지 않음 |
+| `update.progress` | `{version, done, total, ready?, error?}` — `update.download` 진행(바이트, 0.5초마다). `ready`면 서명·SHA-256을 확인하고 다 받음. 실패면 `error`: `unsigned`(서명 없는 릴리스이거나 목록에 없음)·`network`·`hash`(SHA-256 불일치)·`failed`(디스크)·`cancelled`(`update.cancel`로 멈춤). 공간에 묶이지 않음 |
 | `device.wiped` | `{}` — 이 기기가 다른 기기에서 폐기됐거나 `identity.delete`로 로컬 데이터를 모두 지웠음(신원 없음, 네트워크 설정만 남음) |
 | `checkpoint.alert` | `{space, kind}` — 상태 체크포인트 경보(protocol.md "상태 체크포인트"). `kind`: `conflict`(같은 순번에 서명이 맞는 다른 체크포인트가 보임: 정한 규칙으로 한쪽을 따르지만 소유자 기기가 갈라졌거나 탈취됐을 수 있음), `equivocation`(같은 기기가 같은 순번에 둘을 씀), `fallback`(체크포인트로 들어온 상태가 다른 출처와 다르거나 확인되지 않아 버리고 처음부터 따라잡는 중). 겨룬 체크포인트 하나에 한 번. 공간 제한 토큰에는 그 공간 것만 |

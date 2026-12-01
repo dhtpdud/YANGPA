@@ -376,6 +376,8 @@ export interface Actions {
   checkUpdate(manual?: boolean): Promise<void>;
   /** 새 판 파일을 받습니다(`direct`면 Tor 대신 일반 인터넷). 앱 안에서 설치할 수 없는 설치본이면 릴리스 페이지를 엽니다. */
   downloadUpdate(direct: boolean): Promise<void>;
+  /** 받는 중인 새 판 파일 받기를 멈춥니다(`update.cancel`). */
+  cancelUpdate(): Promise<void>;
   /** 받은 새 판을 설치합니다(앱이 끝나거나 다시 시작할 수 있음). */
   installUpdate(): Promise<void>;
   dismissUpdate(): void;
@@ -688,7 +690,9 @@ export const useStore = create<Store>()((set, get) => {
       case 'updateProgress': {
         const u = get().update;
         if (u?.latest !== e.version) break;
-        set({ update: { latest: u.latest, progress: { done: e.done, total: e.total }, ready: e.ready, error: e.error, dismissed: u.dismissed } });
+        // 멈춘 받기는 오류가 아니라 받기 전으로 돌아갑니다.
+        if (e.error === 'cancelled') set({ update: { latest: u.latest, dismissed: u.dismissed } });
+        else set({ update: { latest: u.latest, progress: { done: e.done, total: e.total }, ready: e.ready, error: e.error, dismissed: u.dismissed } });
         break;
       }
       case 'badges':
@@ -1107,6 +1111,12 @@ export const useStore = create<Store>()((set, get) => {
       set({ update: { latest: u.latest, progress: { done: 0, total: 0 } } });
       const ok = await get().call(c.call('update.download', { version: u.latest, asset: `YANGPA_${u.latest}_${target.suffix}`, direct }));
       if (ok === undefined) set({ update: { latest: u.latest } });
+    },
+    async cancelUpdate() {
+      const { client: c, update: u } = get();
+      if (!c || !u) return;
+      // 데몬이 그사이 다시 떠 받기가 없었어도 화면은 받기 전으로 돌립니다.
+      if ((await get().call(c.call('update.cancel', {}))) !== undefined) set({ update: { latest: u.latest, dismissed: u.dismissed } });
     },
     async installUpdate() {
       const { client: c, update: u } = get();

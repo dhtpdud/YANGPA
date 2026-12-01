@@ -705,6 +705,16 @@ describe('앱 업데이트', () => {
     expect(openExternal).not.toHaveBeenCalled();
   });
 
+  it('받기를 멈추면 받기 전으로 돌아가고, 데몬의 멈춤 알림은 효과로 넘긴다', async () => {
+    const call = vi.fn(async () => ({}));
+    useStore.setState({ client: { call } as unknown as ApiClient, update: { latest: '1.2.0', progress: { done: 5, total: 10 }, dismissed: true } });
+    await useStore.getState().cancelUpdate();
+    expect(call).toHaveBeenCalledWith('update.cancel', {});
+    expect(useStore.getState().update).toEqual({ latest: '1.2.0', dismissed: true });
+    const { effects } = applyBatch(useStore.getState(), [{ type: 'update.progress', version: '1.2.0', done: 0, total: 0, error: 'cancelled' }]);
+    expect(effects).toEqual([{ type: 'updateProgress', version: '1.2.0', done: 0, total: 0, ready: false, error: 'cancelled' }]);
+  });
+
   it('앱 안에서 설치할 수 없는 설치본(Android·개발 빌드)은 릴리스 페이지를 연다', async () => {
     const call = vi.fn(async () => ({}));
     const openExternal = vi.fn(async () => undefined);

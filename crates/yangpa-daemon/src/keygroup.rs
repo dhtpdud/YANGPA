@@ -135,6 +135,8 @@ pub(crate) struct KeyGroupState {
     flush: Notify,
     /// 확정 기기 표 캐시(잠긴 키 저장소의 비밀값을 매 바퀴 풀지 않게).
     pub(crate) tables: Mutex<HashMap<SpaceId, committer::Table>>,
+    /// 표를 버린 횟수: 저장소에서 읽는 사이 버린 표를 캐시에 다시 넣지 않게 합니다(`committer::load_table`).
+    pub(crate) table_drops: std::sync::atomic::AtomicU64,
     /// 다음 바퀴에 크루 전체 재키를 할 공간(보유 기기를 그룹에서 빼야 함 등).
     pub(crate) force_full: Mutex<HashSet<SpaceId>>,
     /// 지금 크루 상태 키(크루 사슬 끝을 적용한 상태에서 나온 것). 상태 이벤트를 쓸 때 씁니다.
@@ -195,6 +197,7 @@ impl Default for KeyGroupState {
             urgent: Mutex::default(),
             flush: Notify::new(),
             tables: Mutex::default(),
+            table_drops: std::sync::atomic::AtomicU64::new(0),
             force_full: Mutex::default(),
             current: Mutex::default(),
             committer_since: Mutex::default(),

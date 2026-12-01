@@ -831,6 +831,11 @@ pub fn catch_up_idle(node: &Node) -> bool {
     crate::sync_service::catch_up_idle(node)
 }
 
+/// 이 공간의 따라잡기가 도는 중인지.
+pub fn catching_up(node: &Node, space: &SpaceId) -> bool {
+    crate::sync_service::catching_up(node, space)
+}
+
 /// 셋째 멤버가 든 크루에 내 프로필·뱃지를 다 실었는지(실을 때 내는 상태 이벤트가 끝났는지).
 pub fn cards_settled(node: &Node, space: SpaceId) -> bool {
     node.space_state(&space)

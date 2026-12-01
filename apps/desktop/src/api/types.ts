@@ -1140,7 +1140,7 @@ export interface UpdateInfo {
   newer: boolean;
 }
 /** 업데이트 파일을 받지 못한 까닭: 서명 없는 릴리스·연결·SHA-256 불일치·디스크. */
-export type UpdateError = 'unsigned' | 'network' | 'hash' | 'failed';
+export type UpdateError = 'unsigned' | 'network' | 'hash' | 'failed' | 'cancelled';
 export interface StatusResult {
   identity?: UserId;
   device?: DeviceId;
@@ -1371,6 +1371,8 @@ export interface Methods {
   'subrole.sellapp': [{ space: SpaceId; key: string }, Empty];
   'update.check': [Empty, UpdateInfo];
   'update.download': [{ version: string; asset: string; direct?: boolean }, Empty];
+  /** 받는 중이면 멈춤(끝은 `update.progress`의 `error: 'cancelled'`). */
+  'update.cancel': [Empty, Empty];
   'presence.get': [Empty, PresenceView];
   'ai.profiles': [Empty, AiProfileView[]];
   /** 내 AI 프로필 만들기(`id` 없음)·고치기. `key`가 없으면 저장된 키를 그대로 둠. */

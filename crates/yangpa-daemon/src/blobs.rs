@@ -5,7 +5,8 @@
 //! - [`link_previews`]: 보내는 쪽 링크 미리보기(`preview`).
 //! - [`import_profile_image`], [`profile_image_key`]: `profile.set`의 이미지와 서명된 프로필에 실을 키.
 //! - [`is_downloaded`]: 메시지 보기의 `downloaded`.
-//! - [`on_message_applied`]: 메시지가 보기 행에 들어간 뒤(어느 메시지의 블롭인지 기록, 자동 내려받기 판단).
+//! - [`note_attachments`], [`on_message_applied`]: 메시지를 보기 행에 넣기 전(어느 메시지의 블롭인지 기록)과 넣은 뒤
+//!   (자동 내려받기 판단).
 //! - [`handle_request`]: 들어온 `BlobManifest`·`BlobHave`·`BlobChunk`(`serve`).
 //! - [`import_bytes`]: 메모리의 바이트를 블롭으로(B1의 공간 이모지).
 //! - [`import_space_image`]: 크루 아이콘 이미지 → 그 공간의 블롭과 키(키는 `SpaceSettings::icon_key`에 실림).
@@ -1082,12 +1083,10 @@ pub(crate) fn is_downloaded(node: &Node, blob: &BlobId) -> bool {
         .is_some_and(|s| s.complete)
 }
 
-/// 메시지가 보기 행에 들어간 뒤: 첨부마다 실은 메시지를 기록하고(제공 검사), 받을지 정합니다.
-///
-/// 자동으로 받는 조건: 다른 기기가 보낸 첨부, 휴면이 아닌 공간, 피어 설정의 종류·자동 다운로드 한도 안.
-/// 내가 열지 않은 크루 채널이면 그 채널을 열 때까지 미룹니다(보지 않은 채널의 파일을 쌓아 두지 않게).
-pub(crate) fn on_message_applied(
-    node: &Arc<Node>,
+/// 메시지를 보기 행에 넣기 전: 첨부마다 실은 메시지를 기록합니다(제공 검사·`blob.fetch`의 쓰임 검사). 넣은 뒤에
+/// 기록하면 메시지를 본 직후의 `blob.fetch`가 "쓰이지 않는 블롭"으로 거절될 수 있습니다.
+pub(crate) fn note_attachments(
+    node: &Node,
     space: &SpaceId,
     channel: &ChannelId,
     id: &EventId,
@@ -1098,10 +1097,10 @@ pub(crate) fn on_message_applied(
         return;
     }
     // 휘발성 채널은 적용 경로가 따로라 여기 오지 않지만, 혹시 와도 디스크(설정 표)에 아무것도 남기지 않습니다.
-    let Some(state) = node.space_state(space) else {
-        return;
-    };
-    if state.channels.get(channel).is_none_or(|c| c.is_volatile()) {
+    if node
+        .space_state(space)
+        .is_none_or(|s| s.channels.get(channel).is_none_or(|c| c.is_volatile()))
+    {
         return;
     }
     for a in &body.attachments {
@@ -1117,6 +1116,29 @@ pub(crate) fn on_message_applied(
         if let Err(e) = add_ref(node, &a.blob, &a.key, r) {
             debug!(blob = %a.blob.short(), error = %e, "첨부 기록 실패");
         }
+    }
+}
+
+/// 메시지가 보기 행에 들어간 뒤: 첨부를 받을지 정합니다(기록은 [`note_attachments`]가 먼저).
+///
+/// 자동으로 받는 조건: 다른 기기가 보낸 첨부, 휴면이 아닌 공간, 피어 설정의 종류·자동 다운로드 한도 안.
+/// 내가 열지 않은 크루 채널이면 그 채널을 열 때까지 미룹니다(보지 않은 채널의 파일을 쌓아 두지 않게).
+pub(crate) fn on_message_applied(
+    node: &Arc<Node>,
+    space: &SpaceId,
+    channel: &ChannelId,
+    id: &EventId,
+    header: &EventHeader,
+    body: &MessageBody,
+) {
+    if body.attachments.is_empty() {
+        return;
+    }
+    let Some(state) = node.space_state(space) else {
+        return;
+    };
+    if state.channels.get(channel).is_none_or(|c| c.is_volatile()) {
+        return;
     }
     let Ok(me) = node.me() else { return };
     // 차단한 사용자·기기의 첨부는 자동으로 받지 않습니다(모더레이션).

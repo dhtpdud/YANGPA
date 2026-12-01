@@ -1040,6 +1040,11 @@ pub(crate) fn catch_up_idle(node: &Node) -> bool {
     node.sync.running.lock().is_empty()
 }
 
+/// 이 공간의 따라잡기가 도는 중인지(시험용).
+pub(crate) fn catching_up(node: &Node, space: &SpaceId) -> bool {
+    node.sync.running.lock().keys().any(|(s, _)| s == space)
+}
+
 /// 한 (공간, 피어) 따라잡기(제한 없음). 이미 도는 중이면 끝난 뒤 한 번 더 돕니다.
 pub(crate) fn spawn_catch_up(node: &Arc<Node>, space: SpaceId, peer: PeerId) {
     spawn_pull(node, space, peer, Pull::Full);
@@ -1142,7 +1147,12 @@ async fn catch_up(node: &Arc<Node>, space: SpaceId, peer: PeerId, pull: Pull) ->
     let wanted = crate::chantopics::sync_filter(node, &space, &state, &index);
     let mut refused = false;
     for (c, ch) in &state.channels {
-        if ch.is_volatile() || state.is_p2p(c) || !wanted(c) {
+        // 도는 사이 휴면이 된 공간의 글은 깨어날 때 받습니다(휴면 직전에 시작한 따라잡기·그 다시 돌기가 계속 받지 않게).
+        if ch.is_volatile()
+            || state.is_p2p(c)
+            || !wanted(c)
+            || policy::is_marked_dormant(node, &space)
+        {
             continue;
         }
         if let Err(e) = sync_stream(node, space, peer, StreamId::Channel(*c), pull).await {

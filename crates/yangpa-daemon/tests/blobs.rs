@@ -994,6 +994,11 @@ async fn dormant_crew_is_skipped_until_opened() {
         testkit::blobs::is_dormant(&b.node, &crew).then_some(())
     })
     .await;
+    // 휴면 직전에 시작한 크루 따라잡기가 끝난 뒤에 씁니다(이미 A에게 보낸 채널 요청은 A가 늦게 답하면 새 글을 담음).
+    eventually("B의 크루 따라잡기가 끝남", || async {
+        (!testkit::catching_up(&b.node, &crew)).then_some(())
+    })
+    .await;
     // A가 전파 없이 씁니다. 휴면인 B의 크루는 가져오지 않고, 1:1 스페이스는 열지 않아도 주기 따라잡기로 가져옵니다.
     let evs = testkit::send_unpropagated(&a.node, crew, channel, "잠든 사이에")
         .await

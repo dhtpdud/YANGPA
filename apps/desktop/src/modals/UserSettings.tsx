@@ -1292,6 +1292,7 @@ function UpdateSection() {
   const checkUpdate = useStore((s) => s.checkUpdate);
   const downloadUpdate = useStore((s) => s.downloadUpdate);
   const installUpdate = useStore((s) => s.installUpdate);
+  const cancelUpdate = useStore((s) => s.cancelUpdate);
   const [busy, setBusy] = useState(false);
   // 앱 안에서 받지 못하는 설치본(Android 등)은 시스템 브라우저로 릴리스 페이지를 열 뿐이라 Tor 받기를 보이지 않습니다.
   const [inApp, setInApp] = useState(false);
@@ -1348,13 +1349,18 @@ function UpdateSection() {
               <button type="button" className="btn primary" disabled={busy} onClick={run(installUpdate)}>
                 {t('업데이트 설치')}
               </button>
+            ) : downloading ? (
+              // 데몬이 답하지 않아도 화면을 되돌릴 수 있게 막지 않습니다.
+              <button type="button" className="btn" onClick={() => void cancelUpdate()}>
+                {t('다운로드 중단')}
+              </button>
             ) : (
               <>
-                <button type="button" className="btn primary" disabled={busy || downloading} onClick={run(() => downloadUpdate(true))}>
+                <button type="button" className="btn primary" disabled={busy} onClick={run(() => downloadUpdate(true))}>
                   {t('업데이트 받기')}
                 </button>
                 {inApp && (
-                  <button type="button" className="btn" disabled={busy || downloading} onClick={run(() => downloadUpdate(false))}>
+                  <button type="button" className="btn" disabled={busy} onClick={run(() => downloadUpdate(false))}>
                     {t('업데이트 받기(Tor)')}
                   </button>
                 )}

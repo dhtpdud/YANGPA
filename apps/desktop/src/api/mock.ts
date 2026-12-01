@@ -1631,6 +1631,7 @@ export class MockBackend {
       case 'update.check':
         return { current: '0.1.0-mock', latest: '0.1.0-mock', newer: false };
       case 'update.download':
+      case 'update.cancel':
         return {};
       case 'system.status':
         return {

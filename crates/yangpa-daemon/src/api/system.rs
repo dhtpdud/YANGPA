@@ -72,6 +72,15 @@ pub(crate) async fn update_check(
     crate::update::check(node).await
 }
 
+pub(crate) async fn update_cancel(
+    node: &Arc<Node>,
+    _ctx: &CallCtx,
+    _p: P<m::UpdateCancel>,
+) -> R<m::UpdateCancel> {
+    crate::update::cancel(node);
+    Ok(super::empty())
+}
+
 pub(crate) async fn update_download(
     node: &Arc<Node>,
     _ctx: &CallCtx,

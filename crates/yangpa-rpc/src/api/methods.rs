@@ -106,6 +106,8 @@ api_methods! {
     UpdateCheck = "update.check" [Owner, Global] (Empty) -> UpdateInfo;
     /// 받기를 시작합니다(`direct`면 Tor 대신 일반 인터넷). 진행과 끝은 `update.progress` 알림.
     UpdateDownload = "update.download" [Owner, Global, human_only] (UpdateDownloadParams) -> Empty;
+    /// 받는 중이면 멈추고 받던 파일을 지웁니다. 끝은 `update.progress`(`error: cancelled`).
+    UpdateCancel = "update.cancel" [Owner, Global] (Empty) -> Empty;
 
     // AI 번역. 내 API 키로 비용이 나가므로 앱(소유자 토큰)만 씁니다.
     AiProfiles = "ai.profiles" [Owner, Global] (Empty) -> Vec<AiProfileView>;

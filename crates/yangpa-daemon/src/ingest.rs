@@ -1890,6 +1890,9 @@ impl Cx<'_> {
                     },
                 )?;
                 rec.mentions_me = mentions_me;
+                if let Some(channel) = h.channel {
+                    blobs::note_attachments(self.node, &self.space, &channel, &id, &h, &m);
+                }
                 self.node.store.insert_events_with_views(&[pe], &[rec])?;
                 self.note_parents(&ev)?;
                 self.wake(Need::Target(id));
@@ -1909,6 +1912,9 @@ impl Cx<'_> {
                         forum: Some(ForumMeta { title, tags }),
                     },
                 )?;
+                if let (Some(channel), Some(first)) = (h.channel, &attachments) {
+                    blobs::note_attachments(self.node, &self.space, &channel, &id, &h, first);
+                }
                 self.node.store.insert_events_with_views(&[pe], &[rec])?;
                 self.note_parents(&ev)?;
                 self.wake(Need::Target(id));

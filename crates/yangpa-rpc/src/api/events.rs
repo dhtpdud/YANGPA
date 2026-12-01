@@ -182,7 +182,7 @@ pub enum Notification {
         result: String,
     },
     /// 업데이트 파일 받는 중(`update.download`). `ready`면 서명·SHA-256을 확인하고 다 받았고, 실패면 `error`
-    /// (`unsigned`·`network`·`hash`·`failed`).
+    /// (`unsigned`·`network`·`hash`·`failed`, `update.cancel`로 멈췄으면 `cancelled`).
     #[serde(rename = "update.progress")]
     UpdateProgress {
         version: String,

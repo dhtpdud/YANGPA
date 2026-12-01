@@ -8,14 +8,16 @@
 //! 받기: 서명한 `SHA256SUMS.txt`와 `.sig`를 먼저 받아 확인하고, 그 목록에 있는 그 판의 파일만 데이터 폴더 `updates/`에
 //! `.part`로 받아 SHA-256이 맞을 때만 제 이름으로 바꿉니다. 목록·서명도 같은 폴더에 두어 앱이 설치 직전에 다시
 //! 확인합니다(앱 `update.rs`). 진행은 `update.progress` 알림으로 보냅니다. 데몬이 뜰 때 지난 파일을 지웁니다.
+//! 받는 중에 `update.cancel`이 오면 받기를 멈추고 받던 파일을 지웁니다.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+use tokio::sync::watch;
 use tracing::{debug, info, warn};
 use url::Url;
 use yangpa_core::release::{self, REPO, SUMS, SUMS_SIG};
@@ -59,8 +61,33 @@ const DIR: &str = "updates";
 
 #[derive(Default)]
 pub(crate) struct UpdateState {
-    /// 받는 중(한 번에 하나).
-    busy: AtomicBool,
+    /// 받는 중이면 그 받기를 멈추는 신호(한 번에 하나). 멈춘 받기가 파일을 다 지울 때까지 남겨, 그사이 새 받기가
+    /// 같은 폴더를 쓰지 못하게 합니다.
+    running: Mutex<Option<watch::Sender<bool>>>,
+}
+
+impl UpdateState {
+    /// 받기를 맡습니다. 이미 받는 중이면 `None`.
+    fn begin(&self) -> Option<watch::Receiver<bool>> {
+        let mut running = self.running.lock();
+        if running.is_some() {
+            return None;
+        }
+        let (stop, stopped) = watch::channel(false);
+        *running = Some(stop);
+        Some(stopped)
+    }
+
+    /// 받는 중이면 멈추라고 알립니다.
+    fn cancel(&self) {
+        if let Some(stop) = self.running.lock().as_ref() {
+            stop.send_replace(true);
+        }
+    }
+
+    fn end(&self) {
+        self.running.lock().take();
+    }
 }
 
 fn dir(node: &Node) -> PathBuf {
@@ -129,17 +156,28 @@ pub(crate) fn download(node: &Arc<Node>, p: UpdateDownloadParams) -> Result<(), 
             "릴리스 파일 이름이 올바르지 않습니다",
         ));
     }
-    if node.update.busy.swap(true, Ordering::AcqRel) {
+    let Some(mut stopped) = node.update.begin() else {
         return Ok(());
-    }
+    };
     let node = node.clone();
     tokio::spawn(async move {
-        let r = fetch(&node, &p).await;
-        node.update.busy.store(false, Ordering::Release);
+        let r = tokio::select! {
+            r = fetch(&node, &p) => r,
+            _ = stopped.wait_for(|stop| *stop) => Err("cancelled"),
+        };
+        if r == Err("cancelled") {
+            // 받던 `.part`를 지웁니다. 아직 닫히지 않아 못 지우면 다음 받기나 데몬 시작 때 지웁니다.
+            let _ = tokio::fs::remove_dir_all(dir(&node)).await;
+        }
+        node.update.end();
         match r {
             Ok(total) => {
                 info!("업데이트 파일을 받았습니다");
                 publish(&node, &p.version, total, total, true, None);
+            }
+            Err("cancelled") => {
+                info!("업데이트 파일 받기를 멈췄습니다");
+                publish(&node, &p.version, 0, 0, false, Some("cancelled"));
             }
             Err(reason) => {
                 warn!(reason, "업데이트 파일을 받지 못했습니다");
@@ -148,6 +186,11 @@ pub(crate) fn download(node: &Arc<Node>, p: UpdateDownloadParams) -> Result<(), 
         }
     });
     Ok(())
+}
+
+/// 받는 중이면 멈춥니다(끝은 `update.progress`의 `cancelled`). 받는 중이 아니면 아무것도 하지 않습니다.
+pub(crate) fn cancel(node: &Node) {
+    node.update.cancel();
 }
 
 fn publish(node: &Node, version: &str, done: u64, total: u64, ready: bool, error: Option<&str>) {
@@ -164,7 +207,7 @@ fn allowed(u: &Url) -> bool {
     u.host_str().is_some_and(|h| HOSTS.contains(&h))
 }
 
-/// 받은 크기. 실패하면 까닭 코드(`unsigned`·`network`·`hash`·`failed`, 앱이 문구로 바꿈).
+/// 받은 크기. 실패하면 까닭 코드(`unsigned`·`network`·`hash`·`failed`, 멈추면 `cancelled`. 앱이 문구로 바꿈).
 async fn fetch(node: &Arc<Node>, p: &UpdateDownloadParams) -> Result<u64, &'static str> {
     let base = format!(
         "https://github.com/{REPO}/releases/download/v{}/",
@@ -372,6 +415,21 @@ mod tests {
         ] {
             assert_eq!(tag_version(&bad), None, "{bad}");
         }
+    }
+
+    #[tokio::test]
+    async fn cancel_stops_only_the_running_download() {
+        let s = UpdateState::default();
+        s.cancel(); // 받는 중이 아니면 아무 일도 없음
+        let mut first = s.begin().expect("첫 받기");
+        assert!(s.begin().is_none(), "한 번에 하나");
+        s.cancel();
+        first.wait_for(|stop| *stop).await.expect("멈춤 신호");
+        // 멈춘 받기가 정리를 마치기 전에는 새 받기를 맡지 않음.
+        assert!(s.begin().is_none());
+        s.end();
+        let next = s.begin().expect("다음 받기");
+        assert!(!*next.borrow(), "지난 멈춤이 다음 받기에 남지 않음");
     }
 
     #[test]

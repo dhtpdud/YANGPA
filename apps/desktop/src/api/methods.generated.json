@@ -235,6 +235,13 @@
     {
       "destructive": "no",
       "human_only": false,
+      "name": "update.cancel",
+      "scope": "owner",
+      "space": "global"
+    },
+    {
+      "destructive": "no",
+      "human_only": false,
       "name": "ai.profiles",
       "scope": "owner",
       "space": "global"

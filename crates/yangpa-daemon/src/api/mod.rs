@@ -170,6 +170,7 @@ routes! {
     SystemShutdown => system::shutdown,
     UpdateCheck => system::update_check,
     UpdateDownload => system::update_download,
+    UpdateCancel => system::update_cancel,
     NetStatusGet => system::net_status,
     NetPeers => system::net_peers,
     EventsSubscribe => system::events_subscribe,

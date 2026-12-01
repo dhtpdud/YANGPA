@@ -37,6 +37,7 @@ const METHOD_KEYS: Record<MethodName, true> = {
   'subrole.sellapp': true,
   'update.check': true,
   'update.download': true,
+  'update.cancel': true,
   'presence.get': true,
   'ai.profiles': true,
   'ai.save_profile': true,

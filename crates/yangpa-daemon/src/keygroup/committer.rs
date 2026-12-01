@@ -17,6 +17,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -336,8 +337,13 @@ pub(crate) fn load_table(node: &Node, space: &SpaceId) -> Option<Table> {
     if let Some(t) = node.keygroup.tables.lock().get(space) {
         return Some(t.clone());
     }
+    let drops = node.keygroup.table_drops.load(Ordering::SeqCst);
     let t = load_stored(node, space)?;
-    node.keygroup.tables.lock().insert(*space, t.clone());
+    let mut tables = node.keygroup.tables.lock();
+    // 읽는 사이 표를 버렸으면 캐시에 넣지 않습니다: 지우기 전 행을 읽은 표가 캐시에 남아 버린 표가 살아남았습니다.
+    if node.keygroup.table_drops.load(Ordering::SeqCst) == drops {
+        tables.insert(*space, t.clone());
+    }
     Some(t)
 }
 
@@ -530,9 +536,13 @@ pub(crate) fn merge_groups(
 }
 
 pub(crate) fn drop_table(node: &Node, space: &SpaceId) {
+    node.keygroup.table_drops.fetch_add(1, Ordering::SeqCst);
     node.keygroup.tables.lock().remove(space);
     node.keygroup.last_round.lock().remove(space);
     let _ = keys::delete_table_rows(node, space);
+    // 지우는 사이 읽기 시작해 캐시에 넣은 표도 버립니다(그 읽기는 위 횟수가 바뀐 것을 못 봤을 수 있음).
+    node.keygroup.table_drops.fetch_add(1, Ordering::SeqCst);
+    node.keygroup.tables.lock().remove(space);
 }
 
 /// 시험 도구: 저장된 표 행 (그룹, 칸, 바이트). 크루가 맨 앞.
