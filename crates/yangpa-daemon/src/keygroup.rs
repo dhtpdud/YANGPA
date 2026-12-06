@@ -704,6 +704,19 @@ pub(crate) async fn wait_rotation(node: &Arc<Node>, space: SpaceId, channel: Cha
     true
 }
 
+/// 크루 키에 아직 반영되지 않은 제거가 있는지(크루 빚·전체 재키 요구, 시작 직후 요약이 아직 없음). 크루 문을 바꿀 때
+/// 쫓겨난 사람이 가진 상태 키로 새 시드를 암호화하지 않게 봅니다(`door::rotate_after_removal`).
+pub(crate) fn crew_removal_pending(node: &Node, space: &SpaceId) -> bool {
+    match summary(node, space) {
+        None => false,
+        Some(None) => true,
+        Some(Some(s)) => {
+            s.kv.as_ref()
+                .is_some_and(|kv| !kv.crew.debt.is_empty() || kv.crew.rekey_required)
+        }
+    }
+}
+
 /// `space.get`의 `key_rotation_pending`: 옛 키로 보낸 뒤 아직 제거가 반영되지 않음.
 pub(crate) fn key_rotation_pending(node: &Node, space: &SpaceId) -> bool {
     if !node.keygroup.rotation_pending.lock().contains(space) {

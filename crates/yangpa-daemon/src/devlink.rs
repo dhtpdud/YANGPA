@@ -5,11 +5,13 @@
 //!    주소와 Tor를 함께 걸어 먼저 닿는 길을 씁니다(같은 망이면 Tor를 기다리지 않음).
 //! 3. 양쪽 화면에 같은 6자리 번호가 뜨고, 사람이 내 기기에서 승인합니다([`decide`]).
 //! 4. 내 기기가 새 기기를 목록에 더해 공동 서명해 알린 뒤, 시드·목록·프로필을 새 기기의 상자 키로 봉인합니다.
-//! 5. 새 기기는 승인을 물어 보다가 받으면 신원을 설치하고, 내 기기로 인증해 공간을 받습니다.
+//! 5. 새 기기는 승인을 물어 보다가 받으면 신원을 설치하고, 내 기기로 인증해 공간을 받습니다. 승인을 직접 연결로 받았으면
+//!    그 연결로 먼저 P2P 인증해 받고(`p2p::learn_linked`), Tor 인증은 뒤에서 따로 겁니다.
 //!
 //! 시드는 파일이나 문구로 기기 밖에 나가지 않습니다. 토큰은 한 요청에만 쓰이고 비교할 번호가 다르면 사람이 거절합니다.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use futures::future::Either;
@@ -42,9 +44,14 @@ const LINK_TTL: Duration = Duration::from_secs(10 * 60);
 const POLL_EVERY: Duration = Duration::from_secs(1);
 /// 기기 이름 상한(남의 화면에 뜨므로 긴 글로 채우지 못하게).
 pub(crate) const MAX_NAME: usize = 100;
-/// 승인 뒤 쓰던 기기에 Tor로 인증을 거는 횟수와 그 사이 기다림(직접으로 연결했으면 Tor는 이때 처음 쓰일 수 있음).
-const FIRST_AUTH_TRIES: usize = 5;
+/// 승인 뒤 쓰던 기기에 Tor로 인증을 거는 시간(직접으로 연결했으면 Tor는 이때 처음 쓰일 수 있음). 갓 켠 Tor는 몇 분 동안
+/// 랑데부를 잇지 못하기도 해서(시도마다 걸기 상한 120초를 다 씀) 횟수가 아니라 시간으로 셉니다. 첫 동기화도 이만큼 기다립니다.
+pub(crate) const FIRST_AUTH_WINDOW: Duration = Duration::from_secs(30 * 60);
+/// 시도 뒤 쉼. 처음 [`FIRST_AUTH_QUICK`]번 뒤로는 시도의 시작을 [`FIRST_AUTH_EVERY`]씩 띄웁니다(바로 실패하는 동안 onion을
+/// 쉴 새 없이 찾지 않게).
 const FIRST_AUTH_GAP: Duration = Duration::from_secs(5);
+const FIRST_AUTH_QUICK: u32 = 5;
+const FIRST_AUTH_EVERY: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 pub(crate) struct DeviceLinkState {
@@ -54,6 +61,8 @@ pub(crate) struct DeviceLinkState {
     granted: Mutex<Vec<Granted>>,
     /// 이 새 기기가 기다리는 연결의 토큰. 비면 그만둔 것입니다.
     joining: Mutex<Option<LinkToken>>,
+    /// 시험용: 승인 뒤 첫 인증을 걸지 않음(Tor가 아직 준비되지 않은 새 기기 흉내).
+    skip_first_auth: AtomicBool,
 }
 
 struct Offer {
@@ -81,6 +90,8 @@ enum Answer {
 struct Granted {
     token: LinkToken,
     peer: PeerId,
+    /// 승인한 새 기기.
+    device: DeviceId,
     until: Instant,
     /// 봉인한 [`DeviceLinkGrant`].
     sealed: Vec<u8>,
@@ -191,6 +202,11 @@ pub(crate) fn expire(node: &Node) {
     }
 }
 
+/// 시험용: 승인 뒤 첫 인증을 걸지 않게 합니다.
+pub(crate) fn skip_first_auth(node: &Node) {
+    node.devlink.skip_first_auth.store(true, Ordering::Relaxed);
+}
+
 /// 사람의 판단. 승인이면 새 기기를 내 목록에 넣은 뒤 봉인한 묶음을 답으로 둡니다. 링크는 여기서 끝납니다.
 pub(crate) async fn decide(node: &Arc<Node>, approve: bool) -> ShownResult<()> {
     let (token, peer, entry) = {
@@ -212,6 +228,7 @@ pub(crate) async fn decide(node: &Arc<Node>, approve: bool) -> ShownResult<()> {
         r.answer = Answer::Approving;
         (token, r.peer, r.entry.clone())
     };
+    let device = entry.device;
     let sealed = seal_grant(node, entry);
     let mut offer = node.devlink.offer.lock();
     let sealed = match sealed {
@@ -232,6 +249,7 @@ pub(crate) async fn decide(node: &Arc<Node>, approve: bool) -> ShownResult<()> {
     granted.push(Granted {
         token,
         peer,
+        device,
         until: now + LINK_TTL,
         sealed,
     });
@@ -331,6 +349,17 @@ pub(crate) fn handle_poll(node: &Node, peer: PeerId, token: LinkToken) -> YpResp
         Answer::Waiting | Answer::Approving => YpResponse::DeviceLinkOpened { nonce: r.nonce },
         Answer::Rejected => YpResponse::error(WireErrorCode::Forbidden, "거절됨"),
     }
+}
+
+/// 이 노드가 이 토큰으로 받아 가는 승인 묶음의 새 기기.
+pub(crate) fn granted_device(node: &Node, peer: PeerId, token: &LinkToken) -> Option<DeviceId> {
+    let now = Instant::now();
+    node.devlink
+        .granted
+        .lock()
+        .iter()
+        .find(|g| same_token(&g.token, token) && g.peer == peer && g.until > now)
+        .map(|g| g.device)
 }
 
 // ───────────── 새 기기 쪽 ─────────────
@@ -488,7 +517,7 @@ async fn wait_grant(
         match route.net.request(route.peer, poll).await {
             Ok(YpResponse::DeviceLinkOpened { .. }) => {}
             Ok(YpResponse::DeviceLinkGrant(sealed)) => {
-                return Some(match finish(node, link, device, &sealed) {
+                return Some(match finish(node, link, route, device, &sealed) {
                     Ok(()) => DeviceLinkStatus::Approved,
                     Err(e) => {
                         tracing::warn!(error = %e, "받은 기기 연결 묶음을 쓰지 못함");
@@ -515,8 +544,15 @@ async fn wait_grant(
     }
 }
 
-/// 받은 묶음을 풀어 확인하고 신원을 설치한 뒤, 승인한 기기와 인증해 첫 동기화를 시작합니다.
-fn finish(node: &Arc<Node>, link: &DeviceLink, device: DeviceKeys, sealed: &[u8]) -> Result<()> {
+/// 받은 묶음을 풀어 확인하고 신원을 설치한 뒤, 승인한 기기와 인증해 첫 동기화를 시작합니다. 직접 연결로 받았으면 그
+/// 연결로 바로 P2P 인증해 공간을 받고(Tor 부트스트랩을 기다리지 않음), Tor 인증은 뒤에서 따로 겁니다.
+fn finish(
+    node: &Arc<Node>,
+    link: &DeviceLink,
+    route: &Route,
+    device: DeviceKeys,
+    sealed: &[u8],
+) -> Result<()> {
     let id = device.device_id();
     let body = yangpa_crypto::open_sealed(&id, &device.boxkey, &grant_ad(&link.user, &id), sealed)?;
     let g: DeviceLinkGrant =
@@ -540,13 +576,28 @@ fn finish(node: &Arc<Node>, link: &DeviceLink, device: DeviceKeys, sealed: &[u8]
         g.devices.clone(),
         g.profile.clone(),
     )?;
+    // 직접 스웜은 이어서 돌므로(내 다른 기기가 생김) 승인을 물은 연결이 남아 있습니다. 다음 `reconcile`이 이 노드에 P2P
+    // 인증을 겁니다.
+    if !route.addrs.is_empty()
+        && let Some(cosig) = &g.devices.cosig
+    {
+        p2p::learn_linked(node, cosig.device, route.peer, route.addrs.clone());
+    }
     crate::p2p::reconcile(node);
     identity::spawn_first_sync(node);
     let (peer, contact) = (
         PeerId::from_bytes(&link.contact.peer_id),
         link.contact.clone(),
     );
-    if let Ok(peer) = peer {
+    // 링크의 노드를 승인한 기기(공동 서명 기기)의 확인 전 소개로 남깁니다: Tor가 아직 준비되지 않아 첫 인증이 다 실패하거나
+    // 앱이 다시 켜져도, 다시 걸기가 이 노드에 걸어 인증으로 그 기기인지 보고 공간을 받습니다.
+    if let (Ok(peer), Some(cosig)) = (&peer, &g.devices.cosig) {
+        let addrs = crate::tor::contact_addrs(&contact);
+        crate::locator::remember_intros(node, [(link.user, cosig.device, *peer, &addrs[..])]);
+    }
+    if let Ok(peer) = peer
+        && !node.devlink.skip_first_auth.load(Ordering::Relaxed)
+    {
         node.spawn_detached(move |node| async move { first_auth(&node, peer, &contact).await });
     }
     Ok(())
@@ -555,16 +606,54 @@ fn finish(node: &Arc<Node>, link: &DeviceLink, device: DeviceKeys, sealed: &[u8]
 /// 승인한 기기와 Tor로 인증해 따라잡습니다. 연결은 신원이 없을 때 이어졌으므로 `on_connected`가 인증을 걸지 않았습니다.
 /// 이 인증 뒤 안내(`P2pHello`)로 직접 잇고, 내용은 그 연결로 옵니다.
 async fn first_auth(node: &Arc<Node>, peer: PeerId, contact: &ContactInfo) {
-    for _ in 0..FIRST_AUTH_TRIES {
-        let reached = friends::reach_peer(node, peer, contact);
-        match tokio::time::timeout(friends::first_try_limit(node), reached).await {
-            Ok(Ok(found)) => match peers::ensure_auth(node, found).await {
-                Ok(_) => return sync_service::catch_up_peer(node, found),
-                Err(e) => tracing::debug!(peer = %found, error = %e, "연결된 기기의 첫 인증 실패"),
-            },
-            Ok(Err(e)) => tracing::debug!(peer = %peer, error = %e, "연결된 기기에 닿지 못함"),
-            Err(_) => tracing::debug!(peer = %peer, "연결된 기기에 닿는 시간 초과"),
+    let until = Instant::now() + FIRST_AUTH_WINDOW;
+    let mut tries = 0;
+    while Instant::now() < until {
+        // 다시 걸기(`peers::redial_tick`)가 먼저 내 기기와 인증했으면 그쪽에서 따라잡습니다.
+        if own_device_authed(node) {
+            return;
+        }
+        // 새 기기는 직접으로 승인받아 Tor가 아직 부트스트랩 중일 수 있습니다: 그동안은 걸지 않고 기다립니다.
+        if !matches!(node.net.tor_bootstrap(), Some((_, false))) {
+            tries += 1;
+            let started = Instant::now();
+            let reached = friends::reach_peer(node, peer, contact);
+            match tokio::time::timeout(friends::first_try_limit(node), reached).await {
+                Ok(Ok(found)) => match peers::ensure_auth(node, found).await {
+                    Ok(_) => return sync_service::catch_up_peer(node, found),
+                    Err(e) => {
+                        tracing::debug!(peer = %found, error = %e, "연결된 기기의 첫 인증 실패")
+                    }
+                },
+                Ok(Err(e)) => tracing::debug!(peer = %peer, error = %e, "연결된 기기에 닿지 못함"),
+                Err(_) => tracing::debug!(peer = %peer, "연결된 기기에 닿는 시간 초과"),
+            }
+            if tries >= FIRST_AUTH_QUICK {
+                tokio::time::sleep(FIRST_AUTH_EVERY.saturating_sub(started.elapsed())).await;
+            }
         }
         tokio::time::sleep(FIRST_AUTH_GAP).await;
     }
+}
+
+/// 내 다른 기기와 Tor로 인증돼 있는지.
+pub(crate) fn own_device_authed(node: &Node) -> bool {
+    node.me().is_ok_and(|me| {
+        node.peers
+            .authed_peers()
+            .iter()
+            .any(|(_, u, d)| *u == me.user() && *d != me.device_id())
+    })
+}
+
+/// 내 다른 기기와 Tor나 직접 연결로 인증돼 있는지(첫 동기화가 기다리는 것). 첫 인증([`first_auth`])은 Tor 인증만 봅니다:
+/// 직접 연결은 공간만 나르고 안내·친구·신호는 Tor로 가기 때문입니다.
+pub(crate) fn own_device_reached(node: &Node) -> bool {
+    own_device_authed(node)
+        || node.me().is_ok_and(|me| {
+            node.peers
+                .p2p_peers()
+                .iter()
+                .any(|(_, u, d)| *u == me.user() && *d != me.device_id())
+        })
 }

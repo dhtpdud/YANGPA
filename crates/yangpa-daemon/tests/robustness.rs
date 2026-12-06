@@ -921,6 +921,12 @@ async fn friend_blocks_one_device_of_an_account() {
         device: dt,
     })
     .await;
+    // 믿기로 본 뒤 기억하기 전에 차단의 인증 잊기가 먼저 돌아도 차단한 기기를 인증된 채로 쥐지 않습니다.
+    testkit::remember_auth_from(&b.node, &thief.node).unwrap();
+    assert!(
+        !testkit::is_authed(&b.node, thief.peer()),
+        "차단한 기기를 인증된 채로 쥠"
+    );
     let folded = |text: &'static str| {
         let b = &b;
         async move {

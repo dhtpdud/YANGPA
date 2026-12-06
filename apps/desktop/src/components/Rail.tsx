@@ -1,6 +1,6 @@
 // 왼쪽 끝 레일: 홈(친구·1대1), 안 읽은 1대1, 크루 목록, 크루 만들기·참가, 지금 전체 속도와 네트워크 상태.
 
-import { Compass, Library, Plus, Shield } from 'lucide-react';
+import { Compass, Library, Plus, Shield, Users } from 'lucide-react';
 import { useState } from 'react';
 import type { SpaceId, SpaceSummary } from '../api/types';
 import { t } from '../i18n';
@@ -81,6 +81,7 @@ export function Rail() {
   const selectLibrary = useStore((s) => s.selectLibrary);
   const library = useStore((s) => s.library);
   const openModal = useStore((s) => s.openModal);
+  const joining = useStore((s) => s.joining);
   const home = selected.space === 'home' && !library;
   const dms = spaces.filter((s) => s.kind === 'space' && (s.unread > 0 || s.space === selected.space));
   const crews = spaces.filter((s) => s.kind === 'crew');
@@ -115,6 +116,13 @@ export function Rail() {
       <div className="rail-scroll">
         {crews.map((s) => (
           <RailItem key={s.space} s={s} active={selected.space === s.space} label={s.name} />
+        ))}
+        {Array.from({ length: joining }, (_, i) => (
+          <div key={`joining-${i}`} className="rail-item">
+            <span className="rail-btn joining" role="status" title={t('크루에 참가하는 중')} aria-label={t('크루에 참가하는 중')}>
+              <Users size={22} />
+            </span>
+          </div>
         ))}
         <div className="rail-item">
           <button type="button" className="rail-btn action" title={t('크루 만들기')} onClick={() => openModal({ kind: 'createCrew' })}>

@@ -129,3 +129,35 @@ describe('clearTranslateCache', () => {
     expect(el.textContent).toContain('번역:again');
   });
 });
+
+describe('다시 묻기', () => {
+  it('실패해 원문으로 남은 글은 쉬는 시간이 지나면 저절로 다시 묻고, 받은 글(번역이 없던 글 포함)은 다시 보내지 않는다', async () => {
+    vi.useFakeTimers();
+    try {
+      const step = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+      const call = setup(true, true);
+      call.mockResolvedValueOnce({ items: [{ text: '번역:alpha', source: '영어' }, null] } as never);
+      const first = await render(
+        <>
+          <TrText text="alpha" space="s1" />|<TrText text="nada" space="s1" />
+        </>,
+      );
+      await step(100);
+      expect(call).toHaveBeenCalledTimes(1);
+      expect(call.mock.calls[0][1].texts).toEqual(['alpha', 'nada']);
+      call.mockRejectedValueOnce(new Error('잠깐 실패'));
+      const second = await render(<TrText text="beta" space="s1" />);
+      await step(100);
+      expect(call).toHaveBeenCalledTimes(2);
+      expect(second.el.textContent).toBe('beta');
+      await step(62_000);
+      expect(call).toHaveBeenCalledTimes(3);
+      expect(call.mock.calls[2][1].texts).toEqual(['beta']);
+      expect(first.el.textContent).toBe('번역:alpha|nada');
+      expect(second.el.textContent).toBe('번역:beta');
+    } finally {
+      clearTranslateCache();
+      vi.useRealTimers();
+    }
+  });
+});

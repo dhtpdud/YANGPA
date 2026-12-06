@@ -23,7 +23,7 @@ export interface AiTrPrefs extends AiTrLang {
    * 크루는 관리자의 멤버 자동 번역을 따릅니다(`autoOn`).
    */
   always: Record<SpaceId, boolean>;
-  /** 번역이 켜진 크루에서 채널·크루 이름도 번역. */
+  /** 번역이 켜진 크루에서 채널·크루 이름도 번역(처음엔 켬, Seyoung 2026-12-06). */
   names: boolean;
   /** ‘내가 쓴 글도 번역’(비용이 들어 처음엔 끔). */
   mine: boolean;
@@ -37,7 +37,7 @@ export const DEFAULT_AI_TR: AiTrPrefs = {
   crewProfile: {},
   crewLang: {},
   always: {},
-  names: false,
+  names: true,
   mine: false,
 };
 
@@ -94,7 +94,7 @@ export function sanitizeAiTr(raw: unknown): AiTrPrefs {
     crewProfile: sanitizeMap(x.crewProfile, profileRef),
     crewLang: sanitizeMap(x.crewLang, sanitizeLang),
     always,
-    names: x.names === true,
+    names: x.names !== false,
     mine: x.mine === true,
   };
 }

@@ -1706,6 +1706,114 @@ fn crew_subscriber_roles() {
     );
 }
 
+/// 크루 문: 처음 놓기는 초대 권한, 바꾸기는 추방·밴·크루 관리 권한, 같은 값 거부. 봉인은 그 초대를 만든 사람만,
+/// 초대마다 하나, 찾기 값 겹침 거부, 크기 한도, 폐기 때 빠짐, 정규 인코딩 꼬리.
+#[test]
+fn crew_door_and_invite_seals() {
+    use yangpa_core::body::Secret32;
+    use yangpa_core::model::{InviteSeal, MAX_INVITE_SEAL};
+    let mut cr = crew();
+    let (o, a, b) = (&cr.o, &cr.a, &cr.b);
+    let inviter = role(1, 1, Permissions::CREATE_INVITE);
+    cr.c.push(
+        o,
+        EventBody::RoleCreate {
+            role: inviter.clone(),
+        },
+    );
+    cr.c.push(
+        o,
+        EventBody::MemberUpdate {
+            user: a.id(),
+            roles: vec![inviter.id],
+            nickname: None,
+        },
+    );
+    let id = |n: u8| Secret32([n; 32]).door_id();
+    let door = |prev: Option<u8>, n: u8| EventBody::CrewDoorSet {
+        prev: prev.map(id),
+        seed: Secret32([n; 32]),
+    };
+    let no_perm = cr.c.push(b, door(None, 1));
+    let first = cr.c.push(a, door(None, 1));
+    // 같은 때 문이 없다고 보고 낸 두 번째 첫 문(관리자라도)은 먼저 놓인 문을 덮어쓰지 못합니다.
+    let raced = cr.c.push(o, door(None, 9));
+    let same = cr.c.push(o, door(Some(1), 1));
+    let replace_low = cr.c.push(a, door(Some(1), 2));
+    let replace = cr.c.push(o, door(Some(1), 2));
+    let stale_replace = cr.c.push(o, door(Some(1), 3));
+    let (t1, t2) = (LinkToken([1; 16]), LinkToken([2; 16]));
+    cr.c.push(a, invite(&t1, None, None, vec![]));
+    cr.c.push(o, invite(&t2, None, None, vec![]));
+    let seal = |t: &LinkToken, lookup: u8, len: usize| EventBody::InviteSeal {
+        seal: InviteSeal {
+            token_hash: token_hash(t),
+            lookup: [lookup; 16],
+            sealed: vec![0; len],
+        },
+    };
+    let others = cr.c.push(o, seal(&t1, 1, 10));
+    let unknown = cr.c.push(a, seal(&LinkToken([3; 16]), 1, 10));
+    let too_big = cr.c.push(a, seal(&t1, 1, MAX_INVITE_SEAL + 1));
+    let ok = cr.c.push(a, seal(&t1, 1, 10));
+    let twice = cr.c.push(a, seal(&t1, 2, 10));
+    let same_lookup = cr.c.push(o, seal(&t2, 1, 10));
+    let ok2 = cr.c.push(o, seal(&t2, 2, 10));
+    let r = cr.c.resolve();
+    assert_rejected(
+        &r,
+        no_perm,
+        AuthError::MissingPermission(Permissions::CREATE_INVITE),
+    );
+    assert_applied(&r, first);
+    assert_rejected(&r, raced, AuthError::Invalid("다른 문이 먼저 놓임"));
+    assert_rejected(&r, same, AuthError::Invalid("이미 그 문"));
+    assert_rejected(
+        &r,
+        replace_low,
+        AuthError::MissingPermission(Permissions::KICK_MEMBERS),
+    );
+    assert_applied(&r, replace);
+    assert_rejected(&r, stale_replace, AuthError::Invalid("다른 문이 먼저 놓임"));
+    assert_rejected(&r, others, AuthError::Invalid("남의 초대 봉인"));
+    assert_rejected(&r, unknown, AuthError::UnknownInvite);
+    assert_rejected(&r, too_big, AuthError::Limit("봉인된 초대 크기"));
+    assert_applied(&r, ok);
+    assert_rejected(&r, twice, AuthError::InviteExists);
+    assert_rejected(&r, same_lookup, AuthError::InviteExists);
+    assert_applied(&r, ok2);
+    let st = state(&r);
+    assert_eq!(st.door, Some(Secret32([2; 32])));
+    assert_eq!(st.invite_seals.len(), 2);
+
+    // 정규 인코딩: 없으면 예전 바이트, 있으면 꼬리에 붙고 그대로 되살아납니다(구독자 역할이 없어도).
+    let mut res = Resolver::with_genesis(cr.genesis);
+    res.insert_events(cr.c.events.clone());
+    let m = res.machine.as_ref().expect("해소기 상태").clone();
+    let mut plain = m.clone();
+    plain.st.door = None;
+    plain.st.invite_seals.clear();
+    let (with, without) = (m.encode(), plain.encode());
+    assert!(with.len() > without.len() && with.starts_with(&without));
+    let back = Machine::decode(&with, Limits::default()).unwrap();
+    assert_eq!(back.st.door, m.st.door);
+    assert_eq!(back.st.invite_seals, m.st.invite_seals);
+    assert!(back.st.subscriber_roles.is_empty());
+    let none = Machine::decode(&without, Limits::default()).unwrap();
+    assert!(none.st.door.is_none() && none.st.invite_seals.is_empty());
+
+    // 초대를 폐기하면 그 봉인도 빠집니다.
+    cr.c.push(
+        a,
+        EventBody::InviteRevoke {
+            token_hash: token_hash(&t1),
+        },
+    );
+    let r = cr.c.resolve();
+    let left: Vec<u8> = state(&r).invite_seals.iter().map(|s| s.lookup[0]).collect();
+    assert_eq!(left, vec![2]);
+}
+
 fn nest(channel: ChannelId, parent: Option<ChannelId>) -> EventBody {
     EventBody::CategoryParentSet { channel, parent }
 }

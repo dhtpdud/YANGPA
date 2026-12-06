@@ -125,6 +125,36 @@ pub struct InviteRedeem {
     pub profile: SignedProfile,
 }
 
+/// 크루 문(protocol.md "크루 문") 요청. libp2p 밖의 Tor 스트림 하나에서 `Get` 뒤에 `Redeem`을 보냅니다.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DoorRequest {
+    /// 봉인된 초대 링크(`InviteSeal`)를 찾기 값으로 묻습니다.
+    Get { lookup: [u8; 16] },
+    /// 초대로 가입합니다. 문 쪽 기기의 PeerId는 모르므로 `redeem.auth`는 (가입자 PeerId `peer`, 문 공개키)에 묶습니다.
+    Redeem {
+        peer: Vec<u8>,
+        redeem: Box<InviteRedeem>,
+    },
+}
+
+/// 크루 문 응답.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DoorResponse {
+    /// 봉인된 초대 링크(링크 비밀로만 열림).
+    Sealed(#[serde(with = "serde_bytes")] Vec<u8>),
+    /// 가입 접수(`YpResponse::InviteAccepted`와 같음). `host`는 받아 준 기기에 닿는 길이고, 가입자는 이어서 그 기기와
+    /// libp2p로 따라잡습니다. 증명을 확인한 뒤에만 알려 줘 링크만 가진 사람에게 멤버 기기를 드러내지 않습니다.
+    Accepted {
+        space: SpaceId,
+        events: Vec<SignedEvent>,
+        host: crate::links::ContactInfo,
+    },
+    Error {
+        code: WireErrorCode,
+        message: String,
+    },
+}
+
 /// 논리 시계 구간 [start, end).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct LamportRange {
@@ -351,6 +381,12 @@ pub enum SocialRequest {
     DmSpace {
         space: SpaceId,
         events: Vec<SignedEvent>,
+    },
+    /// 내 기기끼리만: 받는 기기에게 봉인한, 내 계정이 내준 크루 AI 프로필의 키 묶음. 받은 기기도 그 프로필로 멤버의
+    /// [`YpRequest::AiTranslate`]에 답할 수 있게 됩니다. 옛 빌드는 이 요청을 모릅니다.
+    AiKeys {
+        #[serde(with = "serde_bytes")]
+        sealed: Vec<u8>,
     },
 }
 
@@ -674,9 +710,10 @@ pub enum YpRequest {
         space: SpaceId,
         id: String,
     },
-    /// 크루 AI 프로필로 번역해 달라는 요청. 그 프로필을 내준 기기(`CrewAiProfile::holder`)만 답합니다: 요청한
-    /// 사용자가 지금 상태에서 그 프로필을 받는 역할이고 채널을 볼 수 있고 AI 번역 권한이 있으면 자기 키로 번역해
-    /// [`YpResponse::AiTranslated`]로 결과만 돌려줍니다. 키는 기기 밖으로 나가지 않습니다.
+    /// 크루 AI 프로필로 번역해 달라는 요청. 그 프로필을 내준 사용자의 기기 중 키를 가진 기기(`CrewAiProfile::holder`와
+    /// [`SocialRequest::AiKeys`]로 받은 같은 계정의 기기)만 답합니다: 요청한 사용자가 지금 상태에서 그 프로필을 받는
+    /// 역할이고 채널을 볼 수 있고 AI 번역 권한이 있으면 자기 키로 번역해 [`YpResponse::AiTranslated`]로 결과만
+    /// 돌려줍니다. 키가 없는 기기는 `NotFound`. 키는 그 계정의 기기 밖으로 나가지 않습니다.
     AiTranslate(Box<AiTranslateAsk>),
     /// 짧은 연락처·초대 링크(`links::ShortLink`)의 긴 링크를 만든 기기에 묻습니다(인증 전에도 받음). 답은
     /// [`YpResponse::Link`], 없거나 폐기했으면 `InvalidToken`, 만료했으면 `Expired`. 확인값을 아는 쪽은 링크를 가진

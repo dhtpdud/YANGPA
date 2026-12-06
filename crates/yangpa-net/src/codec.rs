@@ -286,6 +286,39 @@ pub(crate) fn decode<T: DeserializeOwned>(data: &[u8], max: usize) -> io::Result
     Ok((v, size))
 }
 
+/// 스트림 하나에서 값을 여러 번 주고받는 틀(크루 문): 4바이트 길이(빅 엔디언) 뒤에 RPC와 같은 압축 CBOR.
+pub async fn write_frame<W, T>(w: &mut W, v: &T, max: usize) -> io::Result<()>
+where
+    W: tokio::io::AsyncWrite + Unpin,
+    T: Serialize,
+{
+    use tokio::io::AsyncWriteExt;
+    let data = encode(v, max)?;
+    let len = u32::try_from(data.len()).map_err(invalid)?;
+    w.write_all(&len.to_be_bytes()).await?;
+    w.write_all(&data).await?;
+    w.flush().await
+}
+
+/// [`write_frame`]의 역. 압축 프레임이든 아니든 `max`(풀린 크기)를 넘으면 읽지 않습니다.
+pub async fn read_frame<R, T>(r: &mut R, max: usize) -> io::Result<T>
+where
+    R: tokio::io::AsyncRead + Unpin,
+    T: DeserializeOwned,
+{
+    use tokio::io::AsyncReadExt;
+    let mut len = [0u8; 4];
+    r.read_exact(&mut len).await?;
+    let len = u32::from_be_bytes(len) as usize;
+    // 압축하지 않은 프레임은 표시 바이트 하나가 붙습니다.
+    if len == 0 || len > max.saturating_add(1) {
+        return Err(invalid("프레임 크기"));
+    }
+    let mut buf = vec![0u8; len];
+    r.read_exact(&mut buf).await?;
+    Ok(decode(&buf, max)?.0)
+}
+
 /// 상대가 쓰기를 닫을 때까지 읽습니다. 한도 + 1바이트까지만 읽어 넘쳤는지 판별하고, `budget`이 있으면
 /// 읽은 만큼 노드 전체 예산에서 잡습니다(예산이 모자라면 [`ReadBusy`]).
 pub(crate) async fn read_limited<T: AsyncRead + Unpin + Send>(

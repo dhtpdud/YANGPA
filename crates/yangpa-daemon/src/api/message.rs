@@ -341,6 +341,8 @@ pub(crate) async fn list(
         return Ok(r);
     }
     let me = me(node)?;
+    // 읽으러 왔으니 미뤄 둔 지난 기록을 받기 시작합니다(앱은 `channel.mark_read`로도, CLI·MCP는 이것으로).
+    crate::history::open(node, &p.space, &p.channel);
     let mut before = match &p.before {
         Some(b) => Some(
             messages::position_in_channel(node, b, &p.space, &p.channel)?

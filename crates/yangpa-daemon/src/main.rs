@@ -164,10 +164,12 @@ struct Args {
     /// SFU가 동시에 받는 참가자 수.
     #[arg(long, env = "YANGPA_SFU_CAPACITY")]
     sfu_capacity: Option<u16>,
-    /// 로그 수준(tracing 필터 문법).
-    #[arg(long, env = "YANGPA_LOG", default_value = "info")]
-    log: String,
-    /// 로그를 표준 오류 대신 이 파일에 덧붙여 씁니다(`diag.leakcheck`도 이 파일을 훑음).
+    /// 로그 수준(tracing 필터 문법). 정하지 않으면 `info`, 앱이 띄워 기본 로그 파일에 쓸 때는 이 저장소 크레이트의 `warn`
+    /// (`yangpa_daemon::logfile::DEFAULT_FILTER`).
+    #[arg(long, env = "YANGPA_LOG")]
+    log: Option<String>,
+    /// 로그를 표준 오류 대신 이 파일에 덧붙여 씁니다(`diag.leakcheck`도 이 파일을 훑음). 정하지 않았고 앱이 띄운
+    /// 데몬(`--parent-pid`)이면 데이터 폴더의 `logs/yangpad.log`에 씁니다(`yangpa_daemon::logfile`).
     #[arg(long, env = "YANGPA_LOG_FILE")]
     log_file: Option<PathBuf>,
     /// 이 프로세스가 끝나면 데몬도 끝납니다. 데스크톱 앱이 데몬을 띄울 때 자기 PID를 넘겨, 앱이 강제로 꺼져도 데몬이
@@ -232,7 +234,47 @@ fn no_power_throttling() {}
 
 async fn daemon_main() -> ExitCode {
     let args = Args::parse();
-    let filter = EnvFilter::try_new(&args.log).unwrap_or_else(|_| EnvFilter::new("info"));
+    // 앱이 띄운 데몬은 표준 오류가 버려지므로, 따로 정하지 않았으면 경고 이상을 데이터 폴더의 로그 파일에 남깁니다.
+    let default_log = args.log_file.is_none() && args.parent_pid.is_some();
+    let level = args.log.clone().unwrap_or_else(|| {
+        if default_log {
+            yangpa_daemon::logfile::DEFAULT_FILTER
+        } else {
+            "info"
+        }
+        .into()
+    });
+    let filter = EnvFilter::try_new(&level).unwrap_or_else(|_| EnvFilter::new("info"));
+    if default_log {
+        let w = yangpa_daemon::logfile::LogWriter::default();
+        // 데이터 폴더를 못 정하거나 파일을 못 열면 로그 없이 뜹니다(시작은 막지 않음, 경로 오류는 `run`이 알림).
+        let dir = args
+            .data_dir
+            .clone()
+            .map(Ok)
+            .unwrap_or_else(yangpa_rpc::endpoint::data_dir);
+        if let Ok(dir) = dir {
+            let _ = w.open(&yangpa_daemon::logfile::default_path(&dir));
+        }
+        tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_ansi(false)
+            .with_writer(w)
+            .init();
+    } else if !init_logging(&args, filter) {
+        return ExitCode::FAILURE;
+    }
+    match run(args).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("yangpad: {e:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `--log-file`이 있으면 그 파일, 없으면 표준 오류. 정한 파일을 못 열면 거짓.
+fn init_logging(args: &Args, filter: EnvFilter) -> bool {
     match &args.log_file {
         Some(path) => match open_log(path) {
             Ok(f) => tracing_subscriber::fmt()
@@ -245,7 +287,7 @@ async fn daemon_main() -> ExitCode {
                     "yangpad: 로그 파일을 열 수 없습니다({}): {e}",
                     path.display()
                 );
-                return ExitCode::FAILURE;
+                return false;
             }
         },
         None => tracing_subscriber::fmt()
@@ -253,13 +295,7 @@ async fn daemon_main() -> ExitCode {
             .with_writer(std::io::stderr)
             .init(),
     }
-    match run(args).await {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("yangpad: {e:#}");
-            ExitCode::FAILURE
-        }
-    }
+    true
 }
 
 async fn run(args: Args) -> anyhow::Result<()> {

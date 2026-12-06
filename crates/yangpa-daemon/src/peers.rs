@@ -257,7 +257,7 @@ impl PeerDirectory {
     /// 인증된 피어로 기억합니다. 새로 온라인이 됐으면 `Some(true)`. 인증을 주고받는 사이 연결이 끊겼으면(끊김 처리가
     /// 먼저 돎) 넣지 않고 `None`: 넣으면 끊긴 기기가 다시 연결될 때까지 온라인으로 남습니다. 연결 알림보다 먼저 끝난
     /// 인증(바쁠 때 건 쪽의 인증이 이벤트 처리보다 빠름)은 막지 않습니다. 다시 이어지면 `on_connected`가 다시 인증합니다.
-    fn set_authed(&self, peer: PeerId, user: UserId, device: DeviceId) -> Option<bool> {
+    pub(crate) fn set_authed(&self, peer: PeerId, user: UserId, device: DeviceId) -> Option<bool> {
         let mut inner = self.inner.lock();
         if inner.gone.contains(&peer) && !inner.connected.contains(&peer) {
             return None;
@@ -468,7 +468,7 @@ pub(crate) fn handle_check_join(
     YpResponse::Ok
 }
 
-fn my_auth(node: &Node, peer: &PeerId) -> Result<PeerAuth> {
+pub(crate) fn my_auth(node: &Node, peer: &PeerId) -> Result<PeerAuth> {
     let me = node.me()?;
     Ok(PeerAuth::create(
         &me.device.signing,
@@ -478,7 +478,7 @@ fn my_auth(node: &Node, peer: &PeerId) -> Result<PeerAuth> {
     ))
 }
 
-fn remember(node: &Arc<Node>, peer: &PeerId, auth: &PeerAuth) {
+pub(crate) fn remember(node: &Arc<Node>, peer: &PeerId, auth: &PeerAuth) {
     let _ = identity::accept_device_list(node, &auth.devices);
     // 기기가 다른 PeerId로 옮겨 왔으면(예전 빌드에서 업그레이드 등) 예전 노드를 기억해 둡니다. 저장소는 기기를 노드
     // 하나에만 묶습니다.
@@ -505,11 +505,20 @@ fn remember(node: &Arc<Node>, peer: &PeerId, auth: &PeerAuth) {
         return;
     }
     // 믿기로 한 뒤 여기까지 오는 사이 이 기기를 폐기한 목록이 들어왔으면(그 목록의 `forget_revoked`가 먼저 돌아 위에서
-    // 다시 넣은 셈) 지금 잊습니다. 목록은 저장한 뒤 잊으므로 여기서 다시 읽으면 놓치지 않습니다.
+    // 다시 넣은 셈) 지금 잊습니다. 목록은 저장한 뒤 잊으므로 여기서 다시 읽으면 놓치지 않습니다. 그사이 이 기기를
+    // 차단했어도 같습니다(`moderation::block_device`도 기록한 뒤 잊음).
     if matches!(
         identity::auth_status(node, auth),
         identity::AuthStatus::Revoked(_)
-    ) {
+    ) || crate::moderation::is_device_blocked(node, &auth.device)
+    {
+        node.peers.forget_devices(&[auth.device]);
+        return;
+    }
+    // 그사이 임시 연락처가 만료됐어도 같습니다(`friends::on_contact_expired`의 `drop_untrusted_user`가 먼저 돎). 만료는
+    // 저장한 뒤 인증을 풀므로 여기서 다시 읽으면 놓치지 않습니다. 크루 가입 대기처럼 잠깐만 참인 근거를 깨지 않게 만료된
+    // 연락처일 때만 다시 봅니다.
+    if friends::is_expired_contact(node, &auth.user) && !is_trusted(node, peer, auth) {
         node.peers.forget_devices(&[auth.device]);
         return;
     }
@@ -592,6 +601,8 @@ pub(crate) async fn ensure_auth(node: &Arc<Node>, peer: PeerId) -> Result<(UserI
                 )
                 .map_err(|_| Error::forbidden("상대 인증이 올바르지 않음"))?;
             if !is_trusted(node, &peer, &theirs) {
+                // 나를 받아 준 쫓겨난 기기면 추방을 알립니다.
+                crews::notice_removed(node, peer, theirs.user, theirs.device, None);
                 return Err(Error::forbidden("친구·멤버가 아닌 기기"));
             }
             remember(node, &peer, &theirs);
@@ -711,6 +722,9 @@ pub(crate) fn handle_auth(node: &Arc<Node>, peer: PeerId, auth: PeerAuth) -> YpR
             // 믿을지 본 뒤 기록하기 전에 상태가 따라잡혔으면 그 적용은 이 기록을 보지 못했습니다.
             if is_trusted(node, &peer, &auth) {
                 auth_refused(node, node.peers.take_refused(|_, d| *d == auth.device));
+            } else {
+                // 쫓겨난 줄 모르고 다시 걸어 온 기기면 추방을 알립니다.
+                crews::notice_removed(node, peer, auth.user, auth.device, None);
             }
         }
         return refused;
@@ -1100,6 +1114,12 @@ pub(crate) fn spawn_redial(node: &Arc<Node>) {
 fn redial_targets(node: &Arc<Node>) -> HashMap<DeviceId, UserId> {
     let mut out = HashMap::new();
     let Ok(me) = node.me() else { return out };
+    // 내 다른 기기는 내 목록에서: 갓 연결돼 공간이 아직 없는 기기도 승인한 기기에 다시 걸어야 공간을 받습니다.
+    for d in me.devices.list.active() {
+        if d.device != me.device_id() {
+            out.insert(d.device, me.user());
+        }
+    }
     for space in node.space_ids() {
         if policy::is_dormant(node, &space) {
             continue;

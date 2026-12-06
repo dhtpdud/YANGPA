@@ -12,9 +12,10 @@
 //!   세우는 것이라 멤버면 누구나 받을 자격이 있음, 그룹 상태 키는 싣지 않음).
 //! - 묻는 쪽: 뿌리·상태 키는 받은 키에서 계산한 ID가 물은 ID일 때만, T·R은 사슬 끝의 뿌리 약속과 맞을 때만 씁니다(누가
 //!   답했든 같음). 같은 것을 [`ASK_AGAIN`] 안에 다시 묻지 않습니다. 상태 키는 상태가 아직 없는 가입자도 묻기에, 그때는
-//!   받아 준 노드(`crews::join_peer_ok`)와 내 다른 기기에게 묻습니다.
+//!   받아 준 노드(`crews::join_peer_ok`)와 내 다른 기기에게 묻습니다. 기기 연결 직후 Tor로 아직 인증하지 못한 내 기기에게는
+//!   상태 키와 채널 뿌리를 직접 연결로 먼저 묻습니다.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -422,6 +423,19 @@ pub(crate) fn ask_roots(
     channel: ChannelId,
     ids: Vec<ChannelRootId>,
 ) {
+    node.spawn_detached(move |node| async move {
+        ask_roots_now(&node, space, channel, ids).await;
+    });
+}
+
+/// [`ask_roots`]를 끝까지 기다립니다. 기기 연결 직후 Tor로 아직 인증하지 못한 내 기기에게 직접 연결로 먼저 묻습니다(연결
+/// 전에 쓴 글을 첫 동기화 안에 열게).
+async fn ask_roots_now(
+    node: &Arc<Node>,
+    space: SpaceId,
+    channel: ChannelId,
+    ids: Vec<ChannelRootId>,
+) {
     if node
         .keygroup
         .relay_hold
@@ -438,40 +452,91 @@ pub(crate) fn ask_roots(
     if ids.is_empty() {
         return;
     }
-    node.spawn_detached(move |node| async move {
-        let peers = candidates(&node, &space, |u, _| {
-            node.space_state(&space).is_some_and(|s| {
-                s.channel_permissions(u, &channel)
-                    .contains(Permissions::VIEW_CHANNEL)
-            })
-        });
-        let mut left: HashSet<ChannelRootId> = ids.iter().copied().collect();
-        for peer in peers {
-            if left.is_empty() {
-                break;
-            }
-            let req = YpRequest::GetChannelRoots {
-                space,
-                channel,
-                ids: left.iter().copied().collect(),
-            };
-            let bytes = match node.net.request(peer, req).await {
-                Ok(YpResponse::SealedKeys(b)) => b,
-                Ok(_) => continue,
-                Err(e) => {
-                    debug!(error = %e, "채널 뿌리 묻기 실패");
-                    continue;
-                }
-            };
-            let Some(r) = open_relayed(&node, &space, &bytes) else {
+    let mut peers = crate::p2p::own_direct_peers(node);
+    peers.extend(candidates(node, &space, |u, _| {
+        node.space_state(&space).is_some_and(|s| {
+            s.channel_permissions(u, &channel)
+                .contains(Permissions::VIEW_CHANNEL)
+        })
+    }));
+    let mut left: HashSet<ChannelRootId> = ids.iter().copied().collect();
+    for peer in peers {
+        if left.is_empty() {
+            break;
+        }
+        let req = YpRequest::GetChannelRoots {
+            space,
+            channel,
+            ids: left.iter().copied().collect(),
+        };
+        let bytes = match crate::p2p::request(node, peer, req).await {
+            Ok(YpResponse::SealedKeys(b)) => b,
+            Ok(YpResponse::Error { code, .. }) => {
+                debug!(?code, "채널 뿌리 묻기에 오류 답");
                 continue;
-            };
-            let got = take_roots(&node, &space, &channel, &mut left, &r);
-            if !got.is_empty() {
-                ingest::wake_needs(&node, space, got).await;
+            }
+            Ok(_) => continue,
+            Err(e) => {
+                debug!(error = %e, "채널 뿌리 묻기 실패");
+                continue;
+            }
+        };
+        let Some(r) = open_relayed(node, &space, &bytes) else {
+            continue;
+        };
+        let got = take_roots(node, &space, &channel, &mut left, &r);
+        if !got.is_empty() {
+            ingest::wake_needs(node, space, got).await;
+        }
+    }
+}
+
+/// 아직 키를 기다리는 이벤트의 채널 뿌리·크루 상태 키를 다시 묻습니다(제한 없는 따라잡기가 끝날 때, 백그라운드). 받을
+/// 때 한 번만 묻고 놓친 뿌리는 다시 찾지 않으므로(`missed_roots`), 그때 답할 멤버가 없었으면(다시 띄워 대기 이벤트를 넣을
+/// 때는 아직 연결 전) 다른 멤버 기기가 켜져 있어도 영영 열리지 않았습니다. 뿌리는 지금 볼 수 있는 기록 공개 채널 것만
+/// 묻고(나머지는 답하는 쪽이 거절함), 같은 것은 [`ASK_AGAIN`] 안에 다시 묻지 않습니다.
+pub(crate) fn ask_waiting(node: &Arc<Node>, space: SpaceId) {
+    node.spawn_detached(move |node| async move {
+        ask_waiting_now(&node, space).await;
+    });
+}
+
+/// [`ask_waiting`]의 채널 뿌리 묻기를 끝까지 기다립니다(첫 동기화가 그 공간의 채팅 기록을 다 받았다고 셀 때).
+pub(crate) async fn ask_waiting_now(node: &Arc<Node>, space: SpaceId) {
+    let (mut roots, mut state_keys) =
+        (BTreeMap::<ChannelId, Vec<ChannelRootId>>::new(), Vec::new());
+    {
+        // 적용 잠금을 먼저(긴 적용 동안 이 작업이 스레드를 묶지 않게).
+        let _l = ingest::lock_space(node, space).await;
+        let Some(core) = node.spaces.read().get(&space).map(|rt| rt.core.clone()) else {
+            return;
+        };
+        for n in core.lock().waiting.keys() {
+            match n {
+                Need::Record(c, r) => roots.entry(*c).or_default().push(*r),
+                Need::StateKey(k) => state_keys.push(*k),
+                Need::Target(_) | Need::SpaceState => {}
             }
         }
+    }
+    if !state_keys.is_empty() {
+        ask_state_keys(node, space, state_keys);
+    }
+    let (Some(state), Ok(me)) = (node.space_state(&space), node.me()) else {
+        return;
+    };
+    // 채널마다 함께 묻습니다(한 채널의 뿌리를 아무도 갖지 않아 피어를 다 돌아도 다른 채널을 막지 않게).
+    let asks = roots.into_iter().filter_map(|(c, ids)| {
+        let readable = state
+            .channels
+            .get(&c)
+            .is_some_and(|ch| !ch.is_volatile() && ch.history == HistoryVisibility::Public)
+            && state
+                .channel_permissions(&me.user(), &c)
+                .contains(Permissions::VIEW_CHANNEL);
+        readable.then(|| ask_roots_now(node, space, c, ids))
     });
+    futures::future::join_all(asks).await;
 }
 
 /// 중계받은 뿌리 가운데 물은 채널의 것이고, 받은 키에서 계산한 ID가 아직 기다리는(물은) ID인 것만 저장합니다. 답한
@@ -546,15 +611,19 @@ fn state_key_key(id: &StateKeyId) -> [u8; 32] {
     k
 }
 
-/// 상태 키를 물을 피어: 상태가 있으면 활성 멤버 기기, 아직 없으면(가입 중) 받아 준 노드와 내 다른 기기.
+/// 상태 키를 물을 피어: 상태가 있으면 활성 멤버 기기, 아직 없으면(가입 중) 받아 준 노드와 내 다른 기기. 기기 연결 직후
+/// Tor로 아직 인증하지 못한 내 기기는 맨 앞에 두고 직접 연결로 묻습니다(남의 크루는 키 갱신 기기가 꺼져 있으면 이 키
+/// 말고는 상태를 열 길이 없음). 그 뒤 목록은 따로 자르므로 확정 기기 자리가 밀려나지 않습니다.
 fn state_key_peers(node: &Node, space: &SpaceId) -> Vec<PeerId> {
+    let mut v = crate::p2p::own_direct_peers(node);
     if node.space_state(space).is_some() {
-        return candidates(node, space, |_, _| true);
+        v.extend(candidates(node, space, |_, _| true));
+        return v;
     }
     let Ok(me) = node.me() else {
-        return Vec::new();
+        return v;
     };
-    let mut v: Vec<PeerId> = node
+    let mut tor: Vec<PeerId> = node
         .peers
         .authed_peers()
         .into_iter()
@@ -564,8 +633,9 @@ fn state_key_peers(node: &Node, space: &SpaceId) -> Vec<PeerId> {
         })
         .map(|(p, _, _)| p)
         .collect();
-    v.dedup();
-    v.truncate(ASK_PEERS);
+    tor.dedup();
+    tor.truncate(ASK_PEERS);
+    v.extend(tor);
     v
 }
 
@@ -613,7 +683,7 @@ pub(crate) fn ask_state_keys(node: &Arc<Node>, space: SpaceId, ids: Vec<StateKey
                 .collect();
             for ids in batch {
                 let req = YpRequest::GetStateKeys { space, ids };
-                let bytes = match node.net.request(peer, req).await {
+                let bytes = match crate::p2p::request(&node, peer, req).await {
                     Ok(YpResponse::SealedKeys(b)) => b,
                     Ok(_) => continue,
                     Err(e) => {

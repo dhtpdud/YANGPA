@@ -10,6 +10,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
+use yangpa_core::body::Secret32;
 use yangpa_core::ids::{LinkCode, LinkToken, SpaceId};
 use yangpa_core::links::{ContactInfo, MAX_LINK_CHARS, SCHEME, ShortLink, link_code, token_hash};
 use yangpa_core::time::Timestamp;
@@ -33,6 +34,10 @@ struct Made {
     /// 초대 링크의 크루.
     space: Option<SpaceId>,
     expires_at: Option<Timestamp>,
+    /// 문 링크(`DoorLink`)면 그 링크를 만들 때의 크루 문 시드. 추방·밴으로 크루 문이 바뀌어도 이 기기가 옛 문의 칸을
+    /// 띄워 이 링크를 계속 열어 줍니다(`door`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    door: Option<Secret32>,
 }
 
 impl Made {
@@ -77,18 +82,71 @@ pub(crate) fn save(
         .and_then(addr::onion_key)
         .and_then(|onion| ShortLink::url_of(long, onion))
         .unwrap_or_else(|| long.to_owned());
+    put(node, long, url.clone(), token, space, expires_at, None)?;
+    Ok(url)
+}
+
+/// 긴 링크에서 주소를 뗀 나머지(`invite/…`).
+pub(crate) fn fragment(long: &str) -> &str {
+    long.split_once('#').map_or(long, |(_, frag)| frag)
+}
+
+/// 문 링크(`url`)로 준 초대를 남깁니다. 그 링크를 만들 때의 문 시드를 함께 둡니다.
+pub(crate) fn save_door(
+    node: &Node,
+    long: &str,
+    url: String,
+    token: &LinkToken,
+    space: SpaceId,
+    expires_at: Option<Timestamp>,
+    door: Secret32,
+) -> Result<()> {
+    forget_if(node, Made::expired);
+    put(node, long, url, token, Some(space), expires_at, Some(door))
+}
+
+fn put(
+    node: &Node,
+    long: &str,
+    url: String,
+    token: &LinkToken,
+    space: Option<SpaceId>,
+    expires_at: Option<Timestamp>,
+    door: Option<Secret32>,
+) -> Result<()> {
     let made = Made {
-        url: url.clone(),
-        long: long
-            .split_once('#')
-            .map_or(long, |(_, frag)| frag)
-            .to_owned(),
+        url,
+        long: fragment(long).to_owned(),
         token_hash: token_hash(token),
         space,
         expires_at,
+        door,
     };
     node.store.put_setting(&key(&link_code(long)), &made)?;
-    Ok(url)
+    Ok(())
+}
+
+/// 이 기기에서 만든 문 링크면 그 긴 링크(`yangpa://invite/…`).
+pub(crate) fn made_long(node: &Node, url: &str) -> Option<String> {
+    all(node)
+        .into_iter()
+        .find(|(_, m)| m.url == url && !m.expired())
+        .map(|(_, m)| format!("{SCHEME}{}", m.long))
+}
+
+/// 이 크루에서 이 기기가 만든, 아직 쓸 수 있는 문 링크들의 문 시드(겹치지 않게).
+pub(crate) fn door_seeds(node: &Node, space: &SpaceId) -> Vec<Secret32> {
+    let mut out: Vec<Secret32> = Vec::new();
+    for (_, m) in all(node) {
+        if m.space == Some(*space)
+            && !m.expired()
+            && let Some(d) = m.door
+            && !out.contains(&d)
+        {
+            out.push(d);
+        }
+    }
+    out
 }
 
 /// 다시 복사할 수 있는 링크들의 토큰 해시.

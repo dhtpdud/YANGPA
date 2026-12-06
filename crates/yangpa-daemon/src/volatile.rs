@@ -1840,6 +1840,7 @@ fn try_ready(
                     channel,
                     message,
                     notify: NotifyView {
+                        history: false,
                         title: NOTIFY_TITLE.into(),
                         body: None,
                         sender: None,

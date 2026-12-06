@@ -808,6 +808,24 @@ textarea.input {
   background: var(--main-bg);
   color: var(--success);
 }
+/* 참가를 기다리는 크루 자리: 기본 크루 아이콘 둘레를 고리가 돕니다. */
+.rail-btn.joining {
+  position: relative;
+  background: var(--main-bg);
+  color: var(--text-muted);
+}
+.rail-btn.joining:hover {
+  border-radius: 50%;
+}
+.rail-btn.joining::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  border: 3px solid transparent;
+  border-top-color: var(--accent);
+  animation: spin 0.9s linear infinite;
+}
 .rail-btn.action:hover {
   background: var(--success);
   color: #fff;
@@ -1041,6 +1059,11 @@ textarea.input {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* 지난 기록을 받는 중: 채널 줄 맨 오른쪽. */
+.ch-sync {
+  margin-left: auto;
+  display: inline-flex;
 }
 .ch-ttl {
   font-size: 10.5px;

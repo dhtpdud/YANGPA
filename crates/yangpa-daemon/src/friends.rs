@@ -1738,7 +1738,8 @@ pub(crate) fn expire_due(node: &Node) {
 }
 
 /// 임시 연락처가 만료됨: 친구 추가 요청을 지우고, 다른 공간을 함께 쓰지 않으면 인증을 풀고, 1:1 공간을 비활성화합니다.
-/// `tell`이면 인증을 풀기 전에 상대 기기에 알립니다(링크를 폐기하면 상대는 만료 시각만으로는 모름).
+/// `tell`이면 상대 기기에 알립니다(링크를 폐기하면 상대는 만료 시각만으로는 모름). 알림은 따로 보내 인증을 푼 뒤나 상대가
+/// 나를 인증하기 전에 닿을 수 있어, 받는 쪽은 인증 전에도 받습니다(`identity::handle_social`).
 fn on_contact_expired(node: &Node, user: &UserId, tell: bool) {
     debug!("임시 연락처 만료");
     clear_proposals(node, user);
@@ -1810,22 +1811,17 @@ pub(crate) fn on_expired_by_peer(node: &Node, peer: &PeerId, sent: Option<Friend
     }
 }
 
-/// 상대가 나와의 임시 연락처를 만료했다고 알림(`SocialRequest::ContactExpired`): 내 인증을 다시 보내 상대가 `Expired`로
-/// 거절하면 이쪽도 만료합니다(`peers::reconfirm_auth`). 알림을 늦게 처리하면 그사이 새 링크로 다시 만난 연락처를 만료하므로
-/// 상대의 지금 답으로 정합니다. 친구는 그대로 둡니다.
-pub(crate) fn handle_contact_expired(node: &Arc<Node>, peer: PeerId, user: UserId) -> YpResponse {
-    if node
-        .store
-        .get_friend(&user)
-        .ok()
-        .flatten()
-        .is_some_and(|f| f.kind == ContactKind::Temporary)
-    {
-        node.spawn_detached(move |node| async move {
-            peers::reconfirm_auth(&node, peer).await;
-        });
+/// 상대가 나와의 임시 연락처를 만료했다고 알림(`SocialRequest::ContactExpired`): 그 노드가 아직 내 임시 연락처면 내 인증을
+/// 다시 보내 상대가 `Expired`로 거절하면 이쪽도 만료합니다(`peers::reconfirm_auth`). 알림을 늦게 처리하면 그사이 새 링크로
+/// 다시 만난 연락처를 만료하므로 상대의 지금 답으로 정합니다. 친구는 그대로 둡니다. 다시 확인하면 true.
+pub(crate) fn handle_contact_expired(node: &Arc<Node>, peer: PeerId) -> bool {
+    if !peer_contact(node, &peer).is_some_and(|f| f.kind == ContactKind::Temporary) {
+        return false;
     }
-    YpResponse::Social(SocialReply::default())
+    node.spawn_detached(move |node| async move {
+        peers::reconfirm_auth(&node, peer).await;
+    });
+    true
 }
 
 /// 만료된 연락처인지(그 사람의 인증을 `Expired`로 거절).

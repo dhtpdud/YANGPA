@@ -40,7 +40,8 @@ struct CanonRef<'a> {
 /// 정규 인코딩 끝의 선택 꼬리. AI 설정이 비었으면 해산 표시만(예전 바이트 그대로), 있으면 해산 표시(거짓이라도) 뒤에
 /// AI 설정을 싣고, 자동 번역 크루 언어가 있을 때만 그 뒤에 더 싣습니다(없으면 이 칸을 모르는 빌드와 같은 바이트).
 /// 온보딩이 있으면 언어 칸을 늘 싣고(없으면 빈 문자열: 언어 코드는 두 글자 이상) 그 뒤에 온보딩을, 온보딩 번역이 있을
-/// 때만 그 뒤에 번역을 싣습니다(번역은 온보딩이 있을 때만 남음).
+/// 때만 그 뒤에 번역을 싣습니다(번역은 온보딩이 있을 때만 남음). 구독자 역할 뒤에는 문 시드나 봉인된 초대가 있을 때만
+/// (문, 봉인 목록)을 한 칸으로 싣습니다.
 /// postcard 튜플은 길이를 싣지 않아 값이 이어 붙습니다.
 struct Tail<'a> {
     disbanded: bool,
@@ -48,29 +49,39 @@ struct Tail<'a> {
     onboarding: &'a Onboarding,
     langs: &'a OnboardingLangs,
     subs: &'a [SubscriberRole],
+    door: &'a Option<Secret32>,
+    seals: &'a [InviteSeal],
 }
 
 impl Tail<'_> {
+    fn has_door(&self) -> bool {
+        self.door.is_some() || !self.seals.is_empty()
+    }
+
     fn is_default(&self) -> bool {
         !self.disbanded
             && self.ai.is_empty()
             && self.onboarding.is_empty()
             && self.langs.is_empty()
             && self.subs.is_empty()
+            && !self.has_door()
     }
 }
 
 impl Serialize for Tail<'_> {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeTuple;
-        let subs = (!self.subs.is_empty()).then_some(self.subs);
+        let door = self.has_door().then_some((self.door, self.seals));
+        let subs = (!self.subs.is_empty() || door.is_some()).then_some(self.subs);
         let langs = (!self.langs.is_empty() || subs.is_some()).then_some(self.langs);
         let ob = (!self.onboarding.is_empty() || langs.is_some()).then_some(self.onboarding);
         if self.ai.is_empty() && ob.is_none() {
             return s.serialize_bool(self.disbanded);
         }
         let auto = self.ai.auto_lang.as_deref();
-        let n = if subs.is_some() {
+        let n = if door.is_some() {
+            7
+        } else if subs.is_some() {
             6
         } else if langs.is_some() {
             5
@@ -93,6 +104,9 @@ impl Serialize for Tail<'_> {
         }
         if let Some(subs) = subs {
             t.serialize_element(subs)?;
+        }
+        if let Some(door) = door {
+            t.serialize_element(&door)?;
         }
         t.end()
     }
@@ -136,6 +150,8 @@ struct CanonOwned {
     onboarding_langs: OnboardingLangs,
     #[serde(deserialize_with = "trailing_subs")]
     subscriber_roles: Vec<SubscriberRole>,
+    #[serde(deserialize_with = "trailing_door")]
+    door: (Option<Secret32>, Vec<InviteSeal>),
 }
 
 /// 정규 인코딩 끝의 선택 표시: 바이트가 끝났으면(해산하지 않은 크루) 거짓입니다. 깨진 바이트도 거짓이 되지만 상태 해시
@@ -167,6 +183,13 @@ fn trailing_langs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<OnboardingLa
 /// 온보딩 번역 뒤의 선택 구독자 역할: 바이트가 끝났으면 없음입니다.
 fn trailing_subs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<SubscriberRole>, D::Error> {
     Ok(Vec::<SubscriberRole>::deserialize(d).unwrap_or_default())
+}
+
+/// 구독자 역할 뒤의 선택 (문 시드, 봉인된 초대): 바이트가 끝났으면 없음입니다.
+fn trailing_door<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<(Option<Secret32>, Vec<InviteSeal>), D::Error> {
+    Ok(<(Option<Secret32>, Vec<InviteSeal>)>::deserialize(d).unwrap_or_default())
 }
 
 impl Machine {
@@ -385,6 +408,8 @@ impl Machine {
                 onboarding: &self.st.onboarding,
                 langs: &self.st.onboarding_langs,
                 subs: &self.st.subscriber_roles,
+                door: &self.st.door,
+                seals: &self.st.invite_seals,
             },
         };
         postcard::to_stdvec(&c).expect("상태 직렬화는 실패하지 않음")
@@ -419,6 +444,8 @@ impl Machine {
                 onboarding: c.onboarding,
                 onboarding_langs: c.onboarding_langs,
                 subscriber_roles: c.subscriber_roles,
+                door: c.door.0,
+                invite_seals: c.door.1,
                 ..c.st
             },
             deleted_channels: c.deleted_channels,

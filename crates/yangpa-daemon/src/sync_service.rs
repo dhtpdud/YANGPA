@@ -32,7 +32,7 @@ use yangpa_sync::policy::{
     DataType, SeedRefusal, SeedRequest, TokenBucket, check_seed_request, may_read_scoped,
 };
 use yangpa_sync::reconcile::{
-    FingerprintSource, MemorySet, ReconcileRequest, ReconcileResponse, Reconciler,
+    FingerprintSource, MemorySet, ReconcileConfig, ReconcileRequest, ReconcileResponse, Reconciler,
     answer_fingerprints, answer_ids, full_range,
 };
 
@@ -54,6 +54,8 @@ const PULL_FLUSH_BATCHES: usize = 4;
 
 /// 모은 묶음을 이보다 오래 두지 않습니다(느린 피어에게서 받을 때도 상태가 너무 늦지 않게).
 const PULL_FLUSH_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+/// 첫 동기화가 공간마다 연결 전 글의 채널 뿌리 묻기를 기다리는 상한(내 기기는 직접 연결로 1초 안에 답함).
+const FIRST_SYNC_ROOTS_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// 모아 둔 이벤트가 대략 이만큼(본문 + 서명·머리) 되면 묶음 수와 무관하게 적용합니다. 묶음 하나가 메시지 한도(8MB)까지
 /// 될 수 있어, 묶음 수로만 끊으면 따라잡기 하나가 32MB 넘게 들고 있게 됩니다.
@@ -94,6 +96,10 @@ pub(crate) struct SyncState {
     pub(crate) groups: crate::topics::GroupTopics,
     /// 채널 묶음·알림 토픽(선택 기능).
     pub(crate) channels: crate::chantopics::ChannelTopics,
+    /// 들어가서 지난 기록을 받는 중인 채널([`crate::history`]).
+    pub(crate) backfilling: Mutex<HashSet<(SpaceId, ChannelId)>>,
+    /// 이번 실행에서 들어간 미룬 채널의 경계. 그 아래 글은 지난 기록이라 알리지 않습니다([`crate::history::is_old`]).
+    pub(crate) opened: Mutex<HashMap<(SpaceId, ChannelId), u64>>,
 }
 
 /// 남의 받은편지함 이벤트를 받았으면 그 크기를 셉니다. 전달자로서 받을 것은 부르는 쪽이 미리 거릅니다.
@@ -599,7 +605,7 @@ fn splitmix64(x: u64) -> u64 {
 
 /// gossip 메시지 하나에 담을 이벤트 묶음. 개수뿐 아니라 크기도 한도 안으로 나눕니다. 키 갱신 조각·키 묶음은 하나가
 /// 수백 KiB일 수 있어, 개수로만 묶으면 메시지가 한도를 넘어 통째로 보내지지 않습니다.
-fn gossip_chunks(events: Vec<SignedEvent>) -> Vec<Vec<SignedEvent>> {
+pub(crate) fn gossip_chunks(events: Vec<SignedEvent>) -> Vec<Vec<SignedEvent>> {
     // 머리·부모 해시와 직렬화 몫을 넉넉히 잡고, 혼합 서명(공개키 포함 1.6KiB 남짓)은 따로 더합니다.
     const BUDGET: usize = yangpa_net::MAX_GOSSIP_MESSAGE - 32 * 1024;
     let size = |ev: &SignedEvent| {
@@ -635,7 +641,9 @@ fn push_to(
 ) {
     let events = Arc::new(events);
     for (user, device) in devices {
-        let known = peers::peer_for_device(node, &device);
+        // 기기 연결 직후 Tor로 아직 인증하지 못한 내 기기는 승인을 물은 직접 연결로 보냅니다.
+        let known = crate::p2p::linked_peer(node, &device)
+            .or_else(|| peers::peer_for_device(node, &device));
         let events = events.clone();
         node.spawn_detached(move |node| async move {
             // 주소를 모르는 기기는 위치 기록(DHT)·멤버 소개로 찾아 봅니다.
@@ -668,7 +676,10 @@ async fn push(
     peer: PeerId,
     events: &[SignedEvent],
 ) -> Result<()> {
-    peers::ensure_auth(node, peer).await?;
+    let p2p = crate::p2p::is_p2p_peer(node, &peer);
+    if !p2p {
+        peers::ensure_auth(node, peer).await?;
+    }
     let mut reconfirmed = false;
     for chunk in events.chunks(MAX_EVENTS_PER_MESSAGE) {
         let req = YpRequest::PushEvents {
@@ -688,7 +699,12 @@ async fn push(
             )
         {
             reconfirmed = true;
-            if peers::reconfirm_auth(node, peer).await {
+            let again = if p2p {
+                crate::p2p::reconfirm(node, peer).await
+            } else {
+                peers::reconfirm_auth(node, peer).await
+            };
+            if again {
                 r = crate::p2p::request(node, peer, req).await?;
             }
         }
@@ -1040,6 +1056,26 @@ pub(crate) fn catch_up_idle(node: &Node) -> bool {
     node.sync.running.lock().is_empty()
 }
 
+/// 내 다른 기기와의 따라잡기가 없는지(연결된 기기의 첫 동기화 끝). 다른 멤버와의 따라잡기는 Tor로 채널마다 왕복해 큰
+/// 크루면 몇 분 걸리므로 기다리지 않습니다(그 몫은 내 기기가 이미 가진 것).
+pub(crate) fn own_catch_up_idle(node: &Node) -> bool {
+    let Ok(me) = node.me() else {
+        return true;
+    };
+    // 피어 표를 보기 전에 따라잡기 표 잠금을 놓습니다.
+    let peers: Vec<PeerId> = node.sync.running.lock().keys().map(|(_, p)| *p).collect();
+    !peers.iter().any(|p| {
+        node.peers
+            .identity_of(p)
+            .is_some_and(|(u, _)| u == me.user())
+    })
+}
+
+/// 이 (공간, 피어) 따라잡기가 끝나지 않고 도는 것으로 둡니다(시험용: Tor로 몇 분 걸리는 다른 멤버와의 따라잡기).
+pub(crate) fn hold_catch_up(node: &Node, space: SpaceId, peer: PeerId) {
+    node.sync.running.lock().insert((space, peer), None);
+}
+
 /// 이 공간의 따라잡기가 도는 중인지(시험용).
 pub(crate) fn catching_up(node: &Node, space: &SpaceId) -> bool {
     node.sync.running.lock().keys().any(|(s, _)| s == space)
@@ -1087,7 +1123,8 @@ pub(crate) fn spawn_pull(node: &Arc<Node>, space: SpaceId, peer: PeerId, pull: P
 
 async fn catch_up(node: &Arc<Node>, space: SpaceId, peer: PeerId, pull: Pull) -> Result<()> {
     // P2P 피어와는 함께 참여한 P2P 전용 채널의 채널 스트림만 맞춥니다(공간 스트림은 Tor로).
-    if crate::p2p::is_p2p_peer(node, &peer) {
+    let p2p = crate::p2p::is_p2p_peer(node, &peer);
+    if p2p {
         if node.peers.p2p_identity(&peer).is_none() {
             return Err(Error::PeerUnauthenticated);
         }
@@ -1099,17 +1136,29 @@ async fn catch_up(node: &Arc<Node>, space: SpaceId, peer: PeerId, pull: Pull) ->
         // 신뢰로 일반 내용도 이 연결로 나르면 나머지는 같은 기기의 Tor 피어로 맞춥니다(`p2p::request`가 이 연결로 돌림).
         if let Some(tor) = crate::p2p::normal_tor_peer(node, &peer) {
             spawn_pull(node, space, tor, pull);
+            return Ok(());
         }
-        return Ok(());
+        // Tor로 아직 인증하지 못한 내 기기(기기 연결 직후): 공간 스트림부터 모두 이 연결로 맞춥니다.
+        if !crate::p2p::own_without_tor(node, &peer) {
+            return Ok(());
+        }
     }
     crate::checkpoint::wait_prepared(node, &space).await;
-    peers::ensure_auth(node, peer).await?;
+    if !p2p {
+        peers::ensure_auth(node, peer).await?;
+    }
     let started = std::time::Instant::now();
     if let Err(e) = sync_stream(node, space, peer, StreamId::Space, pull).await {
         // 상대가 걸어 온 인증에 답만 하고 상대는 이 기기를 받지 않았으면 이쪽만 상대를 인증된 피어로 압니다. 내 인증을
         // 한 번 다시 보내 확인합니다: 상대가 아직 답을 처리하지 못했으면 받아 주고, 이 기기를 폐기했으면 `Revoked`로
         // 알려 와 지우게 됩니다(그러지 않으면 다음에 이쪽이 먼저 걸 때까지 모름).
-        if !matches!(e, Error::PeerUnauthenticated) || !peers::reconfirm_auth(node, peer).await {
+        let again = matches!(e, Error::PeerUnauthenticated)
+            && if p2p {
+                crate::p2p::reconfirm(node, peer).await
+            } else {
+                peers::reconfirm_auth(node, peer).await
+            };
+        if !again {
             return Err(e);
         }
         sync_stream(node, space, peer, StreamId::Space, pull).await?;
@@ -1167,6 +1216,27 @@ async fn catch_up(node: &Arc<Node>, space: SpaceId, peer: PeerId, pull: Pull) ->
         }
     }
     retry_refused(node, space, peer, refused);
+    if pull == Pull::Full {
+        // 첫 동기화 중 내 기기와 다 맞췄으면 연결 전 글의 채널 뿌리를 묻고 이 공간을 끝난 것으로 셉니다(따라잡기 표에
+        // 남아 있는 동안 첫 동기화가 기다림). 아무도 갖지 않은 뿌리로 Tor 피어를 다 도는 동안 붙잡히지 않게 묻기는 따로
+        // 띄우고 [`FIRST_SYNC_ROOTS_WAIT`]까지만 기다립니다(남은 묻기는 뒤에서 이어짐).
+        let own = node.me().is_ok_and(|me| {
+            node.peers
+                .identity_of(&peer)
+                .is_some_and(|(u, _)| u == me.user())
+        });
+        if own && crate::identity::first_syncing(node) {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            node.spawn_detached(move |node| async move {
+                crate::keygroup::relay::ask_waiting_now(&node, space).await;
+                let _ = tx.send(());
+            });
+            let _ = tokio::time::timeout(FIRST_SYNC_ROOTS_WAIT, rx).await;
+            crate::identity::note_space_synced(node, space);
+        } else {
+            crate::keygroup::relay::ask_waiting(node, space);
+        }
+    }
     Ok(())
 }
 
@@ -1233,6 +1303,18 @@ pub(crate) async fn sync_space_stream(
     peer: PeerId,
 ) -> Result<()> {
     sync_stream(node, space, peer, StreamId::Space, Pull::Full).await
+}
+
+/// 지난 기록을 미룬 채널에 들어갔을 때 그 기록을 받습니다(`history::open`이 경계를 지운 뒤라 평소 맞추기와 같고, 채널
+/// 스트림의 지문 비교는 최근 구간부터 함).
+pub(crate) async fn backfill_channel(
+    node: &Arc<Node>,
+    space: SpaceId,
+    peer: PeerId,
+    channel: ChannelId,
+) -> Result<()> {
+    peers::ensure_auth(node, peer).await?;
+    sync_stream(node, space, peer, StreamId::Channel(channel), Pull::Full).await
 }
 
 async fn request(node: &Node, peer: PeerId, req: YpRequest) -> Result<YpResponse> {
@@ -1394,20 +1476,28 @@ async fn sync_stream(
         };
     let mut buf = PullBuffer::new(pull);
     // 체크포인트 경계: 공간 스트림에서 경계 아래 이벤트는 받지 않고 그 부모를 따라가지 않습니다(체크포인트가 대신함).
-    let floor = if stream == StreamId::Space {
-        checkpoint::floor(node, &space)
-    } else {
-        0
+    // 지난 기록을 미룬 채널은 경계(볼 수 있게 된 때) 이후만 맞춥니다(`history`).
+    let floor = match stream {
+        StreamId::Space => checkpoint::floor(node, &space),
+        StreamId::Channel(c) => crate::history::floor(node, &space, &c),
+        StreamId::Inbox(_) | StreamId::KeyGroup(_) => 0,
     };
+    let later = floor > 0 && stream != StreamId::Space;
     let below = |ids: Vec<EventId>| -> Vec<EventId> {
-        if floor == 0 {
+        if floor == 0 || later {
             return ids;
         }
         ids.into_iter()
             .filter(|id| !checkpoint::is_below(node, &space, id))
             .collect()
     };
-    let mut want = below(unknown(node, space, stream, &heads)?);
+    // 미룬 채널은 부모를 따라가지 않습니다: 머리에서 내려가면 따라잡기마다 경계 아래 이벤트를 받아 버리게 됩니다(경계부터
+    // 지문 비교로 맞춤).
+    let mut want = if later {
+        Vec::new()
+    } else {
+        below(unknown(node, space, stream, &heads)?)
+    };
     let mut rounds = 0;
     while !want.is_empty() && rounds < CHASE_ROUNDS {
         rounds += 1;
@@ -1448,17 +1538,17 @@ async fn sync_stream(
     if !buf.flush(node, space, peer).await? {
         return Ok(());
     }
-    // 머리가 같고 빠진 부모도 없으면 끝.
+    // 머리가 같고 빠진 부모도 없으면 끝. 미룬 채널의 빠진 부모는 경계 아래 지난 기록이라 셈하지 않습니다.
     let local_heads = node.store.heads(&space, stream)?;
     let local_missing = below(node.store.missing_parents(&space, stream)?);
     let mut same: Vec<EventId> = heads.clone();
     same.sort_unstable();
     let mut mine = local_heads.clone();
     mine.sort_unstable();
-    if same == mine && local_missing.is_empty() {
+    if same == mine && (local_missing.is_empty() || later) {
         return Ok(());
     }
-    reconcile(node, space, peer, stream, remote_max, pull).await
+    reconcile(node, space, peer, stream, remote_max, pull, floor).await
 }
 
 fn unknown(node: &Node, space: SpaceId, stream: StreamId, ids: &[EventId]) -> Result<Vec<EventId>> {
@@ -1563,14 +1653,21 @@ async fn reconcile(
     stream: StreamId,
     remote_max: u64,
     pull: Pull,
+    floor: u64,
 ) -> Result<()> {
     let local_max = node.store.stream_max_lamport(&space, stream)?;
     let mut range = full_range(local_max.max(remote_max));
-    if stream == StreamId::Space {
-        // 경계 아래는 맞추지 않습니다(체크포인트로 들어온 가입자에게는 없고, 받아도 해소기가 쓰지 않음).
-        range.start = checkpoint::floor(node, &space).min(range.end);
-    }
-    let mut rec = Reconciler::new(range);
+    // 경계 아래는 맞추지 않습니다: 공간 스트림은 체크포인트로 들어온 가입자에게 없고 받아도 해소기가 쓰지 않으며, 미룬
+    // 채널은 들어갈 때 받습니다.
+    range.start = floor.min(range.end);
+    // 채널 기록은 최근 것부터 채웁니다(지난 기록이 화면 위로 쌓이게).
+    let mut rec = Reconciler::with_config(
+        range,
+        ReconcileConfig {
+            newest_first: matches!(stream, StreamId::Channel(_)),
+            ..ReconcileConfig::default()
+        },
+    );
     let mut buf = PullBuffer::new(pull);
     while let Some((token, req)) = rec.next_request() {
         let src = StoreSource {
@@ -1804,7 +1901,7 @@ pub(crate) fn check(
 }
 
 pub(crate) fn handle_get_heads(
-    node: &Node,
+    node: &Arc<Node>,
     peer: PeerId,
     space: SpaceId,
     stream: StreamId,
@@ -1813,6 +1910,11 @@ pub(crate) fn handle_get_heads(
         Ok(x) => x,
         Err(r) => return r,
     };
+    // 인증된 채로 쫓겨난 기기(친구이거나 추방 전 연결)가 공간 스트림을 따라잡으려 하면 아래에서 거절되므로 추방을 알립니다.
+    if stream == StreamId::Space && !state.is_member(&user) && !crate::p2p::is_p2p_peer(node, &peer)
+    {
+        crews::notice_removed(node, peer, user, device, Some(space));
+    }
     if let Err(r) = check_meta(node, &peer, &space, &state, user, device, &stream, 64) {
         return r;
     }

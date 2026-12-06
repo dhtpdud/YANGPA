@@ -14,9 +14,16 @@ use yangpa_rpc::endpoint;
 /// 런타임을 내릴 때 남은 블로킹 작업을 기다리는 시간(yangpad와 같음).
 const RUNTIME_SHUTDOWN: Duration = Duration::from_secs(2);
 
+/// 앱 프로세스의 로그 쓰기 대상(`init_tracing`). Android는 표준 출력이 어디에도 남지 않아, 데이터 폴더를 정한 뒤
+/// [`start`]가 그 폴더의 로그 파일을 엽니다(그 전의 줄은 버림).
+pub static LOG: std::sync::LazyLock<yangpa_daemon::logfile::LogWriter> =
+    std::sync::LazyLock::new(Default::default);
+
 /// 데몬 스레드를 띄웁니다. 데몬이 소켓을 열 때까지는 [`crate::daemon`]이 붙기를 되풀이합니다.
 pub fn start<R: Runtime>(app: AppHandle<R>) -> io::Result<PathBuf> {
     let data_dir = endpoint::data_dir()?;
+    // 로그 파일을 못 열어도 데몬은 띄웁니다.
+    let _ = LOG.open(&yangpa_daemon::logfile::default_path(&data_dir));
     let cfg = NodeConfig::new(&data_dir);
     std::thread::Builder::new()
         .name("yangpad".into())

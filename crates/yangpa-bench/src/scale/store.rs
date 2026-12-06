@@ -342,6 +342,8 @@ fn build(users: usize, devices: usize) -> Crew {
         onboarding: Default::default(),
         onboarding_langs: Default::default(),
         subscriber_roles: Default::default(),
+        door: None,
+        invite_seals: Default::default(),
     };
     Crew {
         space: SpaceId(tag16(0x71, 0)),

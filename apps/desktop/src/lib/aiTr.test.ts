@@ -109,7 +109,7 @@ describe('AI 번역 조건', () => {
     const v = trContext(on, sp, chan({ api_read_allowed: true }, 'volatile'), 'u2');
     expect(v?.volatile).toBe(true);
     // 이름은 ‘이름도 번역’을 켰을 때만, 크루 역할의 권한으로.
-    expect(trContext(on, sp, undefined, 'u2')).toBeNull();
+    expect(trContext({ ...on, names: false }, sp, undefined, 'u2')).toBeNull();
     expect(trContext({ ...on, names: true }, sp, undefined, 'u2')?.params.channel).toBeUndefined();
     expect(trContext({ ...on, names: true }, space(), undefined, 'u2')).toBeNull();
     expect(trOn(on, sp, 'u2')).toBe(true);
@@ -154,6 +154,9 @@ describe('AI 번역 조건', () => {
     expect(s.auto).toBe(true);
     expect(s.mine).toBe(false);
     expect(sanitizeAiTr({ mine: true }).mine).toBe(true);
+    // 이름 번역은 처음엔 켜고, 끈 것은 그대로 둡니다.
+    expect(s.names).toBe(true);
+    expect(sanitizeAiTr({ names: false }).names).toBe(false);
     // 예전 채널별 번역은 그 크루 전체 번역으로 옮깁니다.
     expect(sanitizeAiTr({ channels: { 's3/c1': true, 's3/c2': true } }).always).toEqual({ s3: true });
   });

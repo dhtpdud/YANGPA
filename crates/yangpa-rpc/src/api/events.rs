@@ -11,7 +11,7 @@ use super::params::DeviceLinkRequestView;
 use super::serde_util::SecretString;
 use super::types::{
     BridgesView, CheckpointAlertKind, DeviceLinkStatus, FlairView, MessageView, NetStatus,
-    PendingConfirmation, PresenceView, Topology, TransferRates, VoiceParticipant,
+    PendingConfirmation, PresenceView, SyncStep, Topology, TransferRates, VoiceParticipant,
 };
 use crate::server::AuthInfo;
 
@@ -27,6 +27,9 @@ pub struct NotifyView {
     /// 보낸 사람(알림에 프사를 띄울 때 씀). 휘발성 채널은 보낸 사람을 알리지 않아 없습니다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender: Option<NotifySender>,
+    /// 새로 볼 수 있게 된 채널에 들어가 받은 지난 기록. OS 알림·안 읽음 수를 올리지 않습니다(protocol.md "따라잡기" 6).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub history: bool,
 }
 
 /// [`NotifyView::sender`]: 프사(없으면 이름 머리글자로 그리는 기본 프사)를 그릴 재료.
@@ -167,6 +170,13 @@ pub enum Notification {
     /// 내 기기로 연결된 뒤 첫 동기화가 끝남(`identity.get`의 `first_syncing`이 꺼짐).
     #[serde(rename = "device.synced")]
     DeviceSynced,
+    /// 첫 동기화가 받는 것이 바뀜(바뀔 때만). 사진은 받았거나 한 번 받기를 끝낸 것을 `done`으로 셉니다.
+    #[serde(rename = "device.sync_progress")]
+    DeviceSyncProgress {
+        step: SyncStep,
+        done: u32,
+        total: u32,
+    },
     /// 후원 확인 상태가 바뀌었거나 로그인이 끝났음. `supporter.status`로 다시 읽습니다. 로그인이 실패했으면 `error`.
     #[serde(rename = "supporter.updated")]
     SupporterUpdated {
@@ -243,6 +253,7 @@ impl Notification {
         "device.link_request",
         "device.link_result",
         "device.synced",
+        "device.sync_progress",
         "supporter.updated",
         "subrole.updated",
         "update.progress",
@@ -281,6 +292,7 @@ impl Notification {
             Notification::DeviceLinkRequest(_) => "device.link_request",
             Notification::DeviceLinkResult { .. } => "device.link_result",
             Notification::DeviceSynced => "device.synced",
+            Notification::DeviceSyncProgress { .. } => "device.sync_progress",
             Notification::SupporterUpdated { .. } => "supporter.updated",
             Notification::SubroleUpdated { .. } => "subrole.updated",
             Notification::UpdateProgress { .. } => "update.progress",
@@ -320,6 +332,7 @@ impl Notification {
             | Notification::DeviceLinkRequest(_)
             | Notification::DeviceLinkResult { .. }
             | Notification::DeviceSynced
+            | Notification::DeviceSyncProgress { .. }
             | Notification::SupporterUpdated { .. }
             | Notification::SubroleUpdated { .. }
             | Notification::UpdateProgress { .. }
@@ -409,6 +422,7 @@ pub fn default_notification_filter(auth: &AuthInfo, n: &Notification) -> Option<
                     channel: *channel,
                     message: message.redacted(),
                     notify: NotifyView {
+                        history: false,
                         title: notify.title.clone(),
                         body: None,
                         sender: None,
@@ -536,6 +550,7 @@ mod tests {
             channel: ChannelId([2; 16]),
             message: msg(true),
             notify: NotifyView {
+                history: false,
                 title: "게임 모임 #비밀".into(),
                 body: None,
                 sender: None,
@@ -663,6 +678,7 @@ mod tests {
             channel: ChannelId([2; 16]),
             message: msg(true),
             notify: NotifyView {
+                history: false,
                 title: "t".into(),
                 body: Some("비밀 내용".into()),
                 sender: None,

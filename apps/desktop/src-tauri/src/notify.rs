@@ -275,7 +275,8 @@ fn select(
                 let Some(me) = cx.me else {
                     continue;
                 };
-                if message.deleted || message.author == *me {
+                // 들어가서 받은 지난 기록은 새 글이 아닙니다.
+                if message.deleted || message.author == *me || notify.history {
                     continue;
                 }
                 // shortcut: 보낸 쪽 시계가 늦으면 온라인이 된 직후의 실시간 글도 조용합니다(안 읽음 표시는 남음), 불만이

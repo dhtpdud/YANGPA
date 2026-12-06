@@ -867,7 +867,9 @@ async fn archive_withholds_stripped_events_and_recounts_usage() {
             .send(space, channel, &format!("{mark} {i} {filler}"))
             .await;
         eventually("보관 노드가 메시지를 받음", || async {
-            at::stored(&r.node, &id).map(|_| ())
+            // 보관 노드는 저장한 뒤에 '내주지 않음' 표시를 따로 씁니다. 본문 없이 저장된 것은 표시까지 기다립니다.
+            let body = at::stored(&r.node, &id)?;
+            (body || at::seed_excluded(&r.node, &id)).then_some(())
         })
         .await;
         if at::seed_excluded(&r.node, &id) {

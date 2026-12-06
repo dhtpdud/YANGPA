@@ -146,6 +146,8 @@ pub(crate) async fn set_ai_profiles(
         return Ok(empty());
     }
     publish(node, p.space, EventBody::CrewAiProfilesSet { profiles }).await?;
+    // 내 다른 기기도 이 프로필로 멤버에게 답할 수 있게 새 키를 보냅니다.
+    crate::ai::share_now(node);
     Ok(empty())
 }
 

@@ -8,11 +8,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use yangpa_core::body::{EventBody, InviteInfo};
-use yangpa_core::ids::RoleId;
-use yangpa_core::links::{InviteLink, invite_verify_key, token_hash};
-use yangpa_core::model::Permissions;
+use yangpa_core::body::{EventBody, InviteInfo, Secret32};
+use yangpa_core::ids::{LinkToken, RoleId, SpaceId};
+use yangpa_core::links::{DoorLink, InviteLink, SCHEME, invite_verify_key, token_hash};
+use yangpa_core::model::{InviteSeal, MAX_INVITE_SEAL, Permissions};
 use yangpa_core::time::Timestamp;
+use yangpa_crypto::door;
 use yangpa_rpc::RpcError;
 use yangpa_rpc::api::serde_util::TokenHash;
 use yangpa_rpc::api::{InviteJoinResult, InviteJoinStatus, InviteView, UrlResult, m};
@@ -90,6 +91,9 @@ pub(crate) async fn create(
         KeyChoice::State,
     )
     .await)?;
+    if let Some(url) = door_link(node, p.space, &long, &link.token, expires_at).await {
+        return Ok(UrlResult { url });
+    }
     let url = rpc(shortlink::save(
         node,
         &long,
@@ -99,6 +103,63 @@ pub(crate) async fn create(
         expires_at,
     ))?;
     Ok(UrlResult { url })
+}
+
+/// 크루 문으로 여는 링크를 만듭니다(protocol.md "크루 문"): 긴 링크를 링크에만 있는 비밀로 봉인해 상태에 싣고, 문
+/// 공개키와 그 비밀만 링크에 담습니다. 이 기기가 문을 띄우거나 열 수 없거나 봉인을 싣지 못하면 `None`(예전 짧은 링크).
+async fn door_link(
+    node: &Arc<Node>,
+    space: SpaceId,
+    long: &str,
+    token: &LinkToken,
+    expires_at: Option<Timestamp>,
+) -> Option<String> {
+    if !crate::door::available(node) {
+        return None;
+    }
+    let seed = ensure_door(node, space).await?;
+    let mut secret = [0u8; door::INVITE_SECRET_LEN];
+    secret.copy_from_slice(&Secret32::random().0[..door::INVITE_SECRET_LEN]);
+    let sealed = door::seal_invite(&secret, &format!("{SCHEME}{}", shortlink::fragment(long)));
+    if sealed.len() > MAX_INVITE_SEAL {
+        return None;
+    }
+    let seal = InviteSeal {
+        token_hash: token_hash(token),
+        lookup: door::invite_lookup(&secret),
+        sealed,
+    };
+    let body = EventBody::InviteSeal { seal };
+    if let Err(e) = author::publish(node, space, None, &body, KeyChoice::State).await {
+        tracing::debug!(error = %e, "봉인된 초대를 싣지 못해 짧은 링크를 줌");
+        return None;
+    }
+    let url = DoorLink {
+        door: door::door_public(&seed.0),
+        secret,
+    }
+    .url();
+    if let Err(e) = shortlink::save_door(node, long, url.clone(), token, space, expires_at, seed) {
+        tracing::warn!(error = %e, "문 링크를 남기지 못해 짧은 링크를 줌");
+        return None;
+    }
+    crate::door::kick(node);
+    Some(url)
+}
+
+/// 크루 문 시드. 없으면 새로 놓고, 같은 때 다른 멤버가 먼저 놓았으면(내 것은 거부됨) 그 문을 씁니다.
+async fn ensure_door(node: &Arc<Node>, space: SpaceId) -> Option<Secret32> {
+    if let Some(d) = node.space_state(&space)?.door.clone() {
+        return Some(d);
+    }
+    let body = EventBody::CrewDoorSet {
+        prev: None,
+        seed: Secret32::random(),
+    };
+    if let Err(e) = author::publish(node, space, None, &body, KeyChoice::State).await {
+        tracing::debug!(error = %e, "크루 문을 놓지 못함");
+    }
+    node.space_state(&space)?.door.clone()
 }
 
 /// 이 기기에서 만든 초대 링크를 다시 돌려줍니다. 링크를 가지면 들어올 수 있으므로 목록(`Read`)에 싣지 않고 만들기와 같은
@@ -176,7 +237,25 @@ pub(crate) async fn join(
     _ctx: &CallCtx,
     p: P<m::InviteJoin>,
 ) -> R<m::InviteJoin> {
-    let (space, joined) = rpc(crews::join(node, &p.url).await)?;
+    let door = InviteLink::parse_door(&p.url).is_some();
+    let (space, joined) = crews::join(node, &p.url).await.map_err(|e| match e {
+        // 문 링크는 크루 멤버 기기가 띄운 문 칸 가운데 하나에 닿으면 됩니다. 모두 꺼졌거나 링크가 막 만들어져
+        // 아직 문을 띄운(봉인을 받은) 기기가 없는 때입니다.
+        Error::Network(why) if door => {
+            tracing::debug!(%why, "크루 문에 닿지 못함");
+            RpcError::network(
+                "크루에서 지금 켜져 있는 기기에 닿지 못했습니다. 크루 멤버의 기기가 하나라도 켜져 있어야 하고, 방금 만든 링크라면 몇 분 뒤 같은 링크로 다시 시도하세요",
+            )
+        }
+        // 짧은 링크는 만든 기기만 열고 받아 줍니다. 그 기기가 꺼졌거나, 막 켜서 onion이 몇 분 동안 안 열리는 때입니다.
+        Error::Network(why) => {
+            tracing::debug!(%why, "초대 링크를 만든 기기에 닿지 못함");
+            RpcError::network(
+                "초대 링크를 만든 기기에 닿지 못했습니다. 그 기기가 켜져 있어야 하고, 방금 켰다면 몇 분 뒤 같은 링크로 다시 시도하세요",
+            )
+        }
+        e => e.into(),
+    })?;
     Ok(InviteJoinResult {
         space,
         status: if joined {

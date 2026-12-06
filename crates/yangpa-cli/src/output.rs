@@ -18,7 +18,7 @@ use yangpa_rpc::api::{
     IdentityView, InviteView, MemberView, MessageListResult, MessageSearchPage, MessageView,
     NatStatus, NetMode, NetStatus, Notification, PeerPolicy, PeerView, PendingConfirmation,
     ReportStatus, ReportView, SeederPolicy, SpaceSummary, SpaceView, StatusResult, StunServers,
-    TokenView, UserDeviceView,
+    SyncStep, TokenView, UserDeviceView,
 };
 use yangpa_rpc::api::{
     BlobCacheView, BlobPinView, CheckpointAlertKind, CommitterCandidate, ConnectionMode,
@@ -1440,6 +1440,17 @@ pub fn notification_line(n: &Notification, show_volatile: bool) -> String {
             DeviceLinkStatus::Failed => "[기기 연결] 받은 묶음을 쓰지 못했습니다".to_owned(),
         },
         Notification::DeviceSynced => "[기기 연결] 첫 동기화를 마쳤습니다".to_owned(),
+        Notification::DeviceSyncProgress { step, done, total } => {
+            let what = match step {
+                SyncStep::Connect => "내 기기에 연결하는 중",
+                SyncStep::Spaces => "크루와 친구 목록을 받는 중",
+                SyncStep::History => "채팅 기록을 받는 중",
+                SyncStep::Profiles => "프로필 사진을 받는 중",
+                SyncStep::Icons => "크루 사진을 받는 중",
+                SyncStep::Finishing => "마무리하는 중",
+            };
+            format!("[기기 연결] 첫 동기화: {what} {done}/{total}")
+        }
         Notification::SupporterUpdated { error } => match error {
             Some(e) => format!("[후원] 후원 확인 로그인 실패({e})"),
             None => "[후원] 후원 확인 상태가 바뀌었습니다".to_owned(),
@@ -1597,6 +1608,7 @@ mod tests {
             channel: ChannelId([2; 16]),
             message: msg(true),
             notify: NotifyView {
+                history: false,
                 title: "모임".into(),
                 body: None,
                 sender: None,
@@ -1609,6 +1621,7 @@ mod tests {
             channel: ChannelId([2; 16]),
             message: msg(false),
             notify: NotifyView {
+                history: false,
                 title: "모임".into(),
                 body: None,
                 sender: None,
@@ -1724,6 +1737,7 @@ mod tests {
             volatile_cap: None,
             volatile_full: false,
             has_new: false,
+            history_syncing: false,
         };
         // 중첩 카테고리(4)는 공지 뒤에 한 단계 들여, 그 안의 채널(5)은 두 단계 들여 나옵니다. 카테고리 안은 채널과 하위
         // 카테고리를 위치 순으로 섞으므로(같으면 채널 먼저) 위치가 더 큰 채널(6)은 하위 카테고리 뒤에 옵니다.

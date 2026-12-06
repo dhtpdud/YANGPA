@@ -126,6 +126,10 @@ pub enum EventKind {
     CrewOnboardingLangSet,
     /// 크루 구독자 역할 목록 전체(`CrewSubscriberRolesSet`).
     CrewSubscriberRolesSet,
+    /// 크루 문 시드(`CrewDoorSet`).
+    CrewDoorSet,
+    /// 문에서 내줄 봉인된 초대 링크(`InviteSeal`).
+    InviteSeal,
     // 키 합의 레인: 그룹 키 갱신. 본문은 상태 키로 암호화.
     /// 키 그룹 갱신 한 조각(`KeyUpdatePayload`). 크루 그룹은 공간 스트림, 비공개 그룹은 `KeyGroup` 스트림.
     KeyUpdate,
@@ -208,6 +212,8 @@ impl EventKind {
         (108, EventKind::OnboardingPick),
         (109, EventKind::CrewOnboardingLangSet),
         (110, EventKind::CrewSubscriberRolesSet),
+        (111, EventKind::CrewDoorSet),
+        (112, EventKind::InviteSeal),
     ];
 
     pub fn code(self) -> u16 {
@@ -884,6 +890,9 @@ mod tests {
         assert_eq!(EventKind::CrewOnboardingLangSet.lane(), Lane::State);
         assert_eq!(EventKind::CrewSubscriberRolesSet.code(), 110);
         assert_eq!(EventKind::CrewSubscriberRolesSet.lane(), Lane::State);
+        assert_eq!(EventKind::CrewDoorSet.code(), 111);
+        assert_eq!(EventKind::InviteSeal.code(), 112);
+        assert_eq!(EventKind::InviteSeal.lane(), Lane::State);
         // 익명 글은 메시지 레인이고 본문 종류는 원래 종류입니다.
         for (anon, base) in [
             (EventKind::AnonMessage, EventKind::Message),

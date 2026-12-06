@@ -216,17 +216,23 @@ pub fn onion_key(host: &str) -> Option<[u8; 32]> {
 
 /// 공개키의 onion 주소([`onion_key`]의 반대).
 pub fn onion_from_key(key: [u8; 32], port: u16) -> Option<Multiaddr> {
+    onion_multiaddr(&onion_host(key)?, port)
+}
+
+/// 공개키의 onion 이름(`xxxx.onion`).
+pub fn onion_host(key: [u8; 32]) -> Option<String> {
     #[cfg(feature = "tor")]
     {
         use safelog::DisplayRedacted;
-        let host = tor_hsservice::HsId::from(key)
-            .display_unredacted()
-            .to_string();
-        onion_multiaddr(&host, port)
+        Some(
+            tor_hsservice::HsId::from(key)
+                .display_unredacted()
+                .to_string(),
+        )
     }
     #[cfg(not(feature = "tor"))]
     {
-        let _ = (key, port);
+        let _ = key;
         None
     }
 }

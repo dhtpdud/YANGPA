@@ -65,10 +65,12 @@ async fn ban_inner(node: &Arc<Node>, p: MemberBanParams) -> Result<(), RpcError>
         reason,
         delete_since,
     };
+    let before = crate::door::state_key_now(node, &p.space);
     // 기기 제거·상태 키 회전은 커밋 확정 기기가 상태 변화를 보고 합니다(추방과 같음).
     let ev = rpc(author::publish(node, p.space, None, &body, KeyChoice::State).await)?;
     if was_member {
         crews::tell_removed(node, p.space, devices, ev);
+        crate::door::rotate_after_removal(node, p.space, before);
     }
     Ok(())
 }

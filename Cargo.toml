@@ -34,7 +34,7 @@ default-members = [
 exclude = ["third_party"]
 
 [workspace.package]
-version = "1.5.5"
+version = "1.6.0"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 rust-version = "1.91"
@@ -68,6 +68,8 @@ imbl = { version = "7.0.2", features = ["serde"] }
 # 암호
 blake3 = "1"
 ed25519-dalek = { version = "2", features = ["rand_core", "zeroize", "serde"] }
+# 크루 문 칸 키(문 키에 칸 번호를 곱함, `yangpa-crypto::door`). ed25519-dalek이 쓰는 판과 같습니다.
+curve25519-dalek = "4.1"
 # 혼합 서명의 양자 내성 쪽: FN-DSA(Falcon)-512. 표준(FIPS 206) 전이라 판마다 키·서명 형식이 바뀔 수 있어 판을 못박고,
 # 고정 시드 키 시험(`sign::tests`)으로 키 생성 결과가 그대로인지 확인합니다.
 fn-dsa = "=0.4.0"
@@ -102,6 +104,9 @@ libp2p = { version = "0.57", features = [
 arti-client = { version = "0.47", default-features = false, features = ["tokio", "rustls", "onion-service-client", "onion-service-service", "vanguards", "static-sqlite", "bridge-client", "pt-client", "experimental-api"] }
 tor-rtcompat = { version = "0.47", features = ["tokio", "rustls"] }
 tor-hsservice = "0.47"
+# 크루 문 onion을 밖에서 준 키로 띄울 때(`launch_onion_service_with_hsid`). 위 크레이트들의 하위 의존성입니다.
+tor-hscrypto = "0.47"
+tor-llcrypto = "0.47"
 # yangpa-net의 onion 서비스 수신(스트림 수락·거절 셀, 주소 표기)과 자체 CBOR 코덱. 이미 위 크레이트들의 하위 의존성입니다.
 tor-cell = { version = "0.47", default-features = false }
 tor-proto = { version = "0.47", default-features = false, features = ["hs-service"] }

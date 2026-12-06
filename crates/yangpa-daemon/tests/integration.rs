@@ -43,12 +43,15 @@ use yangpa_rpc::api::{
     ArchiveDesignateParams, ArchiveOfferParams, AttachmentInput, AuditListParams,
     BlobCacheLimitParams, BlobFetchParams, BlobParams, BlobReadParams, ChannelCreateParams,
     CrewCreateParams, CrewUpdateParams, DeviceRevokeParams, EmojiCreateParams, Empty, IdParams,
-    IdentityCreateParams, InviteCreateParams, InviteJoinStatus, LeakcheckParams, MemberKickParams,
-    MemberSetRolesParams, MessageListParams, MessageSendParams, Method, Notification,
-    OptSpaceParams, ProfileGetParams, RoleCreateParams, Scope, SpaceChannelParams, SpaceParams,
-    TokenCreateParams, UrlParams, m,
+    IdentityCreateParams, InviteCreateParams, InviteJoinStatus, LeakcheckParams, LogExportParams,
+    MemberKickParams, MemberSetRolesParams, MessageListParams, MessageSendParams, Method,
+    Notification, OptSpaceParams, ProfileGetParams, RoleCreateParams, Scope, SpaceChannelParams,
+    SpaceParams, TokenCreateParams, UrlParams, m,
 };
-use yangpa_rpc::jsonrpc::{ERR_CONFIRMATION_REQUIRED, ERR_FORBIDDEN, ERR_NOT_FOUND};
+use yangpa_rpc::jsonrpc::{
+    ERR_CONFIRMATION_REQUIRED, ERR_CONFLICT, ERR_FORBIDDEN, ERR_INVALID_INPUT, ERR_NOT_FOUND,
+    ERR_OUT_OF_SCOPE,
+};
 use yangpa_rpc::{RpcError, RpcHandler};
 
 // ───────────── 도우미 ─────────────
@@ -1077,6 +1080,7 @@ async fn revoked_device_leaves_call_volatile_and_group() {
         .and_then(|v| v.attachments.first().map(|at| at.blob))
         .expect("첨부");
     let evs = testkit::stream_events(&b.node, &space, StreamId::Channel(general)).unwrap();
+    // 폐기를 안 A2는 스스로 지우고 몇 초 뒤 멈췄을 수 있습니다(그러면 넘기지 못하고 오류, 열지 못하는 것은 같음).
     let _ = testkit::ingest_from(&a2.node, space, evs, b.peer()).await;
     assert!(
         testkit::message_text(&a2.node, &later).is_none(),
@@ -1093,6 +1097,22 @@ async fn revoked_device_leaves_call_volatile_and_group() {
             assert!(r.clean, "{}에 휘발성 내용이 남음: {:?}", n.name, r.findings);
         }
     }
+}
+
+/// 멈춘 노드는 적용 잠금을 놓지 않습니다. 시험이 그 노드에 이벤트를 넘겨도 끝없이 기다리지 않고 오류로 끝나야 합니다
+/// (폐기된 기기가 스스로 멈춘 뒤 위 시험이 CI에서 300초 걸려 끊긴 원인).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ingest_into_stopped_node_does_not_hang() {
+    let cl = Cluster::new();
+    let a = cl.node("a").await;
+    let space = create_crew(&a, "멈춘 노드").await;
+    a.node.shutdown().await;
+    let r = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        testkit::ingest_from(&a.node, space, Vec::new(), a.peer()),
+    )
+    .await;
+    assert!(matches!(r, Ok(Err(_))), "멈춘 노드에 넘긴 적용: {r:?}");
 }
 
 // ───────────── 7~9. 휘발성 첨부·저장 공간 정리·보관 노드가 만나는 곳 ─────────────
@@ -1562,4 +1582,66 @@ async fn archive_blobs_survive_eviction_and_refill_members() {
     .await;
     wait_blob_complete(&b, space, blob, "B가 보관 노드에서 첨부를 다시 받음").await;
     assert_eq!(read_blob(&b, space, blob, msg).await, bytes);
+}
+
+/// 로그 내보내기: 데이터 폴더의 기본 로그를 고른 곳에 쓰고, 경로 규칙은 `blob.save`와 같으며 owner만 부릅니다.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn log_export_copies_default_log_for_owner_only() {
+    let cluster = Cluster::new();
+    let a = cluster.node("a").await;
+    let out = cluster.dir("out");
+    std::fs::create_dir_all(&out).expect("내보낼 폴더");
+    let to = |p: &std::path::Path| LogExportParams {
+        path: p.to_string_lossy().into_owned(),
+    };
+    let dest = out.join("yangpad.log");
+
+    // 남은 로그가 없으면 파일을 만들지 않습니다.
+    assert_eq!(
+        code(a.call::<m::DiagLogExport>(to(&dest)).await),
+        ERR_NOT_FOUND
+    );
+    assert!(!dest.exists());
+
+    let log = yangpa_daemon::logfile::default_path(&a.dir);
+    std::fs::create_dir_all(log.parent().expect("logs")).expect("로그 폴더");
+    std::fs::write(&log, "WARN 시험 줄\n").expect("로그");
+    let relative = LogExportParams {
+        path: "yangpad.log".into(),
+    };
+    assert_eq!(
+        code(a.call::<m::DiagLogExport>(relative).await),
+        ERR_INVALID_INPUT
+    );
+    a.ok::<m::DiagLogExport>(to(&dest)).await;
+    assert_eq!(
+        std::fs::read_to_string(&dest).expect("내보낸 파일"),
+        "WARN 시험 줄\n"
+    );
+    assert_eq!(
+        code(a.call::<m::DiagLogExport>(to(&dest)).await),
+        ERR_CONFLICT
+    );
+
+    // owner가 아닌 토큰(관리 범위까지)은 못 부릅니다.
+    let r = a
+        .ok::<m::TokenCreate>(TokenCreateParams {
+            name: "도구".into(),
+            scopes: vec![Scope::Read, Scope::Write, Scope::Admin],
+            spaces: vec![],
+            automation: None,
+        })
+        .await;
+    let tool = CallCtx::from_auth(
+        ApiHandler::new(a.node.clone())
+            .authenticate(r.token.expose())
+            .await
+            .expect("토큰 인증"),
+    );
+    let other = out.join("tool.log");
+    assert_eq!(
+        code(call_as::<m::DiagLogExport>(&a, &tool, to(&other)).await),
+        ERR_OUT_OF_SCOPE
+    );
+    assert!(!other.exists());
 }

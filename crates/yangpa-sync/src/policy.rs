@@ -648,6 +648,8 @@ mod tests {
                 onboarding: Default::default(),
                 onboarding_langs: Default::default(),
                 subscriber_roles: Default::default(),
+                door: None,
+                invite_seals: Default::default(),
             },
             member,
             outsider: UserId([3; 32]),

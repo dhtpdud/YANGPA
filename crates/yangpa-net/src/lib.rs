@@ -31,7 +31,7 @@ use std::time::Duration;
 use libp2p::Swarm;
 use tokio::sync::mpsc;
 
-pub use codec::{Incoming, Opened};
+pub use codec::{Incoming, Opened, read_frame, write_frame};
 pub use config::{
     FeaturePlan, KadMode, MAX_GOSSIP_MESSAGE, NetConfig, NetMode, StickyRelay, TorBridges,
 };

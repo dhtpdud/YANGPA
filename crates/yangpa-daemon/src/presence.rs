@@ -42,9 +42,11 @@ const GRACE: Duration = Duration::from_secs(3);
 const TICK: Duration = Duration::from_secs(15);
 const MAX_DURATION_SECS: u64 = 365 * 24 * 3600;
 /// 오프라인 모드에서 막는 호출(망 없이 뜬 데몬이 직접 연결로 나가지 않게).
-const OFFLINE_BLOCKED: [&str; 13] = [
+const OFFLINE_BLOCKED: [&str; 14] = [
     "ai.translate",
     "crew.sync_subscriber_roles",
+    // 망이 없으면 "링크를 만든 기기를 켜세요"가 잘못된 안내가 됩니다.
+    "invite.join",
     "subrole.creator_github_begin",
     "subrole.creator_patreon_begin",
     "subrole.creator_sellapp",

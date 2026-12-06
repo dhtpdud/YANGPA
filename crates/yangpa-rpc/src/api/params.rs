@@ -286,6 +286,12 @@ pub struct LeakcheckParams {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogExportParams {
+    /// 저장할 파일의 절대 경로(이미 있으면 거절).
+    pub path: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeakcheckResult {
     pub clean: bool,
     #[serde(default)]
@@ -1352,6 +1358,12 @@ pub struct BridgesParams {
 /// `net.set_file_circuits`.
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ChannelTopicsParams {
+    pub enabled: bool,
+}
+
+/// `net.set_crew_door`.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct CrewDoorParams {
     pub enabled: bool,
 }
 

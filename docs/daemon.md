@@ -75,7 +75,10 @@ struct SpaceRuntime { state: Option<Arc<SpaceState>>, genesis, genesis_lamport, 
   시험용), `--no-mdns`, `--key-storage`, `--sync-interval`, `--device-name`,
   `--dormant-after`/`YANGPA_DORMANT_AFTER`(예: `14d`, `0`이면 휴면 끔), `--cache-limit`/`YANGPA_CACHE_LIMIT`·`--cache-min-free`/`YANGPA_CACHE_MIN_FREE`(받은 첨부 저장 공간 한도·최소
   디스크 여유의 기본값, 예: `50GB`), `--log`/`YANGPA_LOG`, `--log-file`/`YANGPA_LOG_FILE`(로그를
-  표준 오류 대신 파일에, Unix 0600·이어 쓰기. `diag.leakcheck`가 이 파일도 훑음), `--parent-pid`/`YANGPA_PARENT_PID`(이
+  표준 오류 대신 파일에, Unix 0600·이어 쓰기. `diag.leakcheck`가 이 파일도 훑음. 정하지 않았고 `--parent-pid`가 있으면(앱이
+  띄운 데몬) 데이터 폴더의 `logs/yangpad.log`에 이 저장소 크레이트의 `warn` 이상만 씀(`logfile::DEFAULT_FILTER`, libp2p·Arti 등의
+  경고는 주소가 실릴 수 있어 뺌). 4MiB를 넘으면 `yangpad.log.1`로 돌림, `logfile.rs`. Android는
+  앱 안의 데몬이 같은 파일에 씀. 앱은 설정 › 진단의 로그 내보내기(`diag.log_export`)로 꺼냄), `--parent-pid`/`YANGPA_PARENT_PID`(이
   프로세스가 끝나면 데몬도 끝남. 데스크톱 앱이 띄울 때 자기 PID를 넘김, `parent.rs`) → 앱 프로세스 지켜보기 시작(Windows는
   여기서 프로세스 핸들을 열어 잠금을 기다리는 사이 PID가 다시 쓰여도 헷갈리지 않음. Unix는 그 PID가 부모면 부모가 바뀌는지,
   아니면 `kill(pid, 0)`을 1초마다 봄) → 데이터 경로 잠금(`yangpad.lock`. 다른
@@ -95,7 +98,7 @@ struct SpaceRuntime { state: Option<Arc<SpaceState>>, genesis, genesis_lamport, 
 | 코어 | `lib.rs`, `main.rs`, `config.rs`, `error.rs`, `node.rs`, `notify.rs` | 시작·종료, 설정, 오류 변환, 알림 |
 | 코어 | `identity.rs`, `peers.rs`, `friends.rs` | 신원·기기 목록·프로필, 피어 인증·주소 기록, 연락처 링크·임시 연락처·친구 추가·1:1 공간 |
 | 코어 | `author.rs`, `ingest.rs`, `keys.rs`, `spaces.rs`, `keygroup.rs`, `keygroup/{committer,member,relay,shards}.rs`, `messages.rs` | 이벤트 작성·적용, 키(상태 키·뿌리 저장소·잠긴 키 그룹 상태), 공간 런타임, 키 그룹(확정 기기 `KeyUpdate`, 멤버 적용, 놓친 키 중계, 전체 재키 조각 블롭), 메시지 공용 도우미 |
-| 코어 | `sync_service.rs`, `state_index.rs`, `devkeys.rs`, `inbound.rs`, `testkit.rs` | 전파·따라잡기·시더 응답, 상태 색인(사본마다의 파생값), 기기 키 표(키 약속 → 상자 키), 노드 간 요청 분배, 시험 도우미 |
+| 코어 | `sync_service.rs`, `history.rs`, `state_index.rs`, `devkeys.rs`, `inbound.rs`, `testkit.rs` | 전파·따라잡기·시더 응답, 새로 보이게 된 채널의 지난 기록 미루기·들어갈 때 받기, 상태 색인(사본마다의 파생값), 기기 키 표(키 약속 → 상자 키), 노드 간 요청 분배, 시험 도우미 |
 | 코어 | `api/mod.rs`, `api/{system,identity,friend,space,message}.rs`, `tests/common`, `tests/core.rs` | 디스패치·토큰 인증, 코어 메서드, 다중 노드 시험 |
 | B1 크루 | `crews.rs`, `api/{crew,channel,member,role,invite,emoji}.rs`, `testkit.rs`의 "B1(크루) 시험 도우미" 절, `tests/crews.rs` | 크루·채널 관리·멤버·역할·초대·이모지·크루 아이콘·포럼·비공개 채널·1:1→크루 전환 |
 | B2 휘발성·진단 | `volatile.rs`, `diag.rs`, `api/{volatile,diag}.rs`, `testkit/volatile.rs`, `tests/volatile.rs` | 휘발성 채널 전부(RAM 전용), 지표·누출 검사 |
@@ -166,6 +169,7 @@ struct SpaceRuntime { state: Option<Arc<SpaceState>>, genesis, genesis_lamport, 
 | `blobs::with_download_bucket(node, space, now, f)` | `volatile::attach`의 조각 요청: 일반 첨부와 같은 수신 대역폭 버킷(공간 피어 설정이 따로 있으면 그 공간, 아니면 전역) |
 | `policy::seeder_policy`, `policy::channel_opened` | 시더 요청 검사(`check_seed_request`의 입력) |
 | `policy::mark_channel_opened` | `message.send`·`message.list`(열어 본 채널 기록, 활동, 미룬 자동 내려받기 시작) |
+| `policy::remember_opened` | `ingest`가 내 계정이 쓴 메시지 레인 이벤트를 받을 때(열어 본 채널 기록만) |
 | `policy::is_dormant(&Arc<Node>, space)` | 주기 따라잡기가 공간마다(휴면이면 건너뜀. 기한이 지났으면 여기서 휴면으로 바꾸고, 휴면이 되면 안 되는 공간이 표시돼 있으면 깨움) |
 | `policy::is_marked_dormant` | 연결 직후 따라잡기·gossip 구독(`refresh_space_peers`)이 휴면 공간을 뺄 때 |
 | `policy::on_push` | 받은 `PushEvents`(직접 전파 = 활동, 휴면이면 깨움). gossip은 활동으로 세지 않음 |
@@ -220,7 +224,7 @@ struct SpaceRuntime { state: Option<Arc<SpaceState>>, genesis, genesis_lamport, 
 | `moderation::forget_space` | `spaces::discard_space_locked`(탈퇴·공간 정리): 그 공간의 받은 신고·보낸 기록·숨김·밴 삭제 기록·대기열(RAM 것 포함)을 지움 |
 | `moderation::is_blocked` | `messages::view_of`(`author_blocked`), `member.list`·`space.get`(`blocked`), `blobs::on_message_applied`(차단한 사람의 첨부는 자동으로 받지 않음) |
 | `moderation::is_author_blocked` | 사람 차단이나 그 글을 쓴 기기의 기기 차단(`mod.blocked_dev.<기기>`): `messages::view_of`·`message.list`(`author_blocked`), 알림 거르개, 첨부 자동 받기(`blobs`·`prefetch`·휘발성 첨부), 입력 표시 |
-| `moderation::is_device_blocked` | `peers::is_trusted` 맨 앞(차단한 기기는 어떤 관계로도 믿지 않음). `block_device`는 그 기기의 인증을 잊음(`forget_devices`) |
+| `moderation::is_device_blocked` | `peers::is_trusted` 맨 앞(차단한 기기는 어떤 관계로도 믿지 않음). `block_device`는 기록한 뒤 그 기기의 인증을 잊음(`forget_devices`). `peers::remember`는 `set_authed` 뒤 다시 보고 차단된 기기면 잊음(믿기로 본 뒤 기억하기 전에 차단이 끼어든 경합) |
 | `identity::forget_old_otp(store)` | `Node::start`: 없어진 OTP가 남긴 비밀(`otp.mine`, `otp.escrow.<사용자>`)을 지움 |
 | `moderation::blocked_users` | `space.list`·`space.get`·`channel.list`의 안 읽은 수(`Store::unread_counts_excluding`) |
 | `moderation::is_hidden`, `moderation::has_hidden` | `message.list`(휘발성 포함)·`message.search`에서 숨긴 메시지 빼기(검색은 전체 수에서도 뺌). 목록은 뺀 만큼 더 오래된 쪽에서 채워 `limit`보다 짧은 페이지가 기록의 시작일 때만 나오게 함 |
@@ -520,10 +524,14 @@ publish_locked = author_event → ingest_locked(Source::Local) (받는 것과 �
    거절해 둘 다 되돌립니다. 남은 보낸 요청은 연락처를 지울 때(`remove`, 상대가 나감) 지웁니다.
 7. 만료(`spawn_contact_expiry`, 5초마다 `expire_due`): `expires_at`이 지난 임시 연락처를 `Expired`로 바꾸고 `on_contact_expired`
    — 친구 추가 요청을 지우고, 인증된 그 사람 기기(아직 내 쪽 인증이 끝나지 않은 1:1 공간 기기 포함)에 `Social(ContactExpired)`로
-   알린 뒤, 다른 공간을 함께 쓰지 않으면 인증을 풀고(`peers::drop_untrusted_user`) `space.updated`·`friend.updated`. 링크를
+   알린 뒤, 다른 공간을 함께 쓰지 않으면 인증을 풀고(`peers::drop_untrusted_user`) `space.updated`·`friend.updated`. 믿기로 본
+   인증을 기억하기 전에 만료되면(인증 풀기가 먼저 돎) `peers::remember`가 기억한 직후 만료된 연락처인지 보고, 더 믿을 근거가 없으면
+   바로 잊습니다(만료는 저장한 뒤 인증을 풀므로 놓치지 않음). 링크를
    폐기하면(`friend.link.revoke`) 그 링크의 임시 연락처를 바로 만료합니다. 상대는 다음 인증이 `Expired`로 거절될 때 자기 쪽도
    만료합니다. `ContactExpired`를 받으면 바로 만료하지 않고 인증을 다시 보내(`peers::reconfirm_auth`) 그 답으로 정합니다(알림을 늦게
-   처리하면 그사이 새 링크로 되살린 연락처를 만료하므로). 그 인증이 닿기 전에 상대가 꺼지면 상대가 다시 켜진 뒤의 인증에서
+   처리하면 그사이 새 링크로 되살린 연락처를 만료하므로). 그래서 알림은 근거가 아니라 확인 신호라 인증 전에도 받습니다(보낸 노드가
+   내 임시 연락처일 때만, 아니면 `Unauthenticated`): 링크를 쓴 직후 상대의 `Auth` 답을 처리하기 전에 오면 연결이 이어지는 동안은
+   다시 인증할 일이 없어 영영 모릅니다. 그 인증이 닿기 전에 상대가 꺼지면 상대가 다시 켜진 뒤의 인증에서
    만료합니다. 인증을 보낸 뒤 기록이 바뀌었으면 `Expired` 답도 두지 않습니다. 만료된 연락처와의 1:1 공간은 비활성화됩니다(`space_deactivated`: 쓰기는 `1003`, 전파·따라잡기·
    시더 응답·다시 걸기·신뢰 근거에서 빠지고 지난 대화만 읽음). 만료된 사람이 새 링크를 쓰면 4의 `reactivate`로 되살아납니다.
 8. 친구 추가(`friend.propose` → `propose`): 친구면 바로 `friends`, 만료된 연락처면 `1005`, 연락처가 아니면 `1004`. 보낸 요청
@@ -773,7 +781,7 @@ publish_locked = author_event → ingest_locked(Source::Local) (받는 것과 �
   시험용 `allow_private_addrs`는 주소 검사만, `allow_any_port`는 포트 제한만 끔. Tor로 도는 기기에서는 만들지 않음
   (`tor::tor_active`: `--direct`가 아니면 늘 참, 시험은 `simulate_tor`로 직접 연결 스웜도 Tor처럼 봄). 시더·피어 기본값의 Tor 여부도 망의 실제 상태를 봄.
 - **정책**(`policy.rs`): 설정 표의 `seed.policy[.<공간>]`, `peer.policy[.<공간>]`, `seed.excluded.<공간>`, `policy.opened.<공간>`,
-  `policy.active.<공간>`(한 시간에 한 번만 씀). 공간 값이 있으면 전역 값을 대신합니다.
+  `policy.active.<공간>`(한 시간에 한 번만 씀), `policy.own_posts_v1`(이미 받아 둔 내 글의 채널을 열어 본 채널로 한 번 옮겼는지). 공간 값이 있으면 전역 값을 대신합니다.
 - **휴면**: 열기·보내기·직접 받은 전파가 `dormant_after`(기본 14일) 동안 없으면 주기 따라잡기에서 휴면으로 표시합니다. 휴면 공간은
   gossip 구독을 끊고, 주기·연결 직후 따라잡기에서 빠지며, 자동 내려받기를 멈춥니다. gossip으로 받은 것은 활동으로 세지 않아,
   열지 않는 바쁜 크루도 휴면이 됩니다. 열거나 직접 전파가 오면 깨어나 구독을 되살리고 인증된 멤버 기기마다 따라잡습니다.
@@ -919,8 +927,13 @@ publish_locked = author_event → ingest_locked(Source::Local) (받는 것과 �
 - 탈퇴(`crew.leave`): `MemberLeave` 발행 → 인증된 멤버 노드에 바로 `PushEvents`(`NotMember` 답도 받은 것으로 봄), 하나도 못
   받으면 `1009`로 끝내고 데이터를 남김 → 받았으면 `purge_local`(가입 대기·포럼 설정, `spaces::discard_space_locked`).
   추방된 뒤에 부르면 저장된 내 탈퇴가 있으면 다시 보내 보고 지웁니다.
-- 추방(`member.kick`): 발행 후 쫓겨난 사용자의 인증된 기기에도 추방 이벤트를 직접 보냄(`tell_removed`). 그 노드는 멤버가 아님을
-  보고 쓰기 API가 `1003`이 되며, 받은 기록은 `crew.leave` 때까지 남습니다.
+- 추방(`member.kick`): 발행 후 쫓겨난 사용자의 인증된 기기에 추방과 그 기기에 없는 조상을 보냄(`tell_removed` →
+  `send_removal`). 그때 꺼져 있었거나 부모가 빠져 적용하지 못한 기기는 나중에 아무 멤버 기기가 그 기기를 거절할 때(인증 거절,
+  내 인증에 답했지만 믿지 않음, 공간 스트림 `GetHeads` 거절) 같은 것을 받습니다(`notice_removed`, 기기마다 30초에 한 번,
+  protocol.md "크루"의 추방). 그 노드는 멤버가 아니게 되면(`on_state_applied`) 잠금 밖에서 `purge_if_removed`로 그 크루를
+  지웁니다(`removal_of`가 내 추방·밴을 찾을 때만, 해산·가입 대기 제외, 1:1에서 바꾼 크루면 나가기처럼 1:1 공간을 다시 엶).
+  그런 크루가 남은 채 켜지면 `crews::start`가 같은 함수로 지웁니다. 시험용 `NodeConfig::keep_removed_crews`는 지우지 않는
+  클라이언트를 흉내 냅니다.
 - 포럼 게시글 변경: 해소기에 넣기 직전 공간마다 그 ID만 RAM에 기억(`on_decoded`, 재시작하면 되풀이 적용으로 다시 쌓임) →
   해소 결과(`on_resolved`)에서 그 ID를 골라, 새로 적용된 것은 저장된 이벤트를 상태 키로 다시 풀어 게시글마다 설정 한 줄
   `forum.meta.<공간>.<게시글>`(내용 없이 ID·논리 시계, 변경 256개 상한)에 더하고 항목별 마지막 쓰기 우선으로 반영, 다시
@@ -1004,11 +1017,24 @@ publish_locked = author_event → ingest_locked(Source::Local) (받는 것과 �
   - 새 기기: `join`이 기기 키를 만들고 `reach`로 링크의 직접 주소(`p2p::dial_link`)와 Tor(`friends::reach_peer`)를 함께 걸어, 먼저 닿은 길(`Route`)로
     요청을 보낸 뒤 번호를 돌려줍니다. 직접으로 닿아도 Tor는 뒤에서 이어 겁니다. 뒤에서 `wait_grant`가 그 길로
     1초마다 `DeviceLinkPoll`로 묻습니다(10분, 끊기면 다시 겸). 묶음을 받으면 `finish`가 봉인을 열어 시드·목록·프로필이 링크의 사용자와 맞고
-    이 기기가 활성인지 본 뒤 `identity::install_linked`로 설치합니다. 이어서 `p2p::reconcile`로 내 기기끼리 직접 잇고
-    `identity::spawn_first_sync`를 띄우고 `first_auth`가 승인한 기기와 Tor로 인증해(`peers::ensure_auth`, 5번까지) 따라잡습니다. 결과는 `device.link_result`입니다.
+    이 기기가 활성인지 본 뒤 `identity::install_linked`로 설치합니다. 직접 길로 받았으면 승인한 기기의 그 노드를 `p2p::learn_linked`로
+    기억하고(승인한 쪽도 직접 스웜으로 묶음을 내줄 때 새 기기의 노드를 기억함), 이어서 `p2p::reconcile`로 내 기기끼리 직접 잇고
+    `identity::spawn_first_sync`를 띄우고 `first_auth`가 승인한 기기와 Tor로 인증해(`peers::ensure_auth`, 30분 동안 다시 시도하되
+    처음 5번 뒤로는 시작을 30초씩 띄움) 따라잡습니다. 그 전에 직접 연결로 P2P 인증되면 `p2p::own_without_tor`인 동안 건 쪽이
+    `Social(Devices)`를 그 연결로 보내고(`identity::spawn_send_devices`), 받아들인 공간은 그 P2P 피어로 공간 스트림부터 따라잡습니다
+    (`sync_service::catch_up`). 열지 못한 상태 이벤트의 상태 키, 연결 전 글의 채널 뿌리, 사진도 그 피어에게 먼저 묻습니다
+    (`p2p::own_direct_peers`: `keygroup::relay::state_key_peers`·`ask_roots`, `blobs::member_peers`, 요청은 `p2p::request`). 새 이벤트도 그 피어로 밉니다(`p2p::linked_peer`, `sync_service::push_to`). 인증에 답한 쪽의 요청이
+    건 쪽보다 먼저 닿아 "인증 전"으로 거절되면 `p2p::reconfirm`으로 내 인증을 한 번 더 보내고 다시 묻습니다. 링크의 `contact`는 승인한 기기의 확인 전 소개로 남겨 다시 걸기도 그 노드를
+    찾습니다. 결과는 `device.link_result`입니다.
     `abort`는 `joining`을 비워 묻기를 멈춥니다(결과 알림 없음).
-  - 첫 동기화(`identity::spawn_first_sync`): 내 기기가 공간을 알려 주고 받아들인 공간이 모두 상태와 크루 키를 얻고 따라잡기가 없는 때가
-    5초 이어지면 `device.synced`를 알립니다. 따라잡기 없이 45초가 지나도 끝냅니다(받을 곳이 사라진 경우). 상태는 RAM에만 둬서 다시 켜면
+  - 첫 동기화(`identity::spawn_first_sync`): 내 기기가 공간을 알려 주고 받아들인 공간이 모두 상태와 크루 키를 얻고, 공간마다 내 기기와
+    제한 없는 따라잡기를 한 번 끝내고(그 끝에서 연결 전 글의 채널 뿌리 묻기를 10초까지 기다린 뒤 `identity::note_space_synced`, 남은 묻기는 뒤에서 이어짐), 프로필·크루
+    사진이 받혔거나 한 번 받기를 끝내고(`blobs::first_sync_images`), 내 다른 기기와의 따라잡기가 없는 때가 5초 이어지면 `device.synced`를
+    알립니다(`sync_service::own_catch_up_idle`. 다른 멤버와의 따라잡기는 Tor로 채널마다 왕복해 큰 크루면 몇 분 걸려 기다리지 않음).
+    250ms마다 단계(`connect`·`spaces`·`history`·`profiles`·`icons`·`finishing`)와 셈을 보고 바뀌면 `device.sync_progress`를 냅니다.
+    셈이 바뀌지 않고 그런 따라잡기도 없이 45초가 지나도 끝냅니다(받을 곳이 사라진 경우). 다만 내 기기와 Tor로도 직접
+    연결로도 한 번도 인증하지 못한 동안은 30분까지 끝내지 않습니다(`devlink::own_device_reached`, 갓 켠 Tor의 첫 연결이 늦어도 빈 화면으로
+    넘어가지 않게). 상태는 RAM에만 둬서 다시 켜면
     주기 동기화가 화면 없이 이어 받습니다.
   - 공간: 내 기기의 `Social(Devices)` 요청·답에 실린 모든 공간을 받아들입니다(`take_own_state` → `adopt_space`): `identity.adopt.<공간>`에
     `{시작 이벤트, 시각, 연락처 기록?}`을 남기고 런타임을 만든 뒤 상태와 크루 키가 생길 때까지 따라잡기를 몇 번 더 돌립니다
@@ -1033,7 +1059,7 @@ publish_locked = author_event → ingest_locked(Source::Local) (받는 것과 �
 
 - 밴은 상태 이벤트(`MemberBan`·`MemberUnban`)라 해소기(`yangpa-sync`)가 권한·순위·재가입 거부를 정하고, 기기 제거·상태 키
   회전은 추방과 같은 길(확정 기기)로 갑니다. `api/moderation.rs`는 미리 검사하고 이벤트를 내며 멤버였으면 `crews::tell_removed`로
-  그 기기들에 알립니다. 초대를 받아 주는 노드는 밴된 사용자의 `RedeemInvite`를 `Forbidden`으로 거절합니다(`crews.rs`).
+  그 기기들에 알립니다(놓친 기기는 추방처럼 나중에 멤버 기기가 알림). 초대를 받아 주는 노드는 밴된 사용자의 `RedeemInvite`를 `Forbidden`으로 거절합니다(`crews.rs`).
   `delete_recent`의 지우기는 `moderation::on_resolved`가 밴이 적용된 노드마다 `Store::messages_by_author_between`(구간 끝 = 밴
   시각) → `mark_message_deleted`로 하고(삭제 이벤트를 내지 않음), 끝내면 `mod.bandel.<공간>.<밴 이벤트>`를 남겨 시작 때 상태를
   다시 세우며 되풀이하지 않습니다.

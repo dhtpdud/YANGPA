@@ -7,6 +7,7 @@ import type {
   DeviceLinkRequestView,
   DeviceLinkStatus,
   EventId,
+  SyncProgress,
   FlairView,
   FriendRequestView,
   FriendView,
@@ -32,7 +33,7 @@ import { isMine, participantUsers } from '../lib/anon';
 import { isP2pLocked } from '../lib/channel';
 import { t } from '../i18n';
 import { emojiPlain } from '../lib/emoji';
-import { upsertSorted } from '../lib/rows';
+import { compareMsg, upsertSorted } from '../lib/rows';
 
 export interface ChannelMsgs {
   /** (lamport, id) 오름차순 */
@@ -124,6 +125,8 @@ export type Effect =
   | { type: 'deviceLinkResult'; status: DeviceLinkStatus }
   | { type: 'loadAll' }
   | { type: 'refreshIdentity' }
+  | { type: 'firstSynced' }
+  | { type: 'syncProgress'; progress: SyncProgress }
   | { type: 'supporter' }
   | { type: 'subrole' }
   | { type: 'updateProgress'; version: string; done: number; total: number; ready: boolean; error?: UpdateError }
@@ -195,7 +198,10 @@ export function applyBatch(s: ApplyState, batch: Notification[]): { patch: Parti
     if (post) keys.push(chKey(space, channel, m.id));
     for (const key of keys) {
       const cur = (channels ?? s.channels)[key];
-      if (cur?.loaded) ch()[key] = { ...cur, messages: upsertSorted(cur.messages, m) };
+      // 불러온 범위보다 오래된 메시지(지난 기록 동기화)를 넣으면 그 사이가 비어 위로 더 읽을 때 건너뜁니다. 위로 스크롤하면
+      // 저장소에서 읽어 옵니다.
+      const beforeLoaded = !!cur && !cur.reachedStart && cur.messages.length > 0 && compareMsg(m, cur.messages[0]) < 0;
+      if (cur?.loaded && !beforeLoaded) ch()[key] = { ...cur, messages: upsertSorted(cur.messages, m) };
     }
     if (post) forumTick++;
   };
@@ -232,6 +238,9 @@ export function applyBatch(s: ApplyState, batch: Notification[]): { patch: Parti
   for (const n of batch) {
     switch (n.type) {
       case 'message.new': {
+        // 보던 목록의 끝보다 앞에 끼는 글(지난 기록): 읽음 위치는 앞으로만 가므로 알릴 필요가 없습니다(동기화 때 수천 번).
+        const last = (channels ?? s.channels)[chKey(n.space, n.channel)]?.messages.at(-1);
+        const older = !n.message.thread && !!last && compareMsg(n.message, last) < 0;
         upsert(n.space, n.channel, n.message);
         // 글을 올렸으면 '쓰는 중'은 끝(다음 입력 알림이 오면 다시).
         setTyping(n.space, n.channel, typingId(n.message.author, n.message.anon_name));
@@ -242,8 +251,9 @@ export function applyBatch(s: ApplyState, batch: Notification[]): { patch: Parti
           const locked = isP2pLocked((views ?? s.views)[n.space]?.channels.find((c) => c.channel === n.channel));
           // 글타래 답글·포럼 글도 그 채널을 보고 있으면 읽은 것으로 칩니다(안 읽음 수는 채널 단위).
           const viewing = s.active === chKey(n.space, n.channel) && s.focused && !locked;
-          if (viewing) effects.push({ type: 'markRead', space: n.space, channel: n.channel, event: n.message.id });
-          else if (!n.message.thread) bumpUnread(n.space, n.channel, mentionsMe(n.message, s.me));
+          if (viewing) {
+            if (!older) effects.push({ type: 'markRead', space: n.space, channel: n.channel, event: n.message.id });
+          } else if (!n.message.thread && !n.notify.history) bumpUnread(n.space, n.channel, mentionsMe(n.message, s.me));
         }
         break;
       }
@@ -425,10 +435,14 @@ export function applyBatch(s: ApplyState, batch: Notification[]): { patch: Parti
         effects.push({ type: 'deviceLinkResult', status: n.status });
         if (n.status === 'approved') effects.push({ type: 'loadAll' });
         break;
-      // loadAll은 도는 중이면 다시 돌지 않으므로 화면을 가르는 신원은 따로 읽습니다.
+      // 로딩 화면은 알림만으로 닫습니다. 신원 응답은 기기마다 PQ 키가 들어 커서 늦거나 묵은 것이 올 수 있습니다.
+      // loadAll은 도는 중이면 다시 돌지 않으므로 신원은 따로 읽습니다.
+      case 'device.sync_progress':
+        effects.push({ type: 'syncProgress', progress: { step: n.step, done: n.done, total: n.total } });
+        break;
       case 'device.synced':
         effects.push({ type: 'toast', kind: 'success', text: t('첫 동기화를 마쳤습니다.') });
-        effects.push({ type: 'refreshIdentity' }, { type: 'loadAll' });
+        effects.push({ type: 'firstSynced' }, { type: 'refreshIdentity' }, { type: 'loadAll' });
         break;
       case 'badges.updated':
         if (!effects.some((e) => e.type === 'badges')) effects.push({ type: 'badges' });

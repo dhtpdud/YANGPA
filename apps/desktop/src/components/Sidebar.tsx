@@ -180,6 +180,11 @@ export function ChannelRow({ space, c, active, drag }: { space: SpaceView; c: Ch
               {c.joined ? t('입장') : t('{n}명', { n: people.length })}
             </span>
           )}
+          {c.history_syncing && (
+            <span className="ch-sync" title={t('지난 기록을 받는 중')}>
+              <Spinner size={12} />
+            </span>
+          )}
         </button>
         {unread && c.unread > 0 && <span className="ch-badge">{c.unread > 99 ? '99+' : c.unread}</span>}
         {/* 아직 받지 않은 새 글: 수는 모르고 있다는 것만(열면 받아 옴). */}

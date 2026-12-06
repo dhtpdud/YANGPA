@@ -129,6 +129,14 @@ export interface DeviceLinkRequestView {
 /** 새 기기가 받는 연결 결과(`device.link_result`). */
 export type DeviceLinkStatus = 'approved' | 'rejected' | 'expired' | 'failed';
 
+/** 첫 동기화가 지금 받는 것(`device.sync_progress`). 이 순서로 끝납니다. */
+export type SyncStep = 'connect' | 'spaces' | 'history' | 'profiles' | 'icons' | 'finishing';
+export interface SyncProgress {
+  step: SyncStep;
+  done: number;
+  total: number;
+}
+
 /** 후원 확인 경로. */
 export type SupporterProvider = 'github' | 'patreon';
 
@@ -393,6 +401,8 @@ export interface ChannelView {
   volatile_full?: boolean;
   /** 채널 토픽을 쓰는 큰 크루에서 따라가지 않는 이 채널에 아직 받지 않은 새 글이 있음(열면 받아 옴). 거짓이면 생략. */
   has_new?: boolean;
+  /** 새로 볼 수 있게 된 채널에 들어가 미뤄 둔 지난 기록을 받는 중. 거짓이면 생략. */
+  history_syncing?: boolean;
 }
 
 /** AI API 요청 형식. */
@@ -724,6 +734,11 @@ export interface BridgesView {
 
 /** `net.channel_topics`: 큰 크루에서 채널 묶음 토픽·알림 토픽을 쓸지(기본 꺼짐). */
 export interface ChannelTopics {
+  enabled: boolean;
+}
+
+/** `net.crew_door`: 이 기기가 크루 문을 띄워 링크를 만든 기기 대신 초대 가입을 받아 줄지(기본 켬). */
+export interface CrewDoor {
   enabled: boolean;
 }
 
@@ -1342,6 +1357,7 @@ export interface Methods {
   'system.shutdown': [Empty, Empty];
   'diag.metrics': [Empty, DiagMetrics];
   'diag.leakcheck': [{ marker: string }, { clean: boolean; findings: string[] }];
+  'diag.log_export': [{ path: string }, Empty];
 
   'identity.create': [{ name: string }, IdentityRef];
   'identity.get': [Empty, IdentityView];
@@ -1589,6 +1605,9 @@ export interface Methods {
   'net.channel_topics': [Empty, ChannelTopics];
   /** 사람 전용. 켜면 큰 크루에서 최근 연 채널의 묶음 토픽과 멘션·답장 알림 토픽만 구독합니다. */
   'net.set_channel_topics': [{ enabled: boolean }, Empty];
+  'net.crew_door': [Empty, CrewDoor];
+  /** 사람 전용. 켜면 크루마다 onion 서비스를 하나씩 더 띄웁니다. */
+  'net.set_crew_door': [{ enabled: boolean }, Empty];
   /** 사람 전용(직접 넣은 브리지 줄은 공개되지 않은 브리지 주소). */
   'net.bridges': [Empty, BridgesView];
   /** 사람 전용. 직접 넣은 줄은 빈 줄을 빼고 32줄까지, 깨진 줄은 거절. 켜면 바로 브리지로 다시 연결합니다. */
@@ -1628,6 +1647,8 @@ export interface NotifyView {
   body?: string;
   /** 보낸 사람(OS 알림 프사). 휘발성 채널은 없습니다. */
   sender?: { user: UserId; name: string; avatar?: BlobId };
+  /** 새로 볼 수 있게 된 채널에 들어가 받은 지난 기록: 알림·안 읽음 수를 올리지 않습니다. */
+  history?: boolean;
 }
 
 export type Notification =
@@ -1677,6 +1698,8 @@ export type Notification =
   /** 새 기기 쪽: 쓰던 기기의 판단. */
   | { type: 'device.link_result'; status: DeviceLinkStatus }
   | { type: 'device.synced' }
+  /** 첫 동기화가 받는 것이 바뀜. 사진은 받았거나 한 번 받기를 끝낸 것을 `done`으로 셉니다. */
+  | ({ type: 'device.sync_progress' } & SyncProgress)
   /** 후원 확인 상태가 바뀌었거나 로그인이 끝났음(`supporter.status`로 다시 읽음). 로그인 실패면 까닭 코드. */
   | { type: 'supporter.updated'; error?: 'denied' | 'expired' | 'creator' | 'network' | 'failed' }
   /** 크루 구독자 역할: 크리에이터 계정 연결이나 구독 확인이 끝남(`space`는 구독 확인일 때). */

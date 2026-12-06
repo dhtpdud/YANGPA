@@ -74,6 +74,7 @@ import {
   type SpaceView,
   type SupporterProvider,
   type SupporterStatus,
+  type SyncProgress,
   type FlairView,
   type PresenceView,
   type BadgeView,
@@ -164,6 +165,8 @@ export class MockBackend {
   bridges: { enabled: boolean; kind: BridgeKind; custom: string[] } = { enabled: false, kind: 'snowflake', custom: [] };
   /** 채널 묶음 토픽(`net.channel_topics`), 기본 꺼짐. */
   channelTopics = false;
+  /** 크루 문(`net.crew_door`), 기본 켬. */
+  crewDoor = true;
   /** 내 연락처 링크로 만난 임시 연락처 → 그 링크(폐기하면 만료). */
   contactLinks = new Map<string, string>();
   bans = new Map<string, BanView[]>();
@@ -173,6 +176,8 @@ export class MockBackend {
   blockedDevices = new Map<string, [string, number]>();
   private linkTimer?: ReturnType<typeof setTimeout>;
   private linkRequest: DeviceLinkRequestView | null = null;
+  /** 지난 기록을 미뤄 둔 채널(`공간/채널` → 숨겨 둔 지난 메시지). 데몬 `history`처럼 들어가면 최근 것부터 돌려 넣습니다. */
+  private later = new Map<string, MessageView[]>();
   /** 후원 확인: 개발 화면에서 로그인 흐름을 보도록 두 경로를 다 열어 두고, 기능은 막지 않습니다. */
   supporter: SupporterStatus = { active: true, providers: ['github', 'patreon'], links: [], shared: [] };
   /** 내 표시 상태. 모의 데몬은 오프라인으로 다시 뜨지 않고 값만 바꿉니다. */
@@ -339,13 +344,23 @@ export class MockBackend {
     this.createIdentity(sample('새 기기'), this.userIds.me);
     this.identity!.first_syncing = true;
     this.emit({ type: 'device.link_result', status: 'approved' });
+    // 첫 동기화 단계를 차례로 알립니다(로딩 화면의 막대).
+    const steps: SyncProgress[] = [
+      { step: 'connect', done: 0, total: 1 },
+      { step: 'spaces', done: 1, total: 3 },
+      { step: 'history', done: 2, total: 3 },
+      { step: 'profiles', done: 1, total: 2 },
+      { step: 'icons', done: 0, total: 1 },
+      { step: 'finishing', done: 0, total: 0 },
+    ];
+    steps.forEach((s, i) => setTimeout(() => this.emit({ type: 'device.sync_progress', ...s }), i * 500));
     setTimeout(() => {
       if (!this.identity) return;
       this.identity.first_syncing = false;
       this.identity.profile = { ...this.identity.profile, name: sample('양파') };
       this.emit({ type: 'profile.updated', user: this.identity.user });
       this.emit({ type: 'device.synced' });
-    }, 2000);
+    }, steps.length * 500);
   }
 
   private buildWorld() {
@@ -1347,6 +1362,29 @@ export class MockBackend {
     this.rateLimits.set(key, { scope, up_bps: up, down_bps: down });
   }
 
+  /** 데몬의 지난 기록 받기(`history::open`)처럼: 채널 표시를 켜고, 숨겨 둔 지난 메시지를 최근 것부터 조금씩 돌려 넣습니다. */
+  private revealLater(sp: MockSpace, channel: string) {
+    const space = sp.view.space;
+    const stash = this.later.get(`${space}/${channel}`);
+    if (!stash) return;
+    this.later.delete(`${space}/${channel}`);
+    const ch = this.channelOf(sp, channel);
+    ch.history_syncing = true;
+    this.emit({ type: 'space.updated', space });
+    const tick = () => {
+      const chunk = stash.splice(-10);
+      sp.messages.get(channel)?.unshift(...chunk);
+      for (const m of chunk.reverse()) this.emit({ type: 'message.new', space, channel, message: this.present(sp, channel, m), notify: { title: '', history: true } });
+      if (stash.length) {
+        this.timers.push(setTimeout(tick, 500));
+      } else {
+        ch.history_syncing = false;
+        this.emit({ type: 'space.updated', space });
+      }
+    };
+    this.timers.push(setTimeout(tick, 800));
+  }
+
   crew(): MockSpace | undefined {
     return [...this.spaces.values()].find((s) => s.view.settings.name === sample('게임 모임'));
   }
@@ -1652,6 +1690,8 @@ export class MockBackend {
         };
       case 'diag.leakcheck':
         return { clean: true, findings: [] };
+      case 'diag.log_export':
+        return {};
 
       // 신원
       case 'identity.create': {
@@ -2513,6 +2553,7 @@ export class MockBackend {
         sp.unread = sp.view.kind === 'space' ? 0 : Math.max(0, sp.unread - ch.unread);
         if (sp.unread === 0) sp.mention = 0;
         ch.unread = 0;
+        this.revealLater(sp, p.channel);
         return ok;
       }
 
@@ -2520,6 +2561,7 @@ export class MockBackend {
       case 'message.list': {
         const sp = this.space(p.space);
         const ch = this.channelOf(sp, p.channel);
+        this.revealLater(sp, p.channel);
         if (ch.settings.security === 'volatile' && ch.settings.join_mode === 'join_leave' && !ch.joined) {
           return { messages: [], gaps: [] };
         }
@@ -3010,8 +3052,16 @@ export class MockBackend {
       case 'invite.join': {
         const url = String(p.url ?? '').trim();
         if (appLinkKind(url) !== 'invite') throw new RpcError(ErrorCode.InvalidInput, '초대 링크 형식이 아닙니다');
+        // Tor로 받아 준 기기에 닿는 시간처럼 기다린 뒤, 데몬처럼 글 채널의 지난 기록을 들어갈 때 받도록 미룹니다.
+        await delay(2500);
         const crew = this.crew();
-        return { space: crew?.view.space ?? '', status: 'pending' };
+        if (!crew) return { space: '', status: 'pending' };
+        for (const c of crew.view.channels) {
+          const list = crew.messages.get(c.channel);
+          if (c.settings.kind !== 'text' || !list || list.length <= 8) continue;
+          this.later.set(`${crew.view.space}/${c.channel}`, list.splice(0, list.length - 6));
+        }
+        return { space: crew.view.space, status: 'joined' };
       }
 
       // 시더·피어
@@ -3133,6 +3183,11 @@ export class MockBackend {
         return { enabled: this.channelTopics };
       case 'net.set_channel_topics':
         this.channelTopics = !!p.enabled;
+        return ok;
+      case 'net.crew_door':
+        return { enabled: this.crewDoor };
+      case 'net.set_crew_door':
+        this.crewDoor = !!p.enabled;
         return ok;
       case 'net.peers':
         return this.friends.filter((f) => f.kind !== 'expired').map((f, i) => ({ peer_id: `12D3KooW${f.user.slice(0, 20)}`, user: f.user, rtt_ms: 30 + i * 25, relayed: i % 2 === 1 }));

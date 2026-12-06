@@ -1,7 +1,8 @@
 //! 키 그룹(`KeyUpdate`) 통합 시험(키 갱신 3부). 데몬의 실제 경로(확정 기기 바퀴, 멤버 적용, 중계, 보내는 쪽 규칙,
 //! 표 넘기기)로 protocol.md "키 그룹"·"기록 키"의 약속을 확인합니다.
 //!
-//! 1. 새 멤버는 회전 전 공개 기록의 뿌리를 멤버에게 물어(`GetChannelRoots`) 읽음.
+//! 1. 새 멤버는 회전 전 공개 기록의 뿌리를 멤버에게 물어(`GetChannelRoots`) 읽음. 처음 묻기가 막혔으면 다음
+//!    따라잡기에서 다시 물음.
 //! 2. 추방된 멤버는 추방 뒤의 기록 키를 파생하지도, 멤버에게 받아 내지도 못함.
 //! 3. 기록 비공개 채널에 새로 든 사람은 들기 전 기록을 읽지 못함(T는 한 방향 전진, 중계도 거절).
 //! 4. 기록 공개를 끄면 그 그룹의 R을 새로 해(`RRefresh`), 그 뒤 들어온 사람이 공개 시절 뿌리를 파생하지 못함.
@@ -308,6 +309,44 @@ async fn newcomer_reads_public_history_through_channel_roots() {
     assert!(testkit::can_derive_root(&d.node, &header(&a, &new)));
 }
 
+/// 처음 물을 때 답을 받지 못한 뿌리(재시작 직후 다시 넣을 때는 연결된 멤버가 없음)는 다음 따라잡기에서 다시 묻습니다.
+/// 예전에는 놓친 뿌리를 다시 묻는 길이 없어, 확정 기기가 꺼져 그룹에 들지 못한 새 멤버가 다른 멤버 기기가 켜져 있어도
+/// 그 채널의 지난 글을 영영 열지 못했습니다.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn missed_root_is_asked_again_on_catch_up() {
+    let cl = Cluster::new();
+    let a = cl.node("a").await;
+    let c = cl.node("c").await;
+    let d = cl.node("d").await;
+    let space = create_crew(&a, "다시 묻기 크루").await;
+    let open = public_channel(&a, space, "공개 기록").await;
+    join(&a, &c, space).await;
+    let old = send_when_ready(&a, space, open, "회전 전 공개 기록").await;
+    let before = wait_same_crew_key(&[&a, &c], space).await;
+    kick(&a, space, c.user()).await;
+    wait_removed_from_crew(&[&a], space, dev(&c)).await;
+    wait_crew_kind(&a, space, before, "rotate").await;
+
+    // D의 첫 묻기는 나가지 않게 막습니다(답할 멤버가 없던 것과 같음).
+    testkit::hold_root_relay(&d.node, true);
+    join(&a, &d, space).await;
+    let root = root_id(&a, &old);
+    eventually("D가 회전 전 글을 받아 뿌리를 기다림", || async {
+        // 가입 전 기록은 그 채널에 들어갈 때 받습니다(protocol.md "따라잡기" 6).
+        d.messages(space, open).await;
+        (testkit::get_event(&d.node, &old).ok().flatten().is_some()
+            && testkit::waiting_count(&d.node, &space) > 0)
+            .then_some(())
+    })
+    .await;
+    assert!(!testkit::has_root(&d.node, &root));
+
+    testkit::hold_root_relay(&d.node, false);
+    testkit::spawn_catch_up(&d.node, space, a.peer());
+    sees_text(&d, space, open, "회전 전 공개 기록").await;
+    assert!(testkit::has_root(&d.node, &root));
+}
+
 // ───────────── 2. 추방 뒤 기록 키 ─────────────
 
 /// 추방된 C는 추방 뒤의 메시지·상태를 받아도 기록 키를 파생하지 못하고(그룹 키가 추방 전 순번에 머묾), 남은 멤버에게
@@ -317,7 +356,8 @@ async fn kicked_member_cannot_derive_post_kick_record_keys() {
     let cl = Cluster::new();
     let a = cl.node("a").await;
     let b = cl.node("b").await;
-    let c = cl.node("c").await;
+    // 쫓겨난 크루를 지우지 않게 고친 클라이언트라도 못 읽는지 봅니다.
+    let c = cl.node_with("c", |c| c.keep_removed_crews = true).await;
     let space = create_crew(&a, "추방 크루").await;
     let open = public_channel(&a, space, "공개").await;
     join(&a, &b, space).await;
@@ -590,7 +630,8 @@ async fn sender_waits_for_pending_rotation_and_strict_mode_blocks() {
     let cl = Cluster::new();
     let a = cl.node("a").await;
     let b = cl.node("b").await;
-    let c = cl.node("c").await;
+    // 나간 C가 무엇을 열 수 있는지 보려고 쫓겨난 크루를 남겨 둡니다.
+    let c = cl.node_with("c", |c| c.keep_removed_crews = true).await;
     let space = create_crew(&a, "기다리는 크루").await;
     let ch = public_channel(&a, space, "공개").await;
     join(&a, &b, space).await;

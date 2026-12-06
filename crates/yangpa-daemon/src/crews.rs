@@ -42,7 +42,7 @@ use yangpa_rpc::api::Notification;
 use yangpa_store::{ForumUpdate, MessageKind, MessageRecord};
 use yangpa_sync::reconcile::full_range;
 use yangpa_sync::state::limits::MAX_NAME_CHARS;
-use yangpa_sync::{DecodedEvent, ResolveUpdate};
+use yangpa_sync::{AnchorState, DecodedEvent, ResolveUpdate};
 
 use crate::author::{self, KeyChoice};
 use crate::error::{Error, Result};
@@ -51,7 +51,7 @@ use crate::node::Node;
 use crate::{identity, keys, messages, peers, spaces, sync_service};
 
 /// 인증 시각 허용 오차(`peers`와 같음).
-const MAX_AUTH_SKEW_MS: u64 = 5 * 60 * 1000;
+pub(crate) const MAX_AUTH_SKEW_MS: u64 = 5 * 60 * 1000;
 /// 가입 대기 기록 설정 키 앞부분(`crew.join.<공간>`).
 const JOIN_PREFIX: &str = "crew.join.";
 /// 게시글마다 변경 기록 설정 키 앞부분(`forum.meta.<공간>.<게시글>`, 내용 없이 ID·논리 시계만).
@@ -75,6 +75,11 @@ const MAX_RELAY_CANDIDATES: usize = 8_192;
 const RELAYS_PER_USER: usize = 2;
 /// `InviteAccepted`에서 가입자의 받은편지함 이벤트에 먼저 떼어 두는 몫(나머지는 공간 스트림).
 const BOOTSTRAP_INBOX_BYTES: usize = BOOTSTRAP_BYTES / 4;
+/// 쫓겨난 줄 모르는 기기에 추방·밴을 다시 알리는 최소 간격과 기억하는 기기 수([`CrewState::removal_notices`]).
+const REMOVAL_NOTICE_EVERY: Duration = Duration::from_secs(30);
+const MAX_REMOVAL_NOTICES: usize = 1024;
+/// 쫓겨난 기기에 추방·밴과 함께 보내는 조상 수 상한(추방에 가까운 것부터).
+const MAX_REMOVAL_EVENTS: usize = 4 * MAX_EVENTS_PER_MESSAGE;
 
 /// 한 공간에서 해소기의 적용을 기다리는 후원자 표시(작성자, 본문).
 type HeldFlair = HashMap<EventId, (UserId, u64, Flair)>;
@@ -95,6 +100,8 @@ pub struct CrewState {
     flair_events: Mutex<HashMap<SpaceId, HeldFlair>>,
     /// 받은편지함 전달자([`InboxRelay`]).
     inbox_relays: Mutex<InboxRelays>,
+    /// 쫓겨난 줄 모르는 기기에 추방·밴을 마지막으로 알리려 한 때(기기마다, [`notice_removed`]).
+    removal_notices: Mutex<HashMap<DeviceId, std::time::Instant>>,
 }
 
 /// 받은편지함 전달자: 그 사용자의 기기를 더한 상태 이벤트(가입 `MemberJoin`, 기기 목록 갱신 `DeviceListUpdate`)를 쓴
@@ -296,10 +303,38 @@ pub(crate) fn start(node: &Arc<Node>) {
             }
         }
     }
+    // 추방·밴을 받고 지우기 전에 꺼졌거나 예전 빌드가 남겨 둔 크루를 지웁니다(가입 대기를 위에서 되살린 뒤).
+    node.spawn_detached(|node| async move {
+        for space in node.space_ids() {
+            purge_if_removed(&node, space).await;
+        }
+    });
 }
 
-/// 해소된 상태가 바뀐 직후(적용 잠금 안). 지금까지 볼 수 없던 채널을 볼 수 있게 되면(역할을 받음·비공개 해제)
-/// 멤버 피어에게서 바로 따라잡아 지난 기록을 받습니다(주기 따라잡기를 기다리지 않게).
+/// 지난 기록을 미룰 채널(`history`): 이번에 볼 수 있게 된(`old`가 없으면 보이는 모든) 글·포럼 채널. 휘발성·P2P 전용은
+/// 따로 받고, 새로 만든 채널은 지난 기록이 없습니다.
+fn later_channels(new: &SpaceState, old: Option<&SpaceState>, me: &UserId) -> Vec<ChannelId> {
+    let sees = |s: &SpaceState, c: &ChannelId| {
+        s.is_member(me)
+            && s.channel_permissions(me, c)
+                .contains(Permissions::VIEW_CHANNEL)
+    };
+    new.channels
+        .iter()
+        .filter(|(c, ch)| {
+            matches!(ch.kind, ChannelKind::Text | ChannelKind::Forum)
+                && !ch.is_volatile()
+                && !new.is_p2p(c)
+                && sees(new, c)
+                && old.is_none_or(|o| o.channels.contains_key(*c) && !sees(o, c))
+        })
+        .map(|(c, _)| *c)
+        .collect()
+}
+
+/// 해소된 상태가 바뀐 직후(적용 잠금 안). 지금까지 볼 수 없던 채널을 볼 수 있게 되면(역할을 받음·비공개 해제·가입)
+/// 그 채널의 지난 기록은 들어갈 때 받도록 미루고(`history`), 멤버 피어에게서 바로 따라잡아 그 뒤의 글과 키를 받습니다
+/// (주기 따라잡기를 기다리지 않게).
 pub(crate) fn on_state_applied(
     node: &Arc<Node>,
     space: &SpaceId,
@@ -315,15 +350,36 @@ pub(crate) fn on_state_applied(
         crate::p2p::reconcile(node);
     }
     let (Some(old), Ok(me)) = (old, node.me()) else {
+        // 초대로 들어온 공간의 첫 상태. 재시작이나 연결한 새 기기의 첫 상태는 가입 대기 기록이 없어 지금처럼 전부 받습니다.
+        if old.is_none()
+            && node.crews.joins.lock().contains_key(space)
+            && let Ok(me) = node.me()
+        {
+            crate::history::defer(node, space, later_channels(new, None, &me.user()));
+        }
+        crate::door::kick(node);
         return;
     };
     let me = me.user();
+    // 문이 바뀌었거나 내 멤버 자격·기기 목록(칸 자리)이 바뀌면 띄울 문 칸을 다시 맞춥니다.
+    if old.door != new.door
+        || old.is_member(&me) != new.is_member(&me)
+        || old.devices.get(&me) != new.devices.get(&me)
+        || old.disbanded != new.disbanded
+    {
+        crate::door::kick(node);
+    }
     if !new.is_member(&me) {
         if old.is_member(&me) {
             debug!(space = %space.short(), "이 공간의 멤버가 아니게 됨(추방·탈퇴)");
+            // 적용 잠금 밖에서 지웁니다(`purge_local`이 그 잠금을 잡음).
+            let space = *space;
+            node.spawn_detached(move |node| async move { purge_if_removed(&node, space).await });
         }
         return;
     }
+    crate::door::remember_past(node, space, old, new);
+    crate::history::defer(node, space, later_channels(new, Some(old), &me));
     let newly_visible = new.channels.iter().any(|(c, ch)| {
         !ch.is_volatile()
             && old.channels.contains_key(c)
@@ -420,10 +476,6 @@ pub(crate) async fn handle_redeem_invite(
     peer: PeerId,
     req: Box<InviteRedeem>,
 ) -> YpResponse {
-    let bad = |m: &str| YpResponse::error(WireErrorCode::BadRequest, m);
-    let Ok(me) = node.me() else {
-        return YpResponse::error(WireErrorCode::Internal, "신원 없음");
-    };
     let r = *req;
     if r.auth
         .verify(
@@ -435,27 +487,48 @@ pub(crate) async fn handle_redeem_invite(
     {
         return YpResponse::error(WireErrorCode::Unauthenticated, "인증이 올바르지 않음");
     }
+    match accept_invite(node, &r, Some(peer)).await {
+        Ok(events) => YpResponse::InviteAccepted {
+            space: r.space,
+            events,
+        },
+        Err((code, message)) => YpResponse::error(code, message),
+    }
+}
+
+/// 초대 가입 요청을 받아 줍니다(libp2p `RedeemInvite`와 크루 문 `Redeem`이 함께 씀). 인증(`r.auth`)은 부르는 쪽이 그
+/// 연결의 양 끝으로 이미 확인했습니다. `peer`는 libp2p로 온 가입자이고, 문으로 왔으면 `None`이라 가입자가 받아 준
+/// 기기에 이어 붙습니다. 실패는 돌려줄 오류 코드와 문구입니다.
+pub(crate) async fn accept_invite(
+    node: &Arc<Node>,
+    r: &InviteRedeem,
+    peer: Option<PeerId>,
+) -> std::result::Result<Vec<SignedEvent>, (WireErrorCode, &'static str)> {
+    let bad = |m: &'static str| (WireErrorCode::BadRequest, m);
+    let Ok(me) = node.me() else {
+        return Err((WireErrorCode::Internal, "신원 없음"));
+    };
     let (user, device) = (r.auth.user, r.auth.device);
     if r.profile.user != user || r.profile.verify().is_err() {
-        return bad("프로필이 올바르지 않음");
+        return Err(bad("프로필이 올바르지 않음"));
     }
     let Some(state) = node.space_state(&r.space) else {
-        return YpResponse::error(WireErrorCode::NotFound, "모르는 공간");
+        return Err((WireErrorCode::NotFound, "모르는 공간"));
     };
     if !state.is_member(&me.user()) {
-        return YpResponse::error(WireErrorCode::NotMember, "이 공간의 멤버가 아님");
+        return Err((WireErrorCode::NotMember, "이 공간의 멤버가 아님"));
     }
     if state.kind != SpaceKind::Crew {
-        return bad("크루가 아님");
+        return Err(bad("크루가 아님"));
     }
     // 밴된 사용자는 옛 초대든 새 초대든 받아 주지 않습니다(다른 노드가 가입 이벤트를 내도 해소기가 거부).
     if state.bans.contains_key(&user) {
-        return YpResponse::error(WireErrorCode::Forbidden, "이 크루에서 밴된 사용자");
+        return Err((WireErrorCode::Forbidden, "이 크루에서 밴된 사용자"));
     }
     if state.is_member(&user) {
         // 응답을 잃고 다시 온 요청: 새로 가입시키지 않고 이벤트만 다시 보냅니다. 다른 기기는 기기 목록 갱신으로 들어옵니다.
         if !state.device_belongs(&user, &device) {
-            return bad("이미 멤버인 사용자의 등록되지 않은 기기");
+            return Err(bad("이미 멤버인 사용자의 등록되지 않은 기기"));
         }
     } else {
         let Some(inv) = state
@@ -463,17 +536,17 @@ pub(crate) async fn handle_redeem_invite(
             .iter()
             .find(|i| i.info.token_hash == r.proof.token_hash)
         else {
-            return YpResponse::error(WireErrorCode::InvalidToken, "모르거나 폐기된 초대");
+            return Err((WireErrorCode::InvalidToken, "모르거나 폐기된 초대"));
         };
         if !inv.usable_at(Timestamp::now()) {
-            return YpResponse::error(WireErrorCode::Expired, "만료됐거나 사용 횟수를 다 쓴 초대");
+            return Err((WireErrorCode::Expired, "만료됐거나 사용 횟수를 다 쓴 초대"));
         }
         // 토큰을 가진 사람이 이 기기 목록으로 만든 증명인지(받아 주는 쪽도 토큰 원문은 모름).
         if r.proof
             .verify(&inv.info.verify_key, &r.space, &r.auth.devices)
             .is_err()
         {
-            return YpResponse::error(WireErrorCode::InvalidToken, "초대 증명이 맞지 않음");
+            return Err((WireErrorCode::InvalidToken, "초대 증명이 맞지 않음"));
         }
         let body = EventBody::MemberJoin {
             member: Member {
@@ -496,16 +569,18 @@ pub(crate) async fn handle_redeem_invite(
                     .is_some_and(|s| s.is_member(&user));
                 if !joined {
                     debug!(error = %e, "초대 가입 이벤트 거부");
-                    return YpResponse::error(WireErrorCode::InvalidToken, "초대를 쓸 수 없음");
+                    return Err((WireErrorCode::InvalidToken, "초대를 쓸 수 없음"));
                 }
             }
         }
     }
     let _ = identity::accept_device_list(node, &r.auth.devices);
     let _ = identity::accept_profile(node, &r.profile);
-    let _ = node
-        .store
-        .set_peer_identity(&peer.to_bytes(), &user, &device);
+    if let Some(peer) = peer {
+        let _ = node
+            .store
+            .set_peer_identity(&peer.to_bytes(), &user, &device);
+    }
     if node
         .space_state(&r.space)
         .is_some_and(|s| s.committer == me.device_id())
@@ -516,18 +591,17 @@ pub(crate) async fn handle_redeem_invite(
     }
     let events = match bootstrap_bundle(node, &r.space, &user) {
         Ok(e) => e,
-        Err(_) => return YpResponse::error(WireErrorCode::Internal, "저장소 오류"),
+        Err(_) => return Err((WireErrorCode::Internal, "저장소 오류")),
     };
-    // 응답 뒤 인증해 두면 가입자가 곧바로 따라잡고, 이쪽의 전파도 닿습니다.
-    node.spawn_detached(move |node| async move {
-        if let Err(e) = peers::ensure_auth(&node, peer).await {
-            debug!(error = %e, "가입자 인증 실패");
-        }
-    });
-    YpResponse::InviteAccepted {
-        space: r.space,
-        events,
+    // 응답 뒤 인증해 두면 가입자가 곧바로 따라잡고, 이쪽의 전파도 닿습니다(문으로 온 가입자는 스스로 이어 붙음).
+    if let Some(peer) = peer {
+        node.spawn_detached(move |node| async move {
+            if let Err(e) = peers::ensure_auth(&node, peer).await {
+                debug!(error = %e, "가입자 인증 실패");
+            }
+        });
     }
+    Ok(events)
 }
 
 /// `InviteAccepted`에 담을 공간 스트림 이벤트: 시작 이벤트를 맨 앞에 꼭 넣고, 오래된 것부터 개수·크기 한도 안에서.
@@ -702,19 +776,39 @@ pub(crate) async fn my_contact(node: &Node) -> ContactInfo {
     }
 }
 
+/// 받아 주는 쪽이 거절한 가입 요청의 오류.
+pub(crate) fn redeem_error(code: WireErrorCode, message: &str) -> Error {
+    match code {
+        WireErrorCode::InvalidToken | WireErrorCode::Expired => {
+            Error::invalid("초대가 만료됐거나 폐기됐거나 사용 횟수를 다 썼습니다")
+        }
+        WireErrorCode::NotFound | WireErrorCode::NotMember => {
+            Error::invalid("링크의 노드가 이 크루의 멤버가 아닙니다")
+        }
+        WireErrorCode::Forbidden => Error::forbidden("이 크루에서 밴되어 들어갈 수 없습니다"),
+        _ => Error::invalid(format!("상대가 거절함: {message}")),
+    }
+}
+
 /// 초대 링크로 가입합니다. 반환: (공간, 가입이 끝났는지). 끝나지 않았으면 확정 기기가 내 기기를 넣은 크루 키 갱신
-/// (`KeyUpdate`)을 내기를 기다리는 중입니다.
+/// (`KeyUpdate`)을 내기를 기다리는 중입니다. `Error::Network`는 링크를 만든 노드에 닿지 못했다는 뜻입니다.
 pub(crate) async fn join(node: &Arc<Node>, url: &str) -> Result<(SpaceId, bool)> {
-    let long = match InviteLink::parse_short(url) {
-        Some(short) => crate::shortlink::open(node, &short)
-            .await
-            .map_err(|e| match e {
-                Error::Network(e) => Error::Network(format!(
-                    "초대한 노드에 닿지 못했습니다(같은 링크로 다시 시도할 수 있음): {e}"
-                )),
-                e => e,
-            })?,
-        None => url.to_owned(),
+    // 문 링크는 멤버 기기가 띄운 크루 문에서 긴 링크를 받고, 가입 요청도 그 스트림으로 보냅니다.
+    let mut via_door = None;
+    let long = if let Some(dl) = InviteLink::parse_door(url) {
+        match crate::shortlink::made_long(node, url) {
+            Some(long) => long,
+            None => {
+                let opened = crate::door::open(node, &dl).await?;
+                let long = opened.long.clone();
+                via_door = Some((opened, dl.door));
+                long
+            }
+        }
+    } else if let Some(short) = InviteLink::parse_short(url) {
+        crate::shortlink::open(node, &short).await?
+    } else {
+        url.to_owned()
     };
     let link = InviteLink::parse(&long).map_err(|e| match e {
         CoreError::Expired => Error::invalid("만료된 초대 링크입니다"),
@@ -745,58 +839,65 @@ pub(crate) async fn join(node: &Arc<Node>, url: &str) -> Result<(SpaceId, bool)>
         return Err(Error::invalid("이 노드가 만든 링크입니다"));
     }
     let prev = pending_join(node, &space);
-    let pending = PendingJoin {
-        genesis: link.genesis,
-        gateway: peer.to_bytes(),
-        creator: prev.as_ref().and_then(|p| p.creator),
-    };
-    // 받아 준 노드가 응답 직후 보내는 인증(Auth)을 받아 줄 수 있게 요청 전에 남깁니다.
-    remember_join(node, &space, &pending)?;
-    // 다시 들어가면 예전에 못 전한 탈퇴가 나중에 닿아 다시 내보내지 않게 버립니다.
-    let _ = node.store.delete_setting(&leaving_key(&space));
-    reach(node, peer, &link.contact).await;
-    let redeem = async {
-        let auth = PeerAuth::create(
-            &me.device.signing,
-            me.devices.clone(),
-            &node.peer_id().to_bytes(),
-            &peer.to_bytes(),
-        );
-        // 토큰 원문은 보내지 않고, 토큰으로 이 기기 목록에 서명한 증명만 보냅니다(상태 레인에도 증명만 남음).
-        // 기기 키로도 서명합니다. 옛 빌드의 복구 기기가 스스로 들어온 크루인지 볼 때 씁니다(W3).
+    // 토큰 원문은 보내지 않고, 토큰으로 이 기기 목록에 서명한 증명만 보냅니다(상태 레인에도 증명만 남음).
+    // 기기 키로도 서명합니다. 옛 빌드의 복구 기기가 스스로 들어온 크루인지 볼 때 씁니다(W3).
+    let make_redeem = |local: &[u8], remote: &[u8]| -> Result<InviteRedeem> {
+        let auth = PeerAuth::create(&me.device.signing, me.devices.clone(), local, remote);
         let proof = InviteProof::create(&link.token, &space, &me.devices, Timestamp::now())?
             .signed_by_joiner(&space, &me.devices, &me.device.signing)?;
-        let req = YpRequest::RedeemInvite(Box::new(InviteRedeem {
+        Ok(InviteRedeem {
             space,
             proof,
             auth,
             profile: me.profile.clone(),
-        }));
-        match node.net.request(peer, req).await {
-            Ok(YpResponse::InviteAccepted { space: s, events }) if s == space => Ok(events),
-            Ok(YpResponse::Error { code, message }) => Err(match code {
-                WireErrorCode::InvalidToken | WireErrorCode::Expired => {
-                    Error::invalid("초대가 만료됐거나 폐기됐거나 사용 횟수를 다 썼습니다")
-                }
-                WireErrorCode::NotFound | WireErrorCode::NotMember => {
-                    Error::invalid("링크의 노드가 이 크루의 멤버가 아닙니다")
-                }
-                WireErrorCode::Forbidden => {
-                    Error::forbidden("이 크루에서 밴되어 들어갈 수 없습니다")
-                }
-                _ => Error::invalid(format!("상대가 거절함: {message}")),
-            }),
-            Ok(_) => Err(Error::internal("예상하지 못한 응답")),
-            Err(e) => Err(Error::Network(format!(
-                "초대한 노드에 닿지 못했습니다(같은 링크로 다시 시도할 수 있음): {e}"
-            ))),
-        }
+        })
     };
-    let events = match redeem.await {
-        Ok(evs) => evs,
-        Err(e) => {
-            restore_join(node, &space, prev);
-            return Err(e);
+    // 다시 들어가면 예전에 못 전한 탈퇴가 나중에 닿아 다시 내보내지 않게 버립니다.
+    let _ = node.store.delete_setting(&leaving_key(&space));
+    let (peer, pending, events) = if let Some((opened, door)) = via_door {
+        let (events, host) = crate::door::redeem(node, opened, &door, make_redeem).await?;
+        let gateway = PeerId::from_bytes(&host.peer_id)
+            .map_err(|_| Error::invalid("받아 준 기기의 노드 ID가 잘못됨"))?;
+        let pending = PendingJoin {
+            genesis: link.genesis,
+            gateway: gateway.to_bytes(),
+            creator: prev.as_ref().and_then(|p| p.creator),
+        };
+        // 받아 준 기기와 따라잡을 수 있게, 이어 붙기 전에 남깁니다.
+        remember_join(node, &space, &pending)?;
+        reach(node, gateway, &host).await;
+        // 문으로 받아 준 기기는 내 libp2p 연결을 모르므로 인증은 내가 겁니다(그래야 곧바로 스트림을 따라잡음).
+        if let Err(e) = peers::ensure_auth(node, gateway).await {
+            debug!(error = %e, "받아 준 기기와 인증하지 못함");
+        }
+        (gateway, pending, events)
+    } else {
+        let pending = PendingJoin {
+            genesis: link.genesis,
+            gateway: peer.to_bytes(),
+            creator: prev.as_ref().and_then(|p| p.creator),
+        };
+        // 받아 준 노드가 응답 직후 보내는 인증(Auth)을 받아 줄 수 있게 요청 전에 남깁니다.
+        remember_join(node, &space, &pending)?;
+        reach(node, peer, &link.contact).await;
+        let redeem = async {
+            let req = YpRequest::RedeemInvite(Box::new(make_redeem(
+                &node.peer_id().to_bytes(),
+                &peer.to_bytes(),
+            )?));
+            match node.net.request(peer, req).await {
+                Ok(YpResponse::InviteAccepted { space: s, events }) if s == space => Ok(events),
+                Ok(YpResponse::Error { code, message }) => Err(redeem_error(code, &message)),
+                Ok(_) => Err(Error::internal("예상하지 못한 응답")),
+                Err(e) => Err(e.into()),
+            }
+        };
+        match redeem.await {
+            Ok(evs) => (peer, pending, evs),
+            Err(e) => {
+                restore_join(node, &space, prev);
+                return Err(e);
+            }
         }
     };
     let creator = match precheck_bootstrap(&space, &link.genesis, &me.user(), &events) {
@@ -945,6 +1046,7 @@ pub(crate) async fn purge_local(node: &Arc<Node>, space: &SpaceId) -> Result<()>
     crate::cards::forget(node, space);
     forget_relays(node, space);
     crate::shortlink::forget_space(node, space);
+    crate::door::forget_space(node, space);
     if let Ok(rows) = node.store.settings_with_prefix(&forum_meta_prefix(space)) {
         for (k, _) in rows {
             let _ = node.store.delete_setting(&k);
@@ -956,6 +1058,37 @@ pub(crate) async fn purge_local(node: &Arc<Node>, space: &SpaceId) -> Result<()>
     node.notify
         .publish(Notification::SpaceUpdated { space: *space });
     Ok(())
+}
+
+/// 이 사용자를 내보낸 추방·밴이 적용된 크루를 이 기기에서 지웁니다(목록에서 사라짐). 해산한 크루는 늦게 온 멤버에게
+/// 해산을 전하도록 사용자가 나가기로 지우고, 가입 대기 중이면(밴이 풀려 다시 들어오는 중에 옛 추방이 먼저 적용될 수
+/// 있음) 건드리지 않습니다. 지우지 않게 고친 클라이언트는 받은 기록을 그대로 가질 수 있습니다(plan.md '모더레이션의 한계').
+async fn purge_if_removed(node: &Arc<Node>, space: SpaceId) {
+    let Ok(me) = node.me() else { return };
+    let Some(st) = node.space_state(&space) else {
+        return;
+    };
+    if node.cfg.keep_removed_crews
+        || st.kind != SpaceKind::Crew
+        || st.disbanded
+        || st.is_member(&me.user())
+        || node.crews.joins.lock().contains_key(&space)
+        || removal_of(node, &space, &me.user(), &me.device_id()).is_none()
+    {
+        return;
+    }
+    // 1:1 공간에서 바꾼 크루면 나가기(`api::crew::leave`)처럼 그 친구와의 1:1 공간을 다시 엽니다.
+    let friend = node.store.friend_by_space(&space).ok().flatten();
+    if let Err(e) = purge_local(node, &space).await {
+        tracing::warn!(space = %space.short(), error = %e, "쫓겨난 크루를 지우지 못함");
+        return;
+    }
+    debug!(space = %space.short(), "쫓겨난 크루를 지움");
+    if let Some(f) = friend
+        && let Err(e) = crate::friends::open(node, &f.user).await
+    {
+        debug!(error = %e, "쫓겨난 크루를 지운 뒤 1:1 공간 만들기 실패");
+    }
 }
 
 /// 이벤트를 인증된 멤버 피어들에게 바로 보내고, 받아 준 피어 수를 돌려줍니다(탈퇴처럼 보낸 뒤 지울 때).
@@ -1181,30 +1314,287 @@ fn my_last_event(
         .max_by_key(|e| (e.header.lamport, e.id())))
 }
 
-/// 추방 이벤트를 쫓겨난 사용자의 (인증된) 기기에도 보냅니다. 상태에서 빠져 전파 대상이 아니지만, 알려야 그 노드의
-/// 화면이 멤버가 아님을 보여 줍니다(내용은 그 사용자가 이미 읽을 수 있던 상태 키로 암호화됨).
+/// 추방·밴을 낸 직후: 쫓겨난 사용자의 기기 중 지금 인증된 것에 그 이벤트와 그 기기에 없는 조상을 보냅니다. 상태에서
+/// 빠져 전파 대상이 아니지만, 알려야 그 노드가 멤버가 아님을 알고 크루 문 칸을 내립니다. 그때 꺼져 있던 기기는 나중에
+/// 아무 멤버 기기에 인증을 걸 때 받습니다([`notice_removed`]).
 pub(crate) fn tell_removed(
     node: &Arc<Node>,
     space: SpaceId,
     devices: Vec<DeviceId>,
     ev: SignedEvent,
 ) {
-    let targets: Vec<PeerId> = node
-        .peers
-        .authed_peers()
-        .into_iter()
-        .filter(|(_, _, d)| devices.contains(d))
-        .map(|(p, _, _)| p)
-        .collect();
-    for peer in targets {
-        let req = YpRequest::PushEvents {
-            space,
-            events: vec![ev.clone()],
-        };
+    for (peer, user, device) in node.peers.authed_peers() {
+        if !devices.contains(&device) {
+            continue;
+        }
+        note_removal_notice(node, device);
+        let ev = ev.clone();
         node.spawn_detached(move |node| async move {
-            let _ = node.net.request(peer, req).await;
+            if let Err(e) = send_removal(&node, peer, space, user, device, ev).await {
+                debug!(peer = %peer, error = %e, "쫓겨난 기기에 추방을 알리지 못함");
+            }
         });
     }
+}
+
+/// 이 기기에 추방·밴을 알리려 한 때를 적습니다. [`REMOVAL_NOTICE_EVERY`] 안에 이미 적었으면 false.
+fn note_removal_notice(node: &Node, device: DeviceId) -> bool {
+    let now = std::time::Instant::now();
+    let mut m = node.crews.removal_notices.lock();
+    if m.get(&device)
+        .is_some_and(|t| now.duration_since(*t) < REMOVAL_NOTICE_EVERY)
+    {
+        return false;
+    }
+    if m.len() >= MAX_REMOVAL_NOTICES {
+        m.clear();
+    }
+    m.insert(device, now);
+    true
+}
+
+/// 내가 거절한 기기(인증을 `NotMember`로 거절, 내 인증에 답했지만 믿지 않음, 시더가 공간 스트림을 `NotMember`로 거절)가
+/// 내가 멤버인 크루에서 쫓겨난 줄 모르는 기기일 수 있습니다. 추방 순간 꺼져 있었거나 추방의 부모가 빠져 적용하지 못하면,
+/// 멤버는 모두 그 기기를 거절해 따라잡기로는 영영 알 수 없습니다. 그런 크루마다 추방·밴과 그 기기에 없는 조상을 보냅니다
+/// (기기마다 [`REMOVAL_NOTICE_EVERY`]에 한 번). `only`면 그 크루만 봅니다.
+pub(crate) fn notice_removed(
+    node: &Arc<Node>,
+    peer: PeerId,
+    user: UserId,
+    device: DeviceId,
+    only: Option<SpaceId>,
+) {
+    let Ok(me) = node.me() else { return };
+    // 기기 목록을 받은 적 없는 사용자(크루에서 만난 적 없음)는 볼 것이 없습니다(모르는 신원으로 크루를 뒤지게 하지 않음).
+    if user == me.user()
+        || node.store.get_device_list(&user).ok().flatten().is_none()
+        || !note_removal_notice(node, device)
+    {
+        return;
+    }
+    let me = me.user();
+    // 저장소를 뒤지고 상태를 다시 세우는 일은 요청 처리 밖에서 합니다.
+    node.spawn_detached(move |node| async move {
+        for space in only.map_or_else(|| node.space_ids(), |s| vec![s]) {
+            let Some(st) = node.space_state(&space) else {
+                continue;
+            };
+            if st.kind != SpaceKind::Crew || !st.is_member(&me) || st.is_member(&user) {
+                continue;
+            }
+            let Some(ev) = removal_of(&node, &space, &user, &device) else {
+                continue;
+            };
+            if let Err(e) = send_removal(&node, peer, space, user, device, ev).await {
+                debug!(peer = %peer, error = %e, "쫓겨난 기기에 추방을 알리지 못함");
+            }
+        }
+    });
+}
+
+/// 이 기기를 크루에서 뺀 추방·밴: 해소기가 적용했고, 그 이벤트의 조상만으로 센 상태에서 이 기기가 그 사용자의 멤버
+/// 기기였던 것 중 가장 최근 것. 추방 뒤에 낸 밴(이미 멤버가 아닌 사람)이나 거부된 위조 추방은 조상에 추방 뒤 기록이
+/// 들어 있을 수 있어 고르지 않습니다. 멤버가 된 적 없는 사람의 밴도 고르지 않습니다.
+///
+/// shortcut: 해소기 창(마지막 두 체크포인트) 앞의 추방은 찾지 못해 알리지 않습니다. 오래 꺼졌던 기기도 알게 하려면 추방을
+/// 체크포인트 상태에 기록해야 합니다.
+fn removal_of(
+    node: &Node,
+    space: &SpaceId,
+    user: &UserId,
+    device: &DeviceId,
+) -> Option<SignedEvent> {
+    let core = node.spaces.read().get(space).map(|rt| rt.core.clone())?;
+    let evs = node
+        .store
+        .events_by_kinds(space, &[EventKind::MemberKick, EventKind::MemberBan])
+        .ok()?;
+    evs.into_iter().rev().find(|ev| {
+        let target = match load_state_event(node, &ev.id()) {
+            Ok(Some(d)) => match d.body {
+                EventBody::MemberKick { user, .. } | EventBody::MemberBan { user, .. } => user,
+                _ => return false,
+            },
+            _ => return false,
+        };
+        if target != *user {
+            return false;
+        }
+        let c = core.lock();
+        c.resolver.applied().contains(&ev.id())
+            && matches!(
+                c.resolver.state_at(&ev.header.parents, true),
+                AnchorState::Ready { state: Some(st), .. } if st.device_belongs(user, device)
+            )
+    })
+}
+
+/// 쫓겨난 기기에 추방·밴(`removal`)과 그 기기에 없는 조상을 보냅니다. 그 기기는 아직 나를 멤버 기기로 알아 받아 줍니다.
+/// 그 기기가 나를 아직 인증하지 않았으면(그 기기의 인증을 내가 거절함) 내 인증만 보내고 그 기기는 기억하지 않습니다
+/// (`peers::handle_check_join`과 같음). 보내는 것은 모두 추방의 조상이라 추방 뒤에 생긴 기록(회전한 키·새 문)은
+/// 들어가지 않습니다.
+async fn send_removal(
+    node: &Arc<Node>,
+    peer: PeerId,
+    space: SpaceId,
+    user: UserId,
+    device: DeviceId,
+    removal: SignedEvent,
+) -> Result<()> {
+    let heads_req = YpRequest::GetHeads {
+        space,
+        stream: StreamId::Space,
+    };
+    let mut r = node.net.request(peer, heads_req.clone()).await?;
+    if matches!(
+        r,
+        YpResponse::Error {
+            code: WireErrorCode::Unauthenticated,
+            ..
+        }
+    ) {
+        let mine = peers::my_auth(node, &peer)?;
+        match node
+            .net
+            .request(peer, YpRequest::Auth(Box::new(mine)))
+            .await?
+        {
+            YpResponse::Auth(theirs)
+                if theirs.user == user
+                    && theirs.device == device
+                    && theirs
+                        .verify(
+                            &peer.to_bytes(),
+                            &node.peer_id().to_bytes(),
+                            MAX_AUTH_SKEW_MS,
+                        )
+                        .is_ok() => {}
+            _ => return Err(Error::forbidden("쫓겨난 기기가 인증을 받지 않음")),
+        }
+        r = node.net.request(peer, heads_req).await?;
+    }
+    let YpResponse::Heads { heads, .. } = r else {
+        return Err(Error::Network("머리 응답이 아님".into()));
+    };
+    // 추방을 받았지만 부모가 빠져 적용하지 못한 기기는 머리에 추방이 있습니다. 그 조상을 가진 것으로 치지 않고, 추방의
+    // 부모 가운데 가진 것을 따로 묻습니다.
+    let parents = &removal.header.parents;
+    let mut have: Vec<EventId> = heads.into_iter().filter(|h| *h != removal.id()).collect();
+    let req = YpRequest::GetEvents {
+        space,
+        ids: parents.clone(),
+    };
+    if let Ok(YpResponse::Events(evs)) = node.net.request(peer, req).await {
+        have.extend(
+            evs.iter()
+                .map(SignedEvent::id)
+                .filter(|id| parents.contains(id)),
+        );
+    }
+    let events = removal_ancestors(node, removal, &have)?;
+    let n = events.len();
+    for chunk in sync_service::gossip_chunks(events) {
+        let req = YpRequest::PushEvents {
+            space,
+            events: chunk,
+        };
+        match node.net.request(peer, req).await? {
+            YpResponse::Ok => {}
+            YpResponse::Error { code, .. } => {
+                return Err(Error::Network(format!("쫓겨난 기기가 받지 않음: {code:?}")));
+            }
+            _ => return Err(Error::Network("받음 응답이 아님".into())),
+        }
+    }
+    debug!(space = %space.short(), events = n, "쫓겨난 기기에 추방과 빠진 조상을 보냄");
+    Ok(())
+}
+
+/// 추방·밴과 그 조상 가운데 상대가 가진 것(`have`와 그 조상)을 뺀 것을 논리 시계 오름차순으로(추방에 가까운 것부터
+/// [`MAX_REMOVAL_EVENTS`]개까지). 논리 시계가 큰 것부터 꺼내므로(자식은 부모보다 큼) 꺼낼 때 표시가 정해져 있습니다.
+/// 내가 모르는 부모는 건너뜁니다(보낼 수 없음).
+fn removal_ancestors(
+    node: &Node,
+    removal: SignedEvent,
+    have: &[EventId],
+) -> Result<Vec<SignedEvent>> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Mark {
+        /// 보낼 후보로 줄에 있음.
+        Send,
+        /// 상대가 가짐(조상도 가진 것으로 침).
+        Has,
+        /// 보낼 것으로 꺼냄.
+        Sent,
+    }
+    #[derive(Default)]
+    struct Walk {
+        marks: HashMap<EventId, Mark>,
+        queue: std::collections::BinaryHeap<(u64, EventId)>,
+        loaded: HashMap<EventId, SignedEvent>,
+        /// 줄에 있는 보낼 후보 수(0이면 남은 것은 모두 상대가 가짐).
+        open: usize,
+    }
+    impl Walk {
+        /// 처음 보는 이벤트를 줄에 넣습니다. 모르는 것(다른 공간·스트림 포함)은 가진 것으로 쳐 다시 찾지 않습니다.
+        fn add(&mut self, space: SpaceId, evs: Vec<SignedEvent>, ids: &[EventId], mark: Mark) {
+            for ev in evs {
+                let id = ev.id();
+                if ev.header.space != space
+                    || ev.header.stream() != StreamId::Space
+                    || self.marks.contains_key(&id)
+                {
+                    continue;
+                }
+                self.marks.insert(id, mark);
+                self.open += usize::from(mark == Mark::Send);
+                self.queue.push((ev.header.lamport, id));
+                self.loaded.insert(id, ev);
+            }
+            for id in ids {
+                self.marks.entry(*id).or_insert(Mark::Has);
+            }
+        }
+    }
+    let space = removal.header.space;
+    let mut w = Walk::default();
+    w.add(space, vec![removal], &[], Mark::Send);
+    w.add(space, node.store.get_events(have)?, have, Mark::Has);
+    let mut out = Vec::new();
+    while w.open > 0 && out.len() < MAX_REMOVAL_EVENTS {
+        let Some((_, id)) = w.queue.pop() else { break };
+        let (Some(mark), Some(ev)) = (w.marks.get(&id).copied(), w.loaded.remove(&id)) else {
+            continue;
+        };
+        let parents = ev.header.parents.clone();
+        if mark == Mark::Send {
+            w.open -= 1;
+            w.marks.insert(id, Mark::Sent);
+            out.push(ev);
+        }
+        let mark = if mark == Mark::Has {
+            Mark::Has
+        } else {
+            Mark::Send
+        };
+        // 이미 줄에 있는 부모는 표시만 고치고(보낼 후보 → 가짐), 처음 보는 부모만 읽습니다.
+        let mut fresh = Vec::new();
+        for p in parents {
+            match w.marks.get(&p) {
+                None => fresh.push(p),
+                Some(Mark::Send) if mark == Mark::Has => {
+                    w.marks.insert(p, Mark::Has);
+                    w.open -= 1;
+                }
+                Some(_) => {}
+            }
+        }
+        if !fresh.is_empty() {
+            w.add(space, node.store.get_events(&fresh)?, &fresh, mark);
+        }
+    }
+    out.reverse();
+    Ok(out)
 }
 
 // ───────────── API 공용 ─────────────
@@ -1780,6 +2170,8 @@ pub(crate) mod tests_support {
             onboarding: Default::default(),
             onboarding_langs: Default::default(),
             subscriber_roles: Default::default(),
+            door: None,
+            invite_seals: Default::default(),
         }
     }
 }

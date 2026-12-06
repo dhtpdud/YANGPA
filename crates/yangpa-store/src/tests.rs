@@ -1827,6 +1827,8 @@ fn sample_state(owner: UserId) -> SpaceState {
         onboarding: Default::default(),
         onboarding_langs: Default::default(),
         subscriber_roles: Default::default(),
+        door: None,
+        invite_seals: Default::default(),
         volatile_caps: Default::default(),
     }
 }

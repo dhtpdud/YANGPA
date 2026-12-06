@@ -20,7 +20,7 @@ use yangpa_core::wire::{
 };
 use yangpa_crypto::{DeviceKeys, Identity};
 use yangpa_net::PeerId;
-use yangpa_rpc::api::Notification;
+use yangpa_rpc::api::{Notification, SyncStep};
 use yangpa_store::{Store, secret_names};
 use yangpa_sync::state::limits::MAX_DEVICE_ENTRIES;
 use zeroize::Zeroizing;
@@ -56,6 +56,8 @@ pub(crate) struct IdentityState {
     first_sync: AtomicBool,
     /// 내 다른 기기가 내 공간 목록을 알려 왔음(첫 동기화는 이것을 받은 뒤에 끝낼 수 있음).
     own_spaces_known: AtomicBool,
+    /// 첫 동기화 중 내 기기와 채팅 기록까지 한 번 다 맞춘 공간([`note_space_synced`]).
+    synced_spaces: parking_lot::Mutex<HashSet<SpaceId>>,
 }
 
 /// 미뤄 두는 기기 목록의 상한(사용자 수, 사용자마다 판 수)과 보관 시간.
@@ -539,9 +541,10 @@ const OWN_SHARE_DELAY: Duration = Duration::from_millis(300);
 /// 받아들인 공간의 상태·크루 키가 생길 때까지 바로 다시 시도하는 횟수와 간격 상한(그 뒤는 주기 동기화가 맡음).
 const ADOPT_RETRIES: u32 = 40;
 const ADOPT_RETRY_MAX: Duration = Duration::from_secs(5);
-/// 받아들인 공간이 모두 서고 따라잡기가 없는 때가 이만큼 이어지면 첫 동기화가 끝난 것입니다.
+/// 받을 것(공간·채팅 기록·사진)을 다 받고 따라잡기가 없는 때가 이만큼 이어지면 첫 동기화가 끝난 것입니다.
 const FIRST_SYNC_QUIET: Duration = Duration::from_secs(5);
-/// 공간이 서지 못해도 따라잡기 없이 이만큼 지나면 끝냅니다(상대가 사라져도 화면에 갇히지 않게). 다시 시도 간격보다 깁니다.
+/// 다 받지 못해도 진행이 멈추고 따라잡기 없이 이만큼 지나면 끝냅니다(상대가 사라져도 화면에 갇히지 않게). 다시 시도
+/// 간격보다 깁니다.
 const FIRST_SYNC_STALL: Duration = Duration::from_secs(45);
 const FIRST_SYNC_POLL: Duration = Duration::from_millis(250);
 /// 인증 직후 보낸 요청이 상대가 아직 인증을 끝내지 못해 거절될 때 다시 보내는 횟수(100ms부터 두 배).
@@ -964,6 +967,8 @@ pub(crate) async fn wipe(node: &Arc<Node>) -> Result<()> {
     // onion 키도 지워 다시 시작하면 새 주소를 씁니다(친구에게 준 주소로 지운 신원과 이어지지 않게).
     node.net.forget_onion_keys();
     drop(l);
+    // 기본 로그 파일도 지웁니다(지운 신원의 기기 ID 등이 남지 않게). 아래 줄부터는 다시 뜬 데몬이 새 파일에 씁니다.
+    crate::logfile::remove(&node.cfg.data_dir);
     tracing::warn!("이 기기의 로컬 데이터를 지움");
     node.notify.publish(Notification::DeviceWiped);
     // 키를 잃은 onion 서비스는 새 연결을 받지 못해, 이대로 새 계정을 만들면 이미 연결된 노드만 닿습니다.
@@ -1041,6 +1046,7 @@ async fn relay_list(node: &Arc<Node>, space: SpaceId, sdl: &SignedDeviceList) ->
 }
 
 /// 인증 직후 보내는 요청: 상대가 내 `Auth` 답을 아직 처리하지 못해 `Unauthenticated`로 답하면 잠시 뒤 다시 보냅니다.
+/// P2P 피어(Tor로 아직 인증되지 않은 내 기기)면 그 직접 연결로 보냅니다.
 pub(crate) async fn request_after_auth(
     node: &Node,
     peer: PeerId,
@@ -1048,7 +1054,11 @@ pub(crate) async fn request_after_auth(
 ) -> Result<YpResponse> {
     let mut wait = Duration::from_millis(100);
     for attempt in 0..=AFTER_AUTH_RETRIES {
-        let r = node.net.request(peer, req.clone()).await?;
+        let r = if crate::p2p::is_p2p_peer(node, &peer) {
+            crate::p2p::request(node, peer, req.clone()).await?
+        } else {
+            node.net.request(peer, req.clone()).await?
+        };
         match r {
             YpResponse::Error {
                 code: WireErrorCode::Unauthenticated,
@@ -1061,6 +1071,16 @@ pub(crate) async fn request_after_auth(
         }
     }
     Err(Error::Network("상대가 인증을 끝내지 않음".into()))
+}
+
+/// 내 다른 기기에게 지금 기기 목록·공간·연락처를 알리고 답을 반영합니다(백그라운드). 기기 연결 직후 Tor로 인증되기
+/// 전의 직접 연결(`p2p::own_without_tor`)에서 씁니다.
+pub(crate) fn spawn_send_devices(node: &Arc<Node>, peer: PeerId, user: UserId) {
+    let Ok(me) = node.me() else { return };
+    let list = me.devices.clone();
+    node.spawn_detached(move |node| async move {
+        send_devices(&node, peer, user, list).await;
+    });
 }
 
 /// `Social(Devices)`를 보내고 답을 반영합니다.
@@ -1283,14 +1303,15 @@ fn space_ready(node: &Node, space: &SpaceId) -> bool {
     node.space_state(space).is_some() && crate::keygroup::has_crew_key(node, space)
 }
 
-/// 받아들인 공간이 모두 상태와 크루 키를 얻었는지.
-fn adoptions_ready(node: &Node) -> bool {
+/// 받아들인 공간 가운데 아직 상태나 크루 키가 없는 것.
+fn pending_adoptions(node: &Node) -> Vec<SpaceId> {
     node.store
         .settings_with_prefix(ADOPT_PREFIX)
         .unwrap_or_default()
         .into_iter()
         .filter_map(|(key, _)| key.strip_prefix(ADOPT_PREFIX)?.parse::<SpaceId>().ok())
-        .all(|space| space_ready(node, &space))
+        .filter(|space| !space_ready(node, space))
+        .collect()
 }
 
 /// 내 기기로 연결된 뒤 첫 동기화 중인지(`identity.get`의 `first_syncing`).
@@ -1298,24 +1319,108 @@ pub(crate) fn first_syncing(node: &Node) -> bool {
     node.identity.first_sync.load(Ordering::SeqCst)
 }
 
-/// 연결된 기기의 첫 동기화가 끝나기를 기다려 `device.synced`를 알립니다. 끝은 [`FIRST_SYNC_QUIET`], 받을 곳이 사라졌을
-/// 때는 [`FIRST_SYNC_STALL`]로 정합니다. 따라잡기가 도는 동안은 기록이 아무리 많아도 기다립니다.
+/// 첫 동기화 중 내 기기와 이 공간의 채팅 기록(연결 전 글을 열 채널 뿌리까지)을 한 번 다 맞췄습니다.
+pub(crate) fn note_space_synced(node: &Node, space: SpaceId) {
+    node.identity.synced_spaces.lock().insert(space);
+}
+
+/// 첫 동기화가 지금 받는 단계와 그 셈(`device.sync_progress`). 앞 단계가 끝나야 다음 단계로 셉니다. 둘째 값은 진행을 볼
+/// 모든 수로, 바뀌면 멈춤 한도를 새로 셉니다.
+fn first_sync_progress(node: &Node, reached: bool) -> ((SyncStep, u32, u32), [u32; 9]) {
+    let spaces = node.space_ids();
+    let total = spaces.len() as u32;
+    let known = node.identity.own_spaces_known.load(Ordering::SeqCst);
+    let ready = total.saturating_sub(pending_adoptions(node).len() as u32);
+    let synced = {
+        let s = node.identity.synced_spaces.lock();
+        spaces.iter().filter(|x| s.contains(x)).count() as u32
+    };
+    let ((pd, pt), (id, it)) = crate::blobs::first_sync_images(node);
+    let step = if !reached {
+        (SyncStep::Connect, 0, 1)
+    } else if !known || ready < total {
+        (SyncStep::Spaces, ready, total)
+    } else if synced < total {
+        (SyncStep::History, synced, total)
+    } else if pd < pt {
+        (SyncStep::Profiles, pd, pt)
+    } else if id < it {
+        (SyncStep::Icons, id, it)
+    } else {
+        (SyncStep::Finishing, 0, 0)
+    };
+    let all = [
+        u32::from(reached),
+        u32::from(known),
+        ready,
+        total,
+        synced,
+        pd,
+        pt,
+        id,
+        it,
+    ];
+    (step, all)
+}
+
+/// 연결된 기기의 첫 동기화가 끝나기를 기다려 `device.synced`를 알립니다. 공간 상태, 공간마다 내 기기와 맞춘 채팅 기록,
+/// 프로필·크루 사진([`crate::blobs::first_sync_images`])을 다 받고 [`FIRST_SYNC_QUIET`] 동안 더 오는 것이 없으면 끝납니다.
+/// 진행이 멈춘 채 [`FIRST_SYNC_STALL`]이 지나면 다 받지 못해도 끝냅니다. 내 다른 기기와의 따라잡기가 도는 동안은 기록이
+/// 아무리 많아도 기다리고(다른 멤버와의 따라잡기는 기다리지 않음), 내 기기와 한 번도 인증하지 못했으면
+/// [`crate::devlink::FIRST_AUTH_WINDOW`]까지 기다립니다. 단계가 바뀔 때마다 `device.sync_progress`로 알립니다.
 pub(crate) fn spawn_first_sync(node: &Arc<Node>) {
     node.spawn_detached(|node| async move {
+        let started = Instant::now();
+        let mut reached = false;
         let mut quiet = Instant::now();
         let mut idle = Instant::now();
+        let (mut shown, mut seen) = (None, None);
         while quiet.elapsed() < FIRST_SYNC_QUIET && idle.elapsed() < FIRST_SYNC_STALL {
             tokio::time::sleep(FIRST_SYNC_POLL).await;
-            if !sync_service::catch_up_idle(&node) {
+            // 내 기기와 아직 인증하지 못했으면 끝내지 않습니다: 갓 켠 Tor는 첫 연결에 몇 분 걸리기도 하고, 끝내면 앱이 빈
+            // 화면으로 넘어갑니다(동기화 화면은 건너뛸 수 있음). 한 번 닿은 뒤 끊긴 것은 원래대로 셉니다.
+            reached = reached || crate::devlink::own_device_reached(&node);
+            let unreached = !reached && started.elapsed() < crate::devlink::FIRST_AUTH_WINDOW;
+            let (step, all) = first_sync_progress(&node, reached);
+            let moved = seen.replace(all) != Some(all);
+            if unreached || moved || !sync_service::own_catch_up_idle(&node) {
                 idle = Instant::now();
                 quiet = idle;
-            } else if !node.identity.own_spaces_known.load(Ordering::SeqCst)
-                || !adoptions_ready(&node)
-            {
+            } else if step.0 != SyncStep::Finishing {
                 quiet = Instant::now();
+            }
+            if shown.replace(step) != Some(step) {
+                let (step, done, total) = step;
+                node.notify
+                    .publish(Notification::DeviceSyncProgress { step, done, total });
             }
         }
         node.identity.first_sync.store(false, Ordering::SeqCst);
+        if idle.elapsed() >= FIRST_SYNC_STALL {
+            // 조용한 끝을 막은 조건을 남깁니다(기본 로그 파일은 경고 이상만 받음).
+            let pending: Vec<String> = pending_adoptions(&node)
+                .iter()
+                .map(|s| {
+                    format!(
+                        "{}{}",
+                        s.short(),
+                        if node.space_state(s).is_some() {
+                            "(키)"
+                        } else {
+                            "(상태)"
+                        }
+                    )
+                })
+                .collect();
+            tracing::warn!(
+                secs = started.elapsed().as_secs(),
+                reached,
+                spaces_known = node.identity.own_spaces_known.load(Ordering::SeqCst),
+                pending = ?pending,
+                step = ?shown,
+                "첫 동기화가 멈춤 한도로 끝남"
+            );
+        }
         tracing::info!("연결된 기기의 첫 동기화 끝");
         node.notify.publish(Notification::DeviceSynced);
     });
@@ -1409,8 +1514,8 @@ pub(crate) fn forget_stranger(node: &Arc<Node>, user: &UserId) {
     }
 }
 
-/// 인증을 마친 직후(연결을 건 쪽): 프로필·링크용 주소를 주고받고, 내 다른 기기면 기기 목록·메모를 맞추고, 전하지 못한
-/// 친구 삭제·크루 탈퇴를 전합니다.
+/// 인증을 마친 직후(연결을 건 쪽): 프로필·링크용 주소를 주고받고, 내 다른 기기면 기기 목록·메모·크루 AI 키를
+/// 맞추고, 전하지 못한 친구 삭제·크루 탈퇴를 전합니다.
 pub(crate) fn on_authenticated(node: &Arc<Node>, peer: PeerId, user: UserId, device: DeviceId) {
     crate::supporter::share_to(node, peer, user);
     crate::badges::on_authed(node, peer, user, device);
@@ -1424,13 +1529,15 @@ pub(crate) fn on_authenticated(node: &Arc<Node>, peer: PeerId, user: UserId, dev
         {
             send_devices(&node, peer, user, me.devices.clone()).await;
             notes::sync_with(&node, peer, device).await;
+            crate::ai::share_with(&node, peer, user, device).await;
         }
         friends::deliver_leaves(&node, peer, &user).await;
         crate::crews::deliver_leaves(&node, peer, &user, &device).await;
     });
 }
 
-/// 상대가 건 인증을 받아 준 직후(받은 쪽): 전하지 못한 친구 삭제·크루 탈퇴를 전합니다. 프로필 교환은 건 쪽이 합니다.
+/// 상대가 건 인증을 받아 준 직후(받은 쪽): 전하지 못한 친구 삭제·크루 탈퇴를 전하고, 내 다른 기기면 크루 AI 키를
+/// 보냅니다. 프로필 교환은 건 쪽이 합니다.
 pub(crate) fn on_auth_accepted(node: &Arc<Node>, peer: PeerId, user: UserId) {
     crate::supporter::share_to(node, peer, user);
     let device = node.peers.identity_of(&peer).map(|(_, d)| d);
@@ -1442,6 +1549,7 @@ pub(crate) fn on_auth_accepted(node: &Arc<Node>, peer: PeerId, user: UserId) {
         friends::deliver_leaves(&node, peer, &user).await;
         if let Some(device) = device {
             crate::crews::deliver_leaves(&node, peer, &user, &device).await;
+            crate::ai::share_with(&node, peer, user, device).await;
         }
     });
 }
@@ -1480,13 +1588,20 @@ pub(crate) fn push_profile(node: &Arc<Node>) {
     });
 }
 
-/// 받은 `Social` 요청(인증된 피어만).
+/// 받은 `Social` 요청(인증된 피어만, 만료 알림은 예외).
 pub(crate) async fn handle_social(
     node: &Arc<Node>,
     peer: PeerId,
     req: SocialRequest,
 ) -> YpResponse {
     let Some((user, device)) = node.peers.identity_of(&peer) else {
+        // 만료 알림은 근거가 아니라 다시 확인하라는 신호라(내 `Auth`에 대한 상대의 지금 답으로 정함) 인증 전에도 받습니다.
+        // 링크를 쓴 직후 상대의 `Auth` 답을 처리하기 전에 오면, 연결이 이어지는 동안은 다시 인증할 일이 없어 영영 모릅니다.
+        if matches!(req, SocialRequest::ContactExpired)
+            && friends::handle_contact_expired(node, peer)
+        {
+            return YpResponse::Social(SocialReply::default());
+        }
         return YpResponse::error(WireErrorCode::Unauthenticated, "인증 전");
     };
     if node.me().is_err() {
@@ -1514,8 +1629,12 @@ pub(crate) async fn handle_social(
         } => handle_devices(node, peer, user, *devices, spaces, contacts, cut, mobile),
         SocialRequest::Cut { space } => friends::handle_cut(node, user, space).await,
         SocialRequest::Notes { sealed } => notes::handle_notes(node, peer, user, device, &sealed),
+        SocialRequest::AiKeys { sealed } => crate::ai::handle_keys(node, user, device, &sealed),
         SocialRequest::Propose => friends::handle_propose(node, peer, user),
-        SocialRequest::ContactExpired => friends::handle_contact_expired(node, peer, user),
+        SocialRequest::ContactExpired => {
+            friends::handle_contact_expired(node, peer);
+            YpResponse::Social(SocialReply::default())
+        }
         SocialRequest::DmSpace { space, events } => {
             friends::handle_dm_space(node, peer, user, space, events).await
         }
@@ -1614,8 +1733,7 @@ fn handle_devices(
 
 /// 내 다른 기기가 알린 휴대폰 여부를 남깁니다.
 fn note_mobile(node: &Node, peer: PeerId, mobile: bool) {
-    let device = node.peers.authed_peers().into_iter().find(|p| p.0 == peer);
-    if mobile && let Some((_, _, device)) = device {
+    if mobile && let Some((_, device)) = node.peers.identity_of(&peer) {
         let _ = node
             .store
             .put_setting(&format!("{MOBILE_PREFIX}{device}"), &true);

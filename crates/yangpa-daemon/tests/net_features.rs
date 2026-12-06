@@ -13,7 +13,7 @@ use common::{
 use tokio::sync::broadcast;
 use yangpa_core::ids::{ChannelId, DeviceId, SpaceId, UserId};
 use yangpa_core::links::DeviceLink;
-use yangpa_core::model::Permissions;
+use yangpa_core::model::{ChannelKind, HistoryVisibility, Permissions};
 use yangpa_core::wire::{
     NodeContact, SignalPayload, SocialReply, SocialRequest, WireErrorCode, YpRequest, YpResponse,
 };
@@ -23,11 +23,12 @@ use yangpa_daemon::{CallCtx, Node, NodeConfig};
 use yangpa_net::{KadMode, Multiaddr, PeerId};
 use yangpa_rpc::AuthInfo;
 use yangpa_rpc::api::{
-    ConnectionMode, ContactKind, CrewCreateParams, DeviceLinkDecideParams, DeviceLinkJoinParams,
-    DeviceLinkOffer, DeviceLinkRequestView, DeviceLinkStatus, DeviceRevokeParams, Empty,
-    FriendLinkCreateParams, InviteCreateParams, InviteJoinStatus, MemberBanParams, Method, NetMode,
-    Notification, Scope, SpaceChannelParams, SpaceParams, StunServersParams, UrlParams, UserParams,
-    VoiceSignalParams, VoiceStateParams, VoiceWatchParams, m,
+    ConnectionMode, ContactKind, CrewCreateParams, CrewUpdateParams, DeviceLinkDecideParams,
+    DeviceLinkJoinParams, DeviceLinkOffer, DeviceLinkRequestView, DeviceLinkStatus,
+    DeviceRevokeParams, Empty, FriendLinkCreateParams, InviteCreateParams, InviteJoinStatus,
+    MemberBanParams, Method, NetMode, Notification, ProfileSetParams, Scope, SpaceChannelParams,
+    SpaceParams, StunServersParams, SyncStep, UrlParams, UserParams, VoiceSignalParams,
+    VoiceStateParams, VoiceWatchParams, m,
 };
 use yangpa_rpc::jsonrpc::{
     ERR_CONFLICT, ERR_FORBIDDEN, ERR_INVALID_INPUT, ERR_NETWORK, ERR_NOT_FOUND,
@@ -1157,6 +1158,17 @@ fn join_params(offer: &DeviceLinkOffer) -> DeviceLinkJoinParams {
     }
 }
 
+/// 직접 주소가 닿지 않는 링크(Tor 기기의 onion 몫인 릴레이 주소로만 연결): 승인 뒤 직접 연결이 없어 첫 인증이 Tor 길로 감.
+fn join_without_direct(offer: &DeviceLinkOffer) -> DeviceLinkJoinParams {
+    let mut link = DeviceLink::parse(offer.url.expose()).expect("링크");
+    let direct = link.direct.as_mut().expect("직접 연락처");
+    direct.peer_id = PeerId::random().to_bytes();
+    direct.addrs = vec![dead_addr()];
+    DeviceLinkJoinParams {
+        url: link.to_url().expect("링크").into(),
+    }
+}
+
 async fn wait_request(n: &TestNode) -> DeviceLinkRequestView {
     eventually("승인을 기다리는 요청", || async {
         n.ok::<m::DeviceLinkPending>(Empty).await
@@ -1234,6 +1246,65 @@ async fn new_device_joins_by_the_link_alone() {
     }
 }
 
+/// 승인 뒤 첫 인증이 닿지 않고(새 기기의 Tor가 아직 준비 중) 앱도 다시 켜져도, 공간이 하나도 없는 새 기기는 링크에서
+/// 알아 둔 승인한 기기에 다시 걸어 크루를 받습니다.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn new_device_redials_the_approver_when_first_auth_fails() {
+    let cl = Cluster::new();
+    let r = cl.bare_with("r", link_relay).await;
+    let pc = cl.node_with("pc", dht_client).await;
+    reachable_by_link(&pc, &r).await;
+    let space = pc
+        .ok::<m::CrewCreate>(CrewCreateParams {
+            name: "내 크루".into(),
+            description: None,
+        })
+        .await
+        .space;
+    let offer = device_offer(&pc).await;
+    let mut phone = new_phone(&cl).await;
+    testkit::skip_first_auth(&phone.node);
+    let mut rx = phone.subscribe();
+    phone
+        .ok::<m::DeviceLinkJoin>(join_without_direct(&offer))
+        .await;
+    wait_request(&pc).await;
+    decide(&pc, true).await;
+    assert_eq!(link_result(&mut rx).await, DeviceLinkStatus::Approved);
+
+    // 앱이 다시 켜짐(새 포트: 같은 포트로 바로 다시 걸면 Windows가 닫힌 연결의 TIME_WAIT로 거절).
+    phone.shutdown().await;
+    phone.start_on_new_port().await;
+    eventually("새 기기가 크루를 받음", || async {
+        testkit::space_state(&phone.node, &space).map(|_| ())
+    })
+    .await;
+}
+
+/// 내 기기와 한 번도 인증하지 못한 새 기기는 첫 동기화를 끝내지 않습니다: 끝내면 앱이 빈 화면으로 넘어가는데, 갓 켠 Tor는
+/// 첫 연결에 몇 분 걸리기도 합니다.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn first_sync_waits_until_an_own_device_is_reached() {
+    let cl = Cluster::new();
+    let r = cl.bare_with("r", link_relay).await;
+    let pc = cl.node_with("pc", dht_client).await;
+    reachable_by_link(&pc, &r).await;
+    let offer = device_offer(&pc).await;
+    let phone = new_phone(&cl).await;
+    testkit::skip_first_auth(&phone.node);
+    let mut rx = phone.subscribe();
+    phone
+        .ok::<m::DeviceLinkJoin>(join_without_direct(&offer))
+        .await;
+    wait_request(&pc).await;
+    decide(&pc, true).await;
+    assert_eq!(link_result(&mut rx).await, DeviceLinkStatus::Approved);
+    pc.shutdown().await;
+    // 받을 곳이 사라졌을 때 끝내는 시간(45초)이 지나도 기다립니다.
+    tokio::time::sleep(std::time::Duration::from_secs(50)).await;
+    assert!(phone.ok::<m::IdentityGet>(Empty).await.first_syncing);
+}
+
 /// 링크의 직접 주소로 닿습니다: 릴레이도 Tor도 없이 번호를 맞추고 승인까지 끝납니다.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn new_device_links_over_the_direct_address_alone() {
@@ -1254,6 +1325,325 @@ async fn new_device_links_over_the_direct_address_alone() {
     decide(&pc, true).await;
     assert_eq!(link_result(&mut rx).await, DeviceLinkStatus::Approved);
     assert_eq!(phone.user(), pc.user());
+}
+
+/// 첫 동기화는 내 기기와의 따라잡기만 기다립니다: 다른 멤버와의 따라잡기(Tor로 큰 크루면 몇 분)가 끝나지 않아도
+/// 내 기기에게서 받을 것을 받으면 끝납니다.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn first_sync_does_not_wait_for_other_members() {
+    let cl = Cluster::new();
+    let pc = cl.node_with("pc", dht_client).await;
+    let space = pc
+        .ok::<m::CrewCreate>(CrewCreateParams {
+            name: "내 크루".into(),
+            description: None,
+        })
+        .await
+        .space;
+    let offer = device_offer(&pc).await;
+    let phone = new_phone(&cl).await;
+    let mut rx = phone.subscribe();
+    phone.ok::<m::DeviceLinkJoin>(join_params(&offer)).await;
+    // 끝나지 않는 다른 피어와의 따라잡기.
+    testkit::hold_catch_up(&phone.node, space, PeerId::random());
+    wait_request(&pc).await;
+    decide(&pc, true).await;
+    assert_eq!(link_result(&mut rx).await, DeviceLinkStatus::Approved);
+    next_notification(&mut rx, "첫 동기화 끝", |n| {
+        matches!(n, Notification::DeviceSynced).then_some(())
+    })
+    .await;
+    assert!(
+        !testkit::catch_up_idle(&phone.node),
+        "다른 따라잡기는 아직 도는 중"
+    );
+    assert!(
+        testkit::space_state(&phone.node, &space).is_some(),
+        "크루가 와 있음"
+    );
+}
+
+/// 직접 주소로 승인받은 새 기기는 Tor(여기서는 릴레이) 인증을 기다리지 않고 승인을 물은 직접 연결로 공간과 기록을 받아
+/// 첫 동기화를 끝냅니다. 이 시험에서 두 기기는 직접 연결로만 닿습니다.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn new_device_first_syncs_over_the_direct_link_alone() {
+    let cl = Cluster::new();
+    let pc = cl.node_with("pc", dht_client).await;
+    let space = pc
+        .ok::<m::CrewCreate>(CrewCreateParams {
+            name: "내 크루".into(),
+            description: None,
+        })
+        .await
+        .space;
+    let channel = testkit::space_state(&pc.node, &space)
+        .and_then(|st| st.channels.keys().next().copied())
+        .expect("기본 채널");
+    let offer = device_offer(&pc).await;
+    let link = DeviceLink::parse(offer.url.expose()).expect("링크");
+    assert!(link.contact.relay_addrs.is_empty() && link.contact.onion.is_none());
+
+    let phone = new_phone(&cl).await;
+    let mut rx = phone.subscribe();
+    phone.ok::<m::DeviceLinkJoin>(join_params(&offer)).await;
+    wait_request(&pc).await;
+    decide(&pc, true).await;
+    assert_eq!(link_result(&mut rx).await, DeviceLinkStatus::Approved);
+    next_notification(&mut rx, "첫 동기화 끝", |n| {
+        matches!(n, Notification::DeviceSynced).then_some(())
+    })
+    .await;
+    assert!(
+        testkit::space_state(&phone.node, &space).is_some(),
+        "크루가 와 있음"
+    );
+    // 기본 채널은 기록 비공개라 연결 전 글이 새 기기에 가지 않으므로, 승인 뒤 쓴 글이 이 연결로 오는지 봅니다(연결 전 글은
+    // `first_sync_waits_for_photos_and_history_over_the_direct_link_alone`).
+    let id = pc.send(space, channel, "직접 연결로 옴").await;
+    wait_message(&phone, space, channel, id, "글이 옴", |_| true).await;
+    assert_eq!(connection_to(&phone, pc.user()).await, ConnectionMode::P2p);
+}
+
+/// 크루 키가 바뀐 적이 있는 크루(실제 계정은 기기를 다시 연결할 때마다 폐기로 바뀜)도 직접 연결로만 닿는 새 기기가 상태를
+/// 끝까지 세우고 멈춤 한도(45초)를 기다리지 않고 첫 동기화를 끝냅니다.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn new_device_first_syncs_a_rotated_crew_over_the_direct_link_alone() {
+    let cl = Cluster::new();
+    let pc = cl.node_with("pc", dht_client).await;
+    let space = pc
+        .ok::<m::CrewCreate>(CrewCreateParams {
+            name: "키가 바뀐 크루".into(),
+            description: None,
+        })
+        .await
+        .space;
+    // 지난 기기를 들였다가 폐기해 크루 키를 바꿉니다.
+    let old = cl.bare_with("old", dht_client).await;
+    tnet::skip_identify_addrs(&old.node);
+    let offer = device_offer(&pc).await;
+    old.ok::<m::DeviceLinkJoin>(join_params(&offer)).await;
+    wait_request(&pc).await;
+    decide(&pc, true).await;
+    eventually("지난 기기가 신원을 받음", || async {
+        old.call::<m::IdentityGet>(Empty).await.ok()
+    })
+    .await;
+    let before = eventually("크루 키", || async {
+        testkit::crew_key_seq(&pc.node, &space)
+    })
+    .await;
+    pc.ok::<m::DeviceRevoke>(DeviceRevokeParams { device: dev(&old) })
+        .await;
+    old.shutdown().await;
+    eventually("폐기로 크루 키가 바뀜", || async {
+        (testkit::crew_key_seq(&pc.node, &space)? > before).then_some(())
+    })
+    .await;
+
+    let offer = device_offer(&pc).await;
+    let phone = new_phone(&cl).await;
+    let mut rx = phone.subscribe();
+    phone.ok::<m::DeviceLinkJoin>(join_params(&offer)).await;
+    wait_request(&pc).await;
+    decide(&pc, true).await;
+    let approved = std::time::Instant::now();
+    assert_eq!(link_result(&mut rx).await, DeviceLinkStatus::Approved);
+    next_notification(&mut rx, "첫 동기화 끝", |n| {
+        matches!(n, Notification::DeviceSynced).then_some(())
+    })
+    .await;
+    let took = approved.elapsed();
+    assert!(
+        testkit::space_state(&phone.node, &space).is_some(),
+        "크루 상태를 세움({took:?})"
+    );
+    assert!(
+        took < std::time::Duration::from_secs(30),
+        "멈춤 한도를 기다림: {took:?}"
+    );
+}
+
+/// 남의 크루(크루장·키 갱신 기기가 다른 사용자이고 꺼져 있음)도 직접 연결로만 닿는 새 기기가 내 기기에게서 상태를 받아
+/// 멈춤 한도를 기다리지 않고 첫 동기화를 끝냅니다(2026-12-06 실제 휴대폰: 크루 3개가 상태 없이 213초에 끝남).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn new_device_first_syncs_someone_elses_crew_over_the_direct_link_alone() {
+    let cl = Cluster::new();
+    let pc = cl.node_with("pc", dht_client).await;
+    let b = cl.node_with("b", dht_client).await;
+    connect_both(&pc, &b).await;
+    let space = b
+        .ok::<m::CrewCreate>(CrewCreateParams {
+            name: "남의 크루".into(),
+            description: None,
+        })
+        .await
+        .space;
+    join_by_invite(&b, &pc, space).await;
+    eventually("pc가 크루 키를 받음", || async {
+        testkit::crew_key_seq(&pc.node, &space)
+    })
+    .await;
+    // pc 참가 뒤(가입으로 키가 바뀐 뒤)의 상태 이벤트까지 받는지 봅니다.
+    let after = "참가 뒤 바꾼 설명";
+    b.ok::<m::CrewUpdate>(CrewUpdateParams {
+        space,
+        name: None,
+        description: Some(after.into()),
+        icon_path: None,
+        strict_rotation: None,
+        emoji_limits: None,
+    })
+    .await;
+    eventually("pc가 바뀐 설명을 받음", || async {
+        testkit::space_state(&pc.node, &space)
+            .is_some_and(|st| st.settings.description == after)
+            .then_some(())
+    })
+    .await;
+    b.shutdown().await;
+
+    let offer = device_offer(&pc).await;
+    let phone = new_phone(&cl).await;
+    let mut rx = phone.subscribe();
+    phone.ok::<m::DeviceLinkJoin>(join_params(&offer)).await;
+    wait_request(&pc).await;
+    decide(&pc, true).await;
+    let approved = std::time::Instant::now();
+    assert_eq!(link_result(&mut rx).await, DeviceLinkStatus::Approved);
+    next_notification(&mut rx, "첫 동기화 끝", |n| {
+        matches!(n, Notification::DeviceSynced).then_some(())
+    })
+    .await;
+    let took = approved.elapsed();
+    println!("남의 크루 첫 동기화: {took:?}");
+    assert_eq!(
+        testkit::space_state(&phone.node, &space).map(|st| st.settings.description.clone()),
+        Some(after.to_string()),
+        "크루 상태를 끝까지 세움({took:?})"
+    );
+    // 다시 묻기(`ASK_AGAIN` 20초)를 타지 않고 첫 물음에 받음.
+    assert!(
+        took < std::time::Duration::from_secs(15),
+        "늦게 끝남: {took:?}"
+    );
+}
+
+/// 작은 진짜 PNG 파일.
+fn png_file(n: &TestNode, name: &str, seed: u8) -> String {
+    let dir = n.dir.join("files");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    image::RgbImage::from_pixel(16, 16, image::Rgb([seed, 90, 200]))
+        .save(&path)
+        .unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+fn blob_complete(n: &TestNode, blob: &yangpa_core::ids::BlobId) -> bool {
+    testkit::blobs::chunk_progress(&n.node, blob).is_some_and(|(have, total)| have == total)
+}
+
+/// 첫 동기화는 프로필 사진·크루 사진·채팅 기록(연결 전에 쓴 글까지)을 다 받은 뒤 끝나고, 그동안 받는 단계를
+/// `device.sync_progress`로 알립니다. 두 기기는 직접 연결로만 닿습니다.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn first_sync_waits_for_photos_and_history_over_the_direct_link_alone() {
+    let cl = Cluster::new();
+    let pc = cl.node_with("pc", dht_client).await;
+    let avatar = pc
+        .ok::<m::ProfileSet>(ProfileSetParams {
+            avatar_path: Some(png_file(&pc, "avatar.png", 1)),
+            ..Default::default()
+        })
+        .await
+        .avatar
+        .expect("아바타");
+    let space = pc
+        .ok::<m::CrewCreate>(CrewCreateParams {
+            name: "사진 크루".into(),
+            description: None,
+        })
+        .await
+        .space;
+    pc.ok::<m::CrewUpdate>(CrewUpdateParams {
+        space,
+        name: None,
+        description: None,
+        icon_path: Some(png_file(&pc, "icon.png", 2)),
+        strict_rotation: None,
+        emoji_limits: None,
+    })
+    .await;
+    let icon = testkit::space_state(&pc.node, &space)
+        .and_then(|st| st.settings.icon)
+        .expect("크루 사진");
+    // 기록 공개 채널(기본 채널은 기록 비공개라 연결 전 글이 새 기기에 가지 않음).
+    let mut p = crate::crews::channel_params(space, "공개", ChannelKind::Text);
+    p.history = Some(HistoryVisibility::Public);
+    let channel = pc.ok::<m::ChannelCreate>(p).await.channel;
+    let before = pc.send(space, channel, "연결 전에 쓴 글").await;
+    // 글을 쓴 뒤 지난 기기를 폐기해 크루 키를 바꿉니다(실제 계정은 다시 연결할 때마다 이렇게 바뀜). 새 기기는 그 글의
+    // 채널 뿌리를 크루 키로 만들지 못해 내 기기에게 물어야 합니다.
+    let old = cl.bare_with("old", dht_client).await;
+    tnet::skip_identify_addrs(&old.node);
+    let offer = device_offer(&pc).await;
+    old.ok::<m::DeviceLinkJoin>(join_params(&offer)).await;
+    wait_request(&pc).await;
+    decide(&pc, true).await;
+    eventually("지난 기기가 신원을 받음", || async {
+        old.call::<m::IdentityGet>(Empty).await.ok()
+    })
+    .await;
+    let seq = eventually("크루 키", || async {
+        testkit::crew_key_seq(&pc.node, &space)
+    })
+    .await;
+    pc.ok::<m::DeviceRevoke>(DeviceRevokeParams { device: dev(&old) })
+        .await;
+    old.shutdown().await;
+    eventually("폐기로 크루 키가 바뀜", || async {
+        (testkit::crew_key_seq(&pc.node, &space)? > seq).then_some(())
+    })
+    .await;
+
+    let offer = device_offer(&pc).await;
+    let phone = new_phone(&cl).await;
+    let mut rx = phone.subscribe();
+    phone.ok::<m::DeviceLinkJoin>(join_params(&offer)).await;
+    wait_request(&pc).await;
+    decide(&pc, true).await;
+    let approved = std::time::Instant::now();
+    assert_eq!(link_result(&mut rx).await, DeviceLinkStatus::Approved);
+    let mut steps = Vec::new();
+    next_notification(&mut rx, "첫 동기화 끝", |n| match n {
+        Notification::DeviceSyncProgress { step, done, total } => {
+            steps.push((*step, *done, *total));
+            None
+        }
+        Notification::DeviceSynced => Some(()),
+        _ => None,
+    })
+    .await;
+    let took = approved.elapsed();
+    println!("사진·기록까지 첫 동기화: {took:?}, 단계 {steps:?}");
+    assert_eq!(
+        steps.last().map(|s| s.0),
+        Some(SyncStep::Finishing),
+        "다 받은 뒤 끝남: {steps:?}"
+    );
+    assert!(blob_complete(&phone, &icon), "크루 사진을 받음");
+    assert!(blob_complete(&phone, &avatar), "내 프로필 사진을 받음");
+    assert!(
+        phone
+            .messages(space, channel)
+            .await
+            .iter()
+            .any(|v| v.id == before),
+        "연결 전에 쓴 글이 열림"
+    );
+    assert!(
+        took < std::time::Duration::from_secs(30),
+        "멈춤 한도를 기다림: {took:?}"
+    );
 }
 
 /// 직접 주소로 닿지 않으면 다른 길(Tor 기기의 onion 몫을 하는 릴레이 주소)로 이어 가 끝까지 연결합니다.

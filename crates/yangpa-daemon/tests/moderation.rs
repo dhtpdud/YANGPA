@@ -25,7 +25,7 @@ use yangpa_rpc::api::{
     UserParams, m,
 };
 use yangpa_rpc::jsonrpc::{
-    ERR_CONFIRMATION_REQUIRED, ERR_CONFLICT, ERR_FORBIDDEN, ERR_INVALID_INPUT,
+    ERR_CONFIRMATION_REQUIRED, ERR_CONFLICT, ERR_FORBIDDEN, ERR_INVALID_INPUT, ERR_NOT_FOUND,
 };
 use yangpa_rpc::{RpcError, RpcHandler};
 
@@ -314,10 +314,19 @@ async fn ban_removes_access_and_blocks_rejoin_until_unbanned() {
     );
 
     a.ok::<m::MemberBan>(ban_c.clone()).await;
-    for n in [a, b, c] {
+    for n in [a, b] {
         wait_member(n, space, c.user(), false).await;
         wait_banned(n, space, c.user(), true).await;
     }
+    // 밴된 C에서는 크루가 지워집니다(2026-12-07 신고: 멤버 목록만 바뀌고 크루가 남음).
+    eventually("밴된 C가 크루를 지움", || async {
+        (!testkit::known_spaces(&c.node).contains(&space)).then_some(())
+    })
+    .await;
+    assert_eq!(
+        code(c.call::<m::SpaceGet>(SpaceParams { space }).await),
+        ERR_NOT_FOUND
+    );
     assert_eq!(
         code(a.call::<m::MemberBan>(ban_c.clone()).await),
         ERR_CONFLICT

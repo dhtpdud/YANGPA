@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use yangpa_core::body::Secret32;
 use yangpa_core::event::{EventHeader, EventKind, KeyRef, Lane, SignedEvent, StreamId};
-use yangpa_core::ids::{ChannelId, EventId, SpaceId};
+use yangpa_core::ids::{ChannelId, EventId, SpaceId, UserId};
 use yangpa_core::model::SecurityLevel;
 use yangpa_core::sign::Sig;
 use yangpa_core::time::Timestamp;
@@ -748,6 +748,21 @@ impl Store {
                 .prepare_cached("SELECT COUNT(*) FROM events WHERE space = ?1")?
                 .query_row([space.as_bytes()], |r| r.get(0))?;
             Ok(from_sql_u64(n))
+        })
+    }
+
+    /// 그 사용자가 쓴 메시지 레인 이벤트가 하나라도 있는 (공간, 채널). 풀지 못했거나 본문을 지운 것도 셉니다.
+    /// 작성자 색인이 없어 표 전체를 훑으므로 자주 부르지 않습니다(데몬은 한 번만).
+    pub fn channels_posted_by(&self, user: &UserId) -> Result<Vec<(SpaceId, ChannelId)>> {
+        self.read(|c| {
+            let mut stmt = c.prepare(
+                "SELECT DISTINCT space, channel FROM events \
+                 WHERE author_user = ?1 AND lane = ?2 AND channel IS NOT NULL",
+            )?;
+            let rows = stmt.query_map(params![user.as_bytes(), lane_code(Lane::Message)], |r| {
+                Ok((SpaceId(r.get(0)?), ChannelId(r.get(1)?)))
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
     }
 

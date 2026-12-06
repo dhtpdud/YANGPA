@@ -4,6 +4,7 @@ import { Info, Users } from 'lucide-react';
 import { useState } from 'react';
 import { t } from '../i18n';
 import { useStore } from '../store/store';
+import { promptsOnboarding } from './CrewOnboarding';
 import { Field, Modal } from './Modal';
 
 export function CreateCrewModal({ onClose }: { onClose: () => void }) {
@@ -57,24 +58,44 @@ export function CreateCrewModal({ onClose }: { onClose: () => void }) {
   );
 }
 
+/**
+ * 초대 링크로 참가합니다. Tor로는 몇십 초 걸릴 수 있어 창은 바로 닫고, 기다리는 동안 레일에 자리 아이콘(`joining`)을
+ * 돌립니다. 끝나면 알림으로 알리고, 그사이 다른 곳으로 옮겨 가지 않았으면 크루로 들어갑니다. 온보딩이 있으면 그것부터
+ * 띄우고, 채널은 온보딩을 닫은 뒤 맨 위 채널로 들어갑니다(고른 역할에 따라 보이는 채널이 달라짐).
+ */
+export async function joinCrew(url: string) {
+  const s = useStore.getState();
+  if (!s.client) return;
+  const from = s.selected;
+  useStore.setState((st) => ({ joining: st.joining + 1 }));
+  const r = await s.call(s.client.call('invite.join', { url }));
+  useStore.setState((st) => ({ joining: Math.max(0, st.joining - 1) }));
+  // 실패는 call이 알림으로 띄웁니다.
+  if (!r) return;
+  await s.refreshSpaces();
+  if (r.status !== 'joined') {
+    s.toast('info', t('참가 요청을 보냈습니다. 크루의 확정 노드가 처리하면 들어가집니다.'));
+    return;
+  }
+  const view = await s.ensureSpace(r.space, true);
+  if (!view) return;
+  s.toast('success', t('{name}에 참가했습니다', { name: view.settings.name }));
+  const now = useStore.getState();
+  if (now.selected !== from) return;
+  if (promptsOnboarding(view, now.me, now.prefs.onboarded)) {
+    useStore.setState({ selected: { space: r.space, channel: null }, library: false, active: null, mobilePane: 'chat' });
+  } else {
+    await now.selectSpace(r.space);
+  }
+}
+
 /** `url`: 웹 초대 페이지에서 연 초대 링크(칸에 채워 두고, 참가는 사용자가 누름). */
 export function JoinCrewModal({ url: initial, onClose }: { url?: string; onClose: () => void }) {
   const client = useStore((s) => s.client);
-  const call = useStore((s) => s.call);
-  const refreshSpaces = useStore((s) => s.refreshSpaces);
-  const selectSpace = useStore((s) => s.selectSpace);
-  const toast = useStore((s) => s.toast);
   const [url, setUrl] = useState(initial ?? '');
-  const [busy, setBusy] = useState(false);
-  const submit = async () => {
+  const submit = () => {
     if (!client || !url.trim()) return;
-    setBusy(true);
-    const r = await call(client.call('invite.join', { url: url.trim() }));
-    setBusy(false);
-    if (!r) return;
-    await refreshSpaces();
-    if (r.status === 'joined') await selectSpace(r.space);
-    else toast('info', t('참가 요청을 보냈습니다. 크루의 확정 노드가 처리하면 들어가집니다.'));
+    void joinCrew(url.trim());
     onClose();
   };
   return (
@@ -87,7 +108,7 @@ export function JoinCrewModal({ url: initial, onClose }: { url?: string; onClose
           <button type="button" className="btn ghost" onClick={onClose}>
             {t('취소')}
           </button>
-          <button type="button" className="btn primary" disabled={busy || !url.trim()} onClick={() => void submit()}>
+          <button type="button" className="btn primary" disabled={!client || !url.trim()} onClick={submit}>
             {t('참가')}
           </button>
         </>

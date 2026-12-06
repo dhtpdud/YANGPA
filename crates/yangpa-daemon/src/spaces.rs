@@ -247,6 +247,7 @@ pub(crate) fn discard_space_locked(node: &Node, l: &Locked<'_>, space: &SpaceId)
     crate::topics::forget(node, space);
     crate::chantopics::forget(node, space);
     crate::chantopics::forget_follows(node, space);
+    crate::history::forget(node, space);
     tracing::debug!(space = %space.short(), "공간 지움");
     Ok(())
 }

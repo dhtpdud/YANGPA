@@ -57,6 +57,8 @@ api_methods! {
     DiagMetricsGet = "diag.metrics" [Read, Global] (Empty) -> DiagMetrics;
     /// 휘발성 표식 문자열이 디스크·로그에 있는지 검사.
     DiagLeakcheck = "diag.leakcheck" [Owner, Global] (LeakcheckParams) -> LeakcheckResult;
+    /// 기본 로그 파일(`logs/yangpad.log`, 돌린 앞 파일까지)을 고른 경로 한 파일에 씁니다.
+    DiagLogExport = "diag.log_export" [Owner, Global, human_only] (LogExportParams) -> Empty;
 
     // 신원·기기
     IdentityCreate = "identity.create" [Owner, Global] (IdentityCreateParams) -> IdentityRef;
@@ -349,6 +351,10 @@ api_methods! {
     NetChannelTopics = "net.channel_topics" [Read, Global] (Empty) -> ChannelTopics;
     /// 채널 토픽 켜기·끄기. 켜면 따라가지 않는 채널의 새 글은 실시간으로 오지 않고 알림·안 읽음 힌트로만 알게 되므로 사람만.
     NetSetChannelTopics = "net.set_channel_topics" [Settings, Global, human_only] (ChannelTopicsParams) -> Empty;
+    /// 이 기기가 크루 문을 띄우는지(기본 켬). 켜면 링크를 만든 기기가 꺼져 있어도 이 기기가 초대 가입을 받아 줍니다.
+    NetCrewDoor = "net.crew_door" [Read, Global] (Empty) -> CrewDoor;
+    /// 크루 문 켜기·끄기. 켜면 크루마다 onion 서비스를 하나씩 더 띄우므로 사람만.
+    NetSetCrewDoor = "net.set_crew_door" [Settings, Global, human_only] (CrewDoorParams) -> Empty;
     /// Tor 브리지(검열 우회, 기본 꺼짐). 직접 넣은 브리지 줄은 공개되지 않은 브리지 주소라 사람만.
     NetBridges = "net.bridges" [Read, Global, human_only] (Empty) -> BridgesView;
     /// 브리지 켜기·끄기·바꾸기. 브리지(Snowflake면 프록시)가 이 기기의 IP를 보게 되므로 사람만.

@@ -185,9 +185,11 @@ pub(crate) async fn kick(
         user: p.user,
         reason,
     };
+    let before = crate::door::state_key_now(node, &p.space);
     // 기기 제거·상태 키 회전은 커밋 확정 기기가 상태 변화를 보고 합니다(committer).
     let ev = rpc(author::publish(node, p.space, None, &body, KeyChoice::State).await)?;
     crews::tell_removed(node, p.space, devices, ev);
+    crate::door::rotate_after_removal(node, p.space, before);
     Ok(empty())
 }
 

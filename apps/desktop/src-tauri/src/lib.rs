@@ -414,12 +414,26 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
 fn init_tracing() {
     use tracing_subscriber::EnvFilter;
     // 기본은 경고 이상만. 메시지 내용·키는 어디에서도 로그로 남기지 않습니다.
-    let filter = EnvFilter::try_from_env("YANGPA_LOG")
-        .unwrap_or_else(|_| EnvFilter::new("warn,yangpa_desktop_lib=info"));
-    let _ = tracing_subscriber::fmt()
+    #[cfg(not(target_os = "android"))]
+    let default = "warn,yangpa_desktop_lib=info".to_owned();
+    // Android는 파일에 남으므로 이 저장소 크레이트만(`logfile::DEFAULT_FILTER`).
+    #[cfg(target_os = "android")]
+    let default = format!(
+        "{},yangpa_desktop_lib=warn",
+        yangpa_daemon::logfile::DEFAULT_FILTER
+    );
+    let filter = EnvFilter::try_from_env("YANGPA_LOG").unwrap_or_else(|_| EnvFilter::new(default));
+    let fmt = tracing_subscriber::fmt()
         .with_env_filter(filter)
-        .with_target(false)
+        .with_target(false);
+    // Android는 데몬이 이 프로세스 안에서 돌고 표준 출력이 남지 않아 데이터 폴더의 로그 파일에 씁니다.
+    #[cfg(target_os = "android")]
+    let _ = fmt
+        .with_ansi(false)
+        .with_writer(embedded::LOG.clone())
         .try_init();
+    #[cfg(not(target_os = "android"))]
+    let _ = fmt.try_init();
 }
 
 /// 앱이 끝날 때: 앱이 띄운 데몬을 끕니다.

@@ -107,10 +107,29 @@ describe('알림 묶음 적용', () => {
       { type: 'message.new', space: 'S', channel: 'A', message: msg('m2', 2), notify: { title: 't' } },
     ]);
     expect(patch.channels![chKey('S', 'A')].messages.map((m) => m.id)).toEqual(['m1', 'm2', 'm3']);
-    expect(effects.filter((e) => e.type === 'markRead')).toHaveLength(2);
+    // 끝보다 앞에 끼는 글(m2)은 읽음 위치를 옮기지 않습니다(읽음은 앞으로만 감).
+    expect(effects.filter((e) => e.type === 'markRead')).toEqual([{ type: 'markRead', space: 'S', channel: 'A', event: 'm3' }]);
     expect(patch.spaces).toBeUndefined();
     // 원래 상태는 그대로(불변)
     expect(s.channels[chKey('S', 'A')].messages).toHaveLength(1);
+  });
+
+  it('불러온 범위보다 오래된 글은 목록에 넣지 않고(위로 스크롤할 때 불러옴) 읽음·안 읽음도 건드리지 않는다', () => {
+    const { patch, effects } = applyBatch(state(), [
+      { type: 'message.new', space: 'S', channel: 'A', message: msg('m0', 0), notify: { title: 't' } },
+    ]);
+    expect(patch.channels?.[chKey('S', 'A')]?.messages.map((m) => m.id) ?? ['m1']).toEqual(['m1']);
+    expect(effects.filter((e) => e.type === 'markRead')).toEqual([]);
+    expect(patch.spaces).toBeUndefined();
+  });
+
+  it('들어가서 받은 지난 기록은 다른 채널을 보고 있어도 안 읽음 수를 올리지 않는다', () => {
+    const { patch } = applyBatch(state({ active: null }), [
+      { type: 'message.new', space: 'S', channel: 'A', message: msg('m2', 2), notify: { title: 't', history: true } },
+    ]);
+    expect(patch.channels![chKey('S', 'A')].messages.map((m) => m.id)).toEqual(['m1', 'm2']);
+    expect(patch.spaces).toBeUndefined();
+    expect(patch.views).toBeUndefined();
   });
 
   it('잠긴 P2P 전용 채널은 열어 두어도 읽음 처리하지 않고 안 읽음 수를 올린다', () => {
@@ -221,6 +240,7 @@ describe('알림 묶음 적용', () => {
     const synced = applyBatch(state(), [{ type: 'device.synced' }]).effects;
     expect(synced.filter((e) => e.type === 'toast').map((t) => (t.type === 'toast' ? t.kind : null))).toEqual(['success']);
     expect(synced.some((e) => e.type === 'refreshIdentity')).toBe(true);
+    expect(synced.some((e) => e.type === 'firstSynced')).toBe(true);
   });
 
   it('기기 폐기는 다시 불러오고, 새 기기의 연결 요청은 허용 창을 띄우게 한다', () => {

@@ -885,7 +885,14 @@ impl Cx<'_> {
                     return Ok(());
                 }
                 match lane {
-                    Lane::Message => self.message(ev, revoked),
+                    Lane::Message => {
+                        // 내 계정이 쓴 글이 있는 채널은 이 기기에서도 '본인이 연 채널'(시더 기본 범위)입니다. 쓴 기기가
+                        // 내 기기인지는 위에서 봤고, 아직 풀지 못한 글도 셉니다(풀지 못해도 내줄 수는 있음).
+                        if self.node.me().is_ok_and(|me| me.user() == ev.header.user) {
+                            crate::policy::remember_opened(self.node, &self.space, &c);
+                        }
+                        self.message(ev, revoked)
+                    }
                     Lane::Key => self.key_event(ev),
                     _ => {
                         self.reject(id, "채널 스트림에 올 수 없는 레인");

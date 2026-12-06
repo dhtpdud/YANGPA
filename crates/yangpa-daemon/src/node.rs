@@ -133,6 +133,8 @@ pub struct Node {
     pub(crate) cards: crate::cards::CardState,
     /// 앱 업데이트 받기(`update`).
     pub(crate) update: crate::update::UpdateState,
+    /// 크루 문 호스팅(`door`).
+    pub(crate) door: crate::door::DoorState,
 }
 
 impl std::fmt::Debug for Node {
@@ -226,6 +228,7 @@ impl Node {
             badges: Default::default(),
             cards: Default::default(),
             update: Default::default(),
+            door: Default::default(),
         });
 
         if node.cfg.owner_token_file {
@@ -254,6 +257,7 @@ impl Node {
         crate::badges::start(&node);
         crate::cards::start(&node);
         crate::update::start(&node);
+        crate::door::start(&node);
         node.spawn_net_loop(events);
         sync_service::spawn_periodic(&node);
         peers::spawn_redial(&node);

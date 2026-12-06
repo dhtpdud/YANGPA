@@ -1,6 +1,6 @@
 //! `net.stun_servers`/`net.set_stun_servers`,
 //! `net.file_circuits`/`net.set_file_circuits`, `net.channel_topics`/`net.set_channel_topics`,
-//! `net.bridges`/`net.set_bridges`: 네트워크 설정.
+//! `net.bridges`/`net.set_bridges`, `net.crew_door`/`net.set_crew_door`: 네트워크 설정.
 //!
 //! 저장과 검증은 `stun`·`filelink` 모듈이 맡습니다.
 
@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use yangpa_rpc::RpcError;
 use yangpa_rpc::api::{
-    BridgeKind, ChannelTopics, FileCircuits, MAX_BRIDGE_LINE, MAX_CUSTOM_BRIDGES, m,
+    BridgeKind, ChannelTopics, CrewDoor, FileCircuits, MAX_BRIDGE_LINE, MAX_CUSTOM_BRIDGES, m,
 };
 
 use super::{CallCtx, P, R, empty, rpc};
@@ -55,6 +55,25 @@ pub(crate) async fn set_file_circuits(
         0
     });
     rpc(crate::filelink::set_circuits(node, n))?;
+    Ok(empty())
+}
+
+pub(crate) async fn crew_door(
+    node: &Arc<Node>,
+    _ctx: &CallCtx,
+    _p: P<m::NetCrewDoor>,
+) -> R<m::NetCrewDoor> {
+    Ok(CrewDoor {
+        enabled: crate::door::enabled(node),
+    })
+}
+
+pub(crate) async fn set_crew_door(
+    node: &Arc<Node>,
+    _ctx: &CallCtx,
+    p: P<m::NetSetCrewDoor>,
+) -> R<m::NetSetCrewDoor> {
+    rpc(crate::door::set_enabled(node, p.enabled))?;
     Ok(empty())
 }
 

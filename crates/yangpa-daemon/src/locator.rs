@@ -633,7 +633,7 @@ fn verified(node: &Node, device: &DeviceId) -> bool {
 }
 
 /// 소개받은 노드를 확인 전 기록으로 남깁니다. 확인된 노드가 있는 기기는 남기지 않습니다(서명 없는 소개로 덮지 않게).
-fn remember_intros<'a>(
+pub(crate) fn remember_intros<'a>(
     node: &Node,
     found: impl IntoIterator<Item = (UserId, DeviceId, PeerId, &'a [Multiaddr])>,
 ) {

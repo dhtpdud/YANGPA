@@ -36,6 +36,11 @@ const INVITE_LINK_VERSION: u8 = 2;
 const SHORT_LINK_VERSION: u8 = 3;
 /// 짧은 링크의 바이트 수: 판, onion 공개키, 확인값.
 const SHORT_LINK_LEN: usize = 1 + 32 + LinkCode::LEN;
+/// 문 초대 링크 판([`DoorLink`]).
+const DOOR_LINK_VERSION: u8 = 4;
+/// 문 초대 링크 비밀 길이(`yangpa_crypto::door::INVITE_SECRET_LEN`과 같음).
+pub const DOOR_SECRET_LEN: usize = 16;
+const DOOR_LINK_LEN: usize = 1 + 32 + DOOR_SECRET_LEN;
 /// 긴 링크 바이트 상한.
 const MAX_LINK_BYTES: usize = 4096;
 /// `GetLink`의 답으로 받는 긴 링크 글자 상한([`MAX_LINK_BYTES`]의 base58에 넉넉히).
@@ -256,6 +261,38 @@ impl ShortLink {
     }
 }
 
+/// 문 초대 링크: 크루 문 공개키와 링크 비밀만 담습니다(크루 크기와 상관없이 같은 길이). 받는 쪽은 문 칸 중 아무
+/// 데나 닿아 비밀에서 나온 찾기 값으로 봉인된 긴 링크를 받고, 비밀로 풀어 씁니다. 문을 띄운 멤버는 비밀을 모르므로
+/// 토큰을 보지 못합니다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DoorLink {
+    pub door: [u8; 32],
+    pub secret: [u8; DOOR_SECRET_LEN],
+}
+
+impl DoorLink {
+    pub fn url(&self) -> String {
+        let mut bytes = vec![DOOR_LINK_VERSION];
+        bytes.extend_from_slice(&self.door);
+        bytes.extend_from_slice(&self.secret);
+        format!(
+            "{WEB_BASE}#{INVITE_PATH}{}",
+            bs58::encode(bytes).into_string()
+        )
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        let b = decode_bytes(INVITE_PATH, s).ok()?;
+        if b.len() != DOOR_LINK_LEN || b[0] != DOOR_LINK_VERSION {
+            return None;
+        }
+        Some(DoorLink {
+            door: b[1..33].try_into().ok()?,
+            secret: b[33..].try_into().ok()?,
+        })
+    }
+}
+
 /// URL의 `#` 뒤가 친구·초대·보관 노드 링크인지(링크 미리보기에서 뺄 때).
 pub fn is_link_fragment(frag: &str) -> bool {
     [FRIEND_PATH, INVITE_PATH, ARCHIVE_PATH]
@@ -344,6 +381,11 @@ impl InviteLink {
     /// 짧은 초대 링크면 읽습니다.
     pub fn parse_short(s: &str) -> Option<ShortLink> {
         ShortLink::parse(INVITE_PATH, s)
+    }
+
+    /// 문 초대 링크면 읽습니다.
+    pub fn parse_door(s: &str) -> Option<DoorLink> {
+        DoorLink::parse(s)
     }
 
     pub fn parse(s: &str) -> Result<Self, CoreError> {
@@ -470,6 +512,42 @@ mod tests {
             link_code(&friend)
         );
         assert!(InviteLink::parse_short(&url).is_none());
+    }
+
+    #[test]
+    fn door_link_roundtrip_and_kinds_stay_apart() {
+        let door = DoorLink {
+            door: [0xfe; 32],
+            secret: [0xfd; DOOR_SECRET_LEN],
+        };
+        let url = door.url();
+        assert!(url.starts_with(&format!("{WEB_BASE}#invite/")));
+        assert!(url.len() <= 110, "{}자: {url}", url.len());
+        assert_eq!(InviteLink::parse_door(&url), Some(door));
+        let frag = url.split_once('#').unwrap().1;
+        assert_eq!(
+            InviteLink::parse_door(&format!("{SCHEME}{frag}")),
+            Some(door)
+        );
+        // 짧은 링크·긴 링크·연락처와 섞이지 않습니다.
+        assert!(InviteLink::parse_short(&url).is_none());
+        assert!(InviteLink::parse(&url).is_err());
+        let short = ShortLink::url_of(
+            &InviteLink::new(
+                SpaceId::random(),
+                EventId::random(),
+                ContactInfo::default(),
+                None,
+                None,
+            )
+            .to_url()
+            .unwrap(),
+            [0xff; 32],
+        )
+        .unwrap();
+        assert!(InviteLink::parse_door(&short).is_none());
+        assert!(InviteLink::parse_door(&url[..url.len() - 1]).is_none());
+        assert!(FriendLink::parse_short(&url).is_none());
     }
 
     #[test]

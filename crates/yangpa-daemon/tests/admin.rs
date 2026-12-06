@@ -961,16 +961,16 @@ async fn revoked_device_cannot_decrypt_or_authenticate() {
             stream: StreamId::Space,
         },
     )
-    .await
-    .expect("요청");
+    .await;
+    // 폐기를 알고 스스로 지운 뒤 멈췄으면 묻지도 못합니다.
     assert!(
         matches!(
             r,
-            YpResponse::Error {
+            Ok(YpResponse::Error {
                 code: WireErrorCode::Unauthenticated,
                 ..
-            }
-        ),
+            })
+        ) || (r.is_err() && a2.node.is_shutting_down()),
         "{r:?}"
     );
 }

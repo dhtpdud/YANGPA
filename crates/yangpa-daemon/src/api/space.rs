@@ -63,6 +63,7 @@ fn channel_views(
                 volatile_cap: None,
                 volatile_full: false,
                 has_new: false,
+                history_syncing: crate::history::syncing(node, space, c),
             };
             // 입장 여부·참가자·API 읽기 허용은 휘발성·음성 영역이, P2P 전용 여부·참여는 `p2p`가 채웁니다.
             volatile::fill_channel_view(node, space, state, &mut view);
@@ -241,5 +242,6 @@ pub(crate) async fn mark_read(
         .touch_space_read(&p.space, Timestamp::now())
         .map_err(Error::from)?;
     crate::chantopics::follow(node, &p.space, &p.channel);
+    crate::history::open(node, &p.space, &p.channel);
     Ok(super::empty())
 }

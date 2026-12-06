@@ -944,7 +944,7 @@ async fn contact_link_revoke_single_use_expiry_and_reunion() {
     .await;
     wait_message(&a, s_ab, ch, back, "A가 다시 받음", |_| true).await;
 
-    // 링크를 폐기하면 그 링크로 생긴 임시 연락처도 바로 만료되고, 상대도 다음 인증 때 압니다.
+    // 링크를 폐기하면 그 링크로 생긴 임시 연락처도 바로 만료되고, 상대도 알림을 받아 다시 확인하고 압니다.
     let multi = a
         .ok::<m::FriendLinkCreate>(FriendLinkCreateParams {
             expires_in_secs: Some(600),
@@ -977,6 +977,12 @@ async fn contact_link_revoke_single_use_expiry_and_reunion() {
         Some(ContactKind::Temporary),
         "다른 링크로 만난 연락처는 그대로"
     );
+    // 믿기로 본 뒤 기억하기 전에 폐기의 인증 풀기가 먼저 돌아도 만료된 연락처를 인증된 채로 쥐지 않습니다.
+    testkit::remember_auth_from(&a.node, &c.node).unwrap();
+    assert!(
+        !testkit::is_authed(&a.node, c.peer()),
+        "만료된 연락처를 인증된 채로 쥠"
+    );
     eventually("C도 만료를 앎", || async {
         contact(&c, a_user)
             .await
@@ -989,6 +995,59 @@ async fn contact_link_revoke_single_use_expiry_and_reunion() {
     c.ok::<m::FriendRemove>(UserParams { user: a_user }).await;
     assert!(contact(&c, a_user).await.is_none());
     assert!(!testkit::known_spaces(&c.node).contains(&s_ac));
+}
+
+/// 링크를 쓴 쪽이 링크 주인의 `Auth` 답을 처리하기 전에 폐기 알림이 와도 만료를 압니다. 연결이 이어지면 다시 인증할
+/// 일이 없어, 인증 전이라고 알림을 거절하면 끝내 모릅니다.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn contact_expiry_notice_before_auth_still_expires() {
+    let cl = Cluster::new();
+    let a = cl.node("a").await;
+    let c = cl.node("c").await;
+    connect_both(&a, &c).await;
+    let link = a
+        .ok::<m::FriendLinkCreate>(FriendLinkCreateParams {
+            expires_in_secs: Some(600),
+            single_use: Some(false),
+        })
+        .await;
+    c.ok::<m::FriendAdd>(UrlParams { url: link.url }).await;
+    let (a_user, c_user, a_peer) = (a.user(), c.user(), a.node.peer_id());
+    let kind = |n: &TestNode, user| {
+        let n = n.node.clone();
+        async move {
+            common::call::<m::FriendList>(&n, Empty)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|f| f.user == user)
+                .map(|f| f.kind)
+        }
+    };
+    eventually(
+        "서로 임시 연락처, C가 A를 인증, 따라잡기 끝",
+        || async {
+            (kind(&c, a_user).await == Some(ContactKind::Temporary)
+                && kind(&a, c_user).await == Some(ContactKind::Temporary)
+                && testkit::is_authed(&c.node, a_peer)
+                && testkit::catch_up_idle(&c.node)
+                && testkit::catch_up_idle(&a.node))
+            .then_some(())
+        },
+    )
+    .await;
+    // C가 A의 `Auth` 답을 처리하기 전에 A가 폐기하고 알림이 닿은 뒤, C가 그 답을 처리합니다.
+    let id = testkit::forget_auth(&c.node, a_peer).expect("C가 A를 인증");
+    a.ok::<m::FriendLinkRevoke>(TokenIdParams {
+        token_id: link.token_id,
+    })
+    .await;
+    testkit::tell_contact_expired(&a.node, c.node.peer_id()).await;
+    testkit::restore_auth(&c.node, a_peer, id);
+    eventually("인증 전에 알림을 받은 C도 만료를 앎", || async {
+        (kind(&c, a_user).await == Some(ContactKind::Expired)).then_some(())
+    })
+    .await;
 }
 
 // ───────────── 로컬 API 서버와 소유자 토큰 ─────────────

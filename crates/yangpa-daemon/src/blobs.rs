@@ -1031,13 +1031,15 @@ fn member_peers(node: &Node, space: &SpaceId, channel: Option<&ChannelId>) -> Ve
             .collect();
     }
     let me = node.peer_id();
-    let mut out: Vec<PeerId> = node
-        .peers
-        .authed_peers()
-        .into_iter()
-        .filter(|(p, u, d)| *p != me && state.is_member(u) && state.device_belongs(u, d))
-        .map(|(p, _, _)| p)
-        .collect();
+    // 기기 연결 직후 Tor로 아직 인증하지 못한 내 기기(첫 동기화의 사진)는 직접 연결로 먼저 묻습니다.
+    let mut out = crate::p2p::own_direct_peers(node);
+    out.extend(
+        node.peers
+            .authed_peers()
+            .into_iter()
+            .filter(|(p, u, d)| *p != me && state.is_member(u) && state.device_belongs(u, d))
+            .map(|(p, _, _)| p),
+    );
     // 지정된 보관 노드도 시더로 씁니다(받은 조각은 늘 그렇듯 해시로 확인).
     for p in crate::archive::archive_peers(node, &state) {
         if !out.contains(&p) {
@@ -1820,22 +1822,7 @@ fn sweep(node: &Arc<Node>) {
         if let Some(icon) = state.settings.icon
             && pp.wants(DataType::Image)
         {
-            add_want(
-                node,
-                icon,
-                Want {
-                    space,
-                    channel: None,
-                    data_type: DataType::Image,
-                    size: MAX_PROFILE_IMAGE_BYTES,
-                    manual: false,
-                    priority: pp.priority(DataType::Image),
-                    deferred: false,
-                    profile: false,
-                    added_ms: 0,
-                    backfill: false,
-                },
-            );
+            want_icon(node, space, &pp, icon);
         }
         // 친구(1:1 공간 상대)의 프로필 이미지만 미리 받습니다. 크루 멤버의 것은 화면이 직접 요청합니다(blob.fetch).
         if state.kind == SpaceKind::Space && pp.wants(DataType::Image) {
@@ -1851,6 +1838,79 @@ fn sweep(node: &Arc<Node>) {
     if n % CLEANUP_EVERY == CLEANUP_EVERY - 1 {
         cleanup(node);
     }
+}
+
+fn want_icon(node: &Node, space: SpaceId, pp: &PeerPolicy, icon: BlobId) {
+    add_want(
+        node,
+        icon,
+        Want {
+            space,
+            channel: None,
+            data_type: DataType::Image,
+            size: MAX_PROFILE_IMAGE_BYTES,
+            manual: false,
+            priority: pp.priority(DataType::Image),
+            deferred: false,
+            profile: false,
+            added_ms: 0,
+            backfill: false,
+        },
+    );
+}
+
+/// 첫 동기화가 기다릴 사진을 받을 블롭에 넣고 (끝난 수, 전체)를 셉니다: 프로필 사진(나와 친구, 1대1 공간 상대)과 크루
+/// 사진. 크루 멤버의 프로필 사진은 지금처럼 화면이 요청할 때 받습니다(큰 크루가 첫 화면을 붙잡지 않게). 한 번 받기에
+/// 실패했거나 포기한 것도 끝난 것으로 셉니다: 지금 닿는 기기에 없으면 멈춤 한도까지 기다리지 않게.
+pub(crate) fn first_sync_images(node: &Node) -> ((u32, u32), (u32, u32)) {
+    let Ok(me) = node.me() else {
+        return ((0, 0), (0, 0));
+    };
+    let (mut profiles, mut icons) = (BTreeSet::new(), BTreeSet::new());
+    let mut own = false;
+    for space in node.space_ids() {
+        if policy::is_marked_dormant(node, &space) {
+            continue;
+        }
+        let Some(state) = node.space_state(&space) else {
+            continue;
+        };
+        let pp = policy::peer_policy(node, Some(&space));
+        if !state.is_member(&me.user()) || !pp.wants(DataType::Image) {
+            continue;
+        }
+        if let Some(icon) = state.settings.icon {
+            want_icon(node, space, &pp, icon);
+            icons.insert(icon);
+        }
+        if state.kind == SpaceKind::Space {
+            for u in state.members.keys().filter(|u| **u != me.user()) {
+                if let Ok(Some(sp)) = node.store.get_profile(u) {
+                    want_profile_images(node, space, &pp, &sp.profile);
+                    profiles.extend(sp.profile.avatar);
+                }
+            }
+        }
+        // 내 사진은 내 다른 기기가 멤버인 아무 공간에서 받습니다.
+        if !own {
+            want_profile_images(node, space, &pp, &me.profile.profile);
+            profiles.extend(me.profile.profile.avatar);
+            own = true;
+        }
+    }
+    let settled = |b: &BlobId| {
+        is_downloaded(node, b) || {
+            let m = node.blobs.mgr.lock();
+            !m.wants.contains_key(b) || m.gave_up.contains(b) || m.retry.contains_key(b)
+        }
+    };
+    let count = |s: &BTreeSet<BlobId>| {
+        (
+            s.iter().filter(|b| settled(b)).count() as u32,
+            s.len() as u32,
+        )
+    };
+    (count(&profiles), count(&icons))
 }
 
 /// 프로필 이미지(아바타·배너)를 이 공간에서 받을 블롭에 넣습니다.

@@ -2,7 +2,7 @@
 
 import { AlertTriangle, CheckCircle2, CloudOff, Download, Info, X, XCircle } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import type { NetStatus } from './api/types';
+import type { NetStatus, SyncProgress, SyncStep } from './api/types';
 import flameLogo from './assets/flame.png';
 import { onWebviewSave } from './components/Attachment';
 import { Spinner } from './components/common';
@@ -117,6 +117,25 @@ export function startupProgress(net: NetStatus | null): { pct: number; text: str
   return boot >= 100 ? null : { pct: boot, text: t('Tor 회로 만드는 중… {pct}%', { pct: boot }) };
 }
 
+const SYNC_STEPS: SyncStep[] = ['connect', 'spaces', 'history', 'profiles', 'icons', 'finishing'];
+
+/** 첫 동기화 로딩 화면의 막대와 문구. 단계마다 같은 몫을 주고 지금 단계 안은 받은 수로 채웁니다. 첫 알림 전에는 null. */
+export function syncProgressView(p: SyncProgress | null): { pct: number; text: string } | null {
+  if (!p) return null;
+  const i = SYNC_STEPS.indexOf(p.step);
+  const pct = Math.round(((i + (p.total > 0 ? Math.min(p.done / p.total, 1) : 0)) / (SYNC_STEPS.length - 1)) * 100);
+  const what = {
+    connect: t('내 기기에 연결하는 중…'),
+    spaces: t('크루와 친구 목록을 받는 중…'),
+    history: t('채팅 기록을 받는 중…'),
+    profiles: t('프로필 사진을 받는 중…'),
+    icons: t('크루 사진을 받는 중…'),
+    finishing: t('마무리하는 중…'),
+  }[p.step];
+  const counted = p.step !== 'connect' && p.step !== 'finishing' && p.total > 0;
+  return { pct, text: counted ? `${what} ${p.done}/${p.total}` : what };
+}
+
 function Splash({ progress, note, onSkip }: { progress: { pct: number; text: string } | null; note?: string; onSkip?: () => void }) {
   return (
     <div className="splash">
@@ -146,6 +165,7 @@ export function App() {
   const phase = useStore((s) => s.phase);
   const net = useStore((s) => s.net);
   const firstSyncing = useStore((s) => s.identity?.first_syncing === true && !s.firstSyncSkipped);
+  const syncProgress = useStore((s) => s.syncProgress);
   // 한 번 열면 그 뒤 Tor가 다시 회로를 만들어도 시작 화면으로 돌아가지 않습니다.
   const [opened, setOpened] = useState(false);
   const selected = useStore((s) => s.selected);
@@ -207,7 +227,7 @@ export function App() {
     return (
       <>
         <Splash
-          progress={null}
+          progress={syncProgressView(syncProgress)}
           note={t('계정을 동기화하는 중입니다. 잠시만 기다려 주세요.')}
           onSkip={() => useStore.setState({ firstSyncSkipped: true })}
         />

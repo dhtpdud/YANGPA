@@ -33,6 +33,11 @@ impl std::fmt::Debug for Secret32 {
 }
 
 impl Secret32 {
+    /// 크루 문 시드를 가리키는 값(`CrewDoorSet::prev`). 시드로 되돌릴 수 없습니다.
+    pub fn door_id(&self) -> [u8; 32] {
+        blake3::derive_key("yangpa door id v1", &self.0)
+    }
+
     pub fn random() -> Self {
         let mut b = [0u8; 32];
         rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut b);
@@ -622,6 +627,21 @@ pub enum EventBody {
     CrewSubscriberRolesSet {
         roles: Vec<crate::model::SubscriberRole>,
     },
+    /// 크루 문 시드(코드 111, `yangpa_crypto::door`). 멤버 기기들이 이 시드의 칸 키로 문 onion을 띄웁니다. 크루에서만,
+    /// 문이 없을 때 처음 두는 것은 `CREATE_INVITE`, 있는 문을 바꾸는 것은 `KICK_MEMBERS`·`BAN_MEMBERS`·`MANAGE_SPACE`
+    /// 중 하나(초대 권한만으로 나간 링크를 모두 끊지 못하게), 지금과 달라야 함. `prev`는 바꾸려는 지금 문의
+    /// [`Secret32::door_id`](처음이면 `None`)이고 지금 문과 같아야 적용됩니다: 동시에 낸 두 문이 서로 덮어써 막 준
+    /// 링크가 끊기지 않게, 진 쪽은 거부되고 이긴 문을 씁니다.
+    CrewDoorSet {
+        prev: Option<[u8; 32]>,
+        seed: Secret32,
+    },
+    /// 문에서 내줄 봉인된 초대 링크(코드 112, [`crate::model::InviteSeal`]). 그 초대를 만든 사용자만, 초대가 있어야 하고
+    /// 그 초대·찾기 값의 봉인이 아직 없어야 하며 크기 한도([`crate::model::MAX_INVITE_SEAL`]) 안. 초대를 폐기하면 함께
+    /// 빠집니다.
+    InviteSeal {
+        seal: crate::model::InviteSeal,
+    },
 }
 
 /// 휘발성 세션 키 회전 공지. 회전한 기기가 서명하고 지금 참가자에게 직접 보냅니다. 키는 참가자마다 따로 미는 감싸기
@@ -736,6 +756,8 @@ impl EventBody {
             EventBody::OnboardingPick { .. } => EventKind::OnboardingPick,
             EventBody::CrewOnboardingLangSet { .. } => EventKind::CrewOnboardingLangSet,
             EventBody::CrewSubscriberRolesSet { .. } => EventKind::CrewSubscriberRolesSet,
+            EventBody::CrewDoorSet { .. } => EventKind::CrewDoorSet,
+            EventBody::InviteSeal { .. } => EventKind::InviteSeal,
         }
     }
 
@@ -1472,6 +1494,27 @@ mod tests {
         assert_eq!(
             EventBody::decode(&subs.encode().unwrap(), EventKind::CrewSubscriberRolesSet).unwrap(),
             subs
+        );
+        let door = EventBody::CrewDoorSet {
+            prev: Some([5; 32]),
+            seed: Secret32([6; 32]),
+        };
+        assert_eq!(index(&door), 60);
+        assert_eq!(
+            EventBody::decode(&door.encode().unwrap(), EventKind::CrewDoorSet).unwrap(),
+            door
+        );
+        let seal = EventBody::InviteSeal {
+            seal: crate::model::InviteSeal {
+                token_hash: [7; 32],
+                lookup: [8; 16],
+                sealed: vec![9; crate::model::MAX_INVITE_SEAL],
+            },
+        };
+        assert_eq!(index(&seal), 61);
+        assert_eq!(
+            EventBody::decode(&seal.encode().unwrap(), EventKind::InviteSeal).unwrap(),
+            seal
         );
         // 2판의 MLS 종류(80·81)는 다시 쓰지 않으므로 이 판에서는 모르는 종류입니다.
         assert_eq!(EventKind::from_code(80), EventKind::Other(80));

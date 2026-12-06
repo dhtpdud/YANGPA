@@ -634,7 +634,26 @@ pub struct SpaceState {
     /// 크루 구독자 역할(`CrewSubscriberRolesSet`). 온보딩 번역 뒤 꼬리에 비지 않았을 때만 싣습니다.
     #[serde(skip)]
     pub subscriber_roles: Vec<SubscriberRole>,
+    /// 크루 문 시드(`CrewDoorSet`). 구독자 역할 뒤 꼬리에 있을 때만 싣습니다. 상태 키로 암호화된 상태에만 있습니다.
+    #[serde(skip)]
+    pub door: Option<crate::body::Secret32>,
+    /// 문에서 내줄 봉인된 초대 링크(`InviteSeal`). 문 뒤 꼬리에 비지 않았을 때만 싣습니다.
+    #[serde(skip)]
+    pub invite_seals: Vec<InviteSeal>,
 }
+
+/// 문에서 내줄 봉인된 초대 링크. 봉인 키와 찾기 값은 초대 링크에만 있는 비밀에서 나와(`yangpa_crypto::door`), 상태를
+/// 읽는 멤버도 링크 원문(토큰)을 보지 못합니다.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InviteSeal {
+    pub token_hash: [u8; 32],
+    pub lookup: [u8; 16],
+    #[serde(with = "serde_bytes")]
+    pub sealed: Vec<u8>,
+}
+
+/// 봉인된 초대 링크 한도. 보통 긴 초대 링크는 300~400자라 넉넉하고, 넘으면 만든 기기는 예전 짧은 링크를 줍니다.
+pub const MAX_INVITE_SEAL: usize = 2048;
 
 /// 온보딩 번역: 언어 코드(`valid_ai_lang_code`) → 원문 → 번역문. 질문·선택지 번호가 아니라 원문으로 찾아, 질문을 옮겨도
 /// 번역이 따라가고 원문이 바뀐 칸은 원문으로 보입니다(앱의 `t('원문')`과 같은 방식).
@@ -1438,6 +1457,8 @@ mod tests {
                 onboarding: Default::default(),
                 onboarding_langs: Default::default(),
                 subscriber_roles: Default::default(),
+                door: None,
+                invite_seals: Default::default(),
             },
             owner,
             bob,
@@ -1884,6 +1905,8 @@ mod tests {
             onboarding: Default::default(),
             onboarding_langs: Default::default(),
             subscriber_roles: Default::default(),
+            door: None,
+            invite_seals: Default::default(),
         }
     }
 

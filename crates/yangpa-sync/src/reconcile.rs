@@ -244,6 +244,8 @@ pub struct ReconcileConfig {
     /// 상대가 거짓 지문으로 끝없이 쪼개게 만드는 것을 막는 요청 수 예산.
     pub max_requests: u32,
     pub id_limit: u32,
+    /// 늦은(논리 시계가 큰) 구간부터 맞춥니다. 채팅 기록을 최근 것부터 채우려는 것으로, 결과는 같고 순서만 다릅니다.
+    pub newest_first: bool,
 }
 
 impl Default for ReconcileConfig {
@@ -254,6 +256,7 @@ impl Default for ReconcileConfig {
             max_ranges_per_request: MAX_RANGES_PER_REQUEST,
             max_requests: 4096,
             id_limit: MAX_IDS_PER_REQUEST,
+            newest_first: false,
         }
     }
 }
@@ -303,7 +306,8 @@ impl Reconciler {
         }
     }
 
-    /// 다음 요청. ID 목록 요청(결과가 바로 나오는 것)을 먼저 냅니다. 동시에 여러 개를 보내도 됩니다.
+    /// 다음 요청. ID 목록 요청(결과가 바로 나오는 것)을 먼저 냅니다(`newest_first`면 늦은 구간 먼저). 동시에 여러 개를
+    /// 보내도 됩니다.
     pub fn next_request(&mut self) -> Option<(u64, ReconcileRequest)> {
         if self.pending_ids.is_empty() && self.pending_fp.is_empty() {
             return None;
@@ -314,13 +318,33 @@ impl Reconciler {
             self.pending_fp.clear();
             return None;
         }
-        let req = if let Some((range, limit)) = self.pending_ids.pop_front() {
+        // 두 대기열은 오름차순으로 쌓입니다(나눈 조각을 차례로 뒤에 붙임). 최근 것부터면 둘의 끝 가운데 늦은 쪽을 꺼냅니다.
+        let ids = if self.cfg.newest_first {
+            match (self.pending_ids.back(), self.pending_fp.back()) {
+                (Some((i, _)), Some(f)) => i.start >= f.start,
+                (ids, _) => ids.is_some(),
+            }
+        } else {
+            !self.pending_ids.is_empty()
+        };
+        let req = if ids {
+            let next = if self.cfg.newest_first {
+                self.pending_ids.pop_back()
+            } else {
+                self.pending_ids.pop_front()
+            };
+            let (range, limit) = next.expect("위에서 확인함");
             ReconcileRequest::Ids { range, limit }
         } else {
             let n = self.pending_fp.len().min(self.cfg.max_ranges_per_request);
+            let from = if self.cfg.newest_first {
+                self.pending_fp.len() - n
+            } else {
+                0
+            };
             // 대기 구간은 서로 겹치지 않습니다. 정렬해 보내면 응답하는 쪽이 한 번 훑어 답할 수 있고,
             // [`answer_fingerprints`]의 겹침 검사도 통과합니다.
-            let mut ranges: Vec<LamportRange> = self.pending_fp.drain(..n).collect();
+            let mut ranges: Vec<LamportRange> = self.pending_fp.drain(from..from + n).collect();
             ranges.sort_unstable_by_key(|r| (r.start, r.end));
             ReconcileRequest::Fingerprints(ranges)
         };
@@ -584,6 +608,48 @@ mod tests {
         want.sort();
         assert_eq!(fetch, want);
         assert!(r.is_complete());
+    }
+
+    #[test]
+    fn newest_first_fetches_late_ranges_first() {
+        let remote: MemorySet = (0..5000u64).map(|i| (i, id(i))).collect();
+        let lamport: std::collections::HashMap<EventId, u64> =
+            (0..5000u64).map(|i| (id(i), i)).collect();
+        let cfg = ReconcileConfig {
+            newest_first: true,
+            ..ReconcileConfig::default()
+        };
+        let mut r = Reconciler::with_config(full_range(remote.max_lamport()), cfg);
+        // 응답마다 받게 된 묶음의 (가장 이른, 가장 늦은) 논리 시계.
+        let mut batches = Vec::new();
+        let mut total = 0;
+        while let Some((token, req)) = r.next_request() {
+            match req {
+                ReconcileRequest::Fingerprints(ranges) => {
+                    let fps = answer_fingerprints(&remote, &ranges).unwrap();
+                    r.on_response(
+                        &MemorySet::new(),
+                        token,
+                        ReconcileResponse::Fingerprints(&fps),
+                    )
+                    .unwrap();
+                }
+                ReconcileRequest::Ids { range, limit } => {
+                    let ids = answer_ids(&remote, range, limit).unwrap();
+                    r.on_response(&MemorySet::new(), token, ReconcileResponse::Ids(&ids))
+                        .unwrap();
+                }
+            }
+            let got: Vec<u64> = r.take_fetch().iter().map(|i| lamport[i]).collect();
+            if let (Some(lo), Some(hi)) = (got.iter().min(), got.iter().max()) {
+                total += got.len();
+                batches.push((*lo, *hi));
+            }
+        }
+        assert!(r.is_complete());
+        assert_eq!(total, 5000);
+        assert_eq!(batches[0].1, 4999, "가장 늦은 구간부터");
+        assert!(batches.windows(2).all(|w| w[0].0 > w[1].1), "{batches:?}");
     }
 
     #[test]

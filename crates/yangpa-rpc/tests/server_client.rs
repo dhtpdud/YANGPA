@@ -166,6 +166,7 @@ impl RpcHandler for Mock {
                     channel: p.channel,
                     message: msg,
                     notify: NotifyView {
+                        history: false,
                         title: "t".into(),
                         body: Some(p.text.clone()),
                         sender: None,

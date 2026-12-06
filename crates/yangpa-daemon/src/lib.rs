@@ -8,6 +8,7 @@ pub mod api;
 pub mod config;
 pub mod error;
 pub mod host;
+pub mod logfile;
 pub mod node;
 #[doc(hidden)]
 pub mod testkit;
@@ -19,7 +20,9 @@ pub(crate) mod chantopics;
 pub(crate) mod checkpoint;
 pub(crate) mod devkeys;
 pub(crate) mod devlink;
+pub(crate) mod door;
 pub(crate) mod friends;
+pub(crate) mod history;
 pub(crate) mod identity;
 pub(crate) mod inbound;
 pub(crate) mod ingest;

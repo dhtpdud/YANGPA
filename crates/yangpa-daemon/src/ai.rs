@@ -2,15 +2,18 @@
 //! `USE_AI_TRANSLATE`(크루 역할 + 채널 덮어쓰기)입니다.
 //!
 //! - 내 프로필: 키와 함께 암호화된 DB 설정(`ai.profiles`)에만 둡니다. 키는 어떤 RPC로도 앱에 돌려주지 않습니다.
-//! - 크루 프로필: 공개 부분(이름·형식·주소·모델·받는 역할)은 상태(`CrewAiProfilesSet`)에 두고, 키는 내준 기기의 DB
-//!   설정(`ai.crew_keys`, 내준 판의 사본)에만 둡니다. 받는 역할의 멤버 기기는 번역할 글을 내준 기기에 `AiTranslate`로
-//!   보내고, 내준 기기는 요청한 사용자가 자기 상태에서 지금 그 프로필을 받는 역할이고 채널을 볼 수 있고 번역 권한이
-//!   있는지 본 뒤 자기 키로 번역해 결과만 돌려줍니다. 그래서 내준 기기가 켜져 있어야 멤버가 번역할 수 있습니다
-//!   (decisions.md "AI 번역"). 예전 판이 멤버에게 나눠 준 키는 시작할 때 지웁니다(`start`).
+//! - 크루 프로필: 공개 부분(이름·형식·주소·모델·받는 역할)은 상태(`CrewAiProfilesSet`)에 두고, 키는 내준 사용자의
+//!   기기 DB 설정(`ai.crew_keys`, 내준 판의 사본)에만 둡니다. 내준 기기는 같은 계정의 활성 기기에게 키를 봉인해
+//!   보냅니다(`Social::AiKeys`, 인증될 때와 내줄 때). 받는 역할의 멤버 기기는 번역할 글을 그 계정의 기기에
+//!   `AiTranslate`로 보내고(내준 기기 먼저), 키를 가진 기기는 요청한 사용자가 자기 상태에서 지금 그 프로필을 받는
+//!   역할이고 채널을 볼 수 있고 번역 권한이 있는지 본 뒤 자기 키로 번역해 결과만 돌려줍니다. 그래서 내준 멤버의 기기가
+//!   하나라도 켜져 있어야 멤버가 번역할 수 있습니다(decisions.md "AI 번역"). 키를 받은 같은 계정의 기기도 연결된 내 다른
+//!   기기에 먼저 물어 그 캐시를 쓰고, 아무도 답하지 않을 때만 자기 키로 묻습니다. 다른 사용자의 키(예전 판이 멤버에게
+//!   나눠 준 것)는 시작할 때 지웁니다(`start`).
 //! - 요청: 링크 미리보기와 같은 HTTP(`http_request`)로, Tor로 도는 기기는 Arti로만(요청마다 새 격리). https와 공인
 //!   호스트만 받습니다. 오프라인 모드에서는 막힙니다(`presence`).
 //! - 로그에는 키·글·주소를 남기지 않습니다. 번역 결과는 휘발성·수명 있는 채널의 것을 빼고 암호화 DB 캐시에 둡니다
-//!   (요청한 기기와 내준 기기 모두).
+//!   (요청한 기기와 답한 기기 모두).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,9 +21,9 @@ use std::time::Duration;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use tracing::debug;
+use tracing::{debug, warn};
 use url::Url;
-use yangpa_core::ids::{ChannelId, DeviceId, RoleId, SpaceId};
+use yangpa_core::ids::{ChannelId, DeviceId, RoleId, SpaceId, UserId};
 use yangpa_core::model::{
     AiApi, ChannelSettings, ChatTtl, CrewAiProfile, MAX_AI_MODEL, MAX_AI_NAME, MAX_AI_PROFILES,
     MAX_AI_ROLES, MAX_AI_URL, SpaceState,
@@ -53,9 +56,22 @@ const MAX_LANG: usize = 100;
 const TIMEOUT: Duration = Duration::from_secs(120);
 /// 응답 본문 상한.
 const MAX_RESPONSE: usize = 2 * 1024 * 1024;
-/// 내준 기기가 멤버 요청 하나에 쓰는 시간 상한(차례 기다림 포함). 요청한 쪽의 망 요청 상한(Tor 90초)보다 짧게 둬,
-/// 멤버가 먼저 포기했는데 요금만 나가지 않게 합니다.
-const HOLDER_TIMEOUT: Duration = Duration::from_secs(75);
+/// 답하는 기기가 멤버 요청 하나에 쓰는 시간 상한(차례 기다림 포함). 실제로는 요청이 온 스웜이 답을 기다리는 시간보다도
+/// 짧게 둡니다(`serve_budget`). 넘기면 오류로 답하되 공급자 요청은 마저 끝내 캐시에 두어, 다시 물으면 바로 답합니다.
+const HOLDER_TIMEOUT: Duration = Duration::from_secs(45);
+/// 키를 가진 기기가 연결된 내 다른 기기에게 먼저 물을 때의 시간 상한. 답하는 기기의 상한(`HOLDER_TIMEOUT`)에 Tor 왕복을
+/// 더한 만큼 길고(늦게 온 답을 버리고 같은 글을 또 청구하지 않게), 아무도 답하지 않아 이 기기의 키로 물어도(`TIMEOUT`) 앱의 RPC 상한(180초) 안에 끝나게.
+const OWN_FIRST_TIMEOUT: Duration = Duration::from_secs(55);
+/// 멤버가 내준 사용자의 기기들에게 번역을 부탁하는 전체 시간 상한(앱의 RPC 상한 180초보다 짧게).
+const ASK_TIMEOUT: Duration = Duration::from_secs(150);
+const KEYS_AD: &[u8] = b"yangpa/v1/ai-keys";
+/// 내 기기끼리 한 번에 주고받는 키 수와 이 기기에 두는 크루 키 수 상한.
+const MAX_SHARE: usize = 256;
+const MAX_STORED: usize = 512;
+/// 받는 키 묶음(봉인) 크기 상한.
+const MAX_SEALED: usize = 512 * 1024;
+/// 프로필 ID 길이 상한(만드는 쪽은 16자).
+const MAX_ID: usize = 64;
 
 /// 설정 읽고 고치고 쓰기가 겹치지 않게.
 static LOCK: Mutex<()> = Mutex::new(());
@@ -123,8 +139,13 @@ fn load_keys(node: &Node) -> Vec<CrewKey> {
         .unwrap_or_default()
 }
 
-/// 시작할 때: 내가 내준 것이 아닌 크루 키(예전 판이 멤버 기기에 나눠 준 것)를 지웁니다. 상태를 아직 모르는 공간의
-/// 키는 그대로 둡니다(내 것일 수 있음).
+/// 내 계정의 기기인지(폐기된 기기 포함: 그 기기가 내준 프로필도 내 계정의 것).
+fn mine(me: &crate::identity::Me, device: &DeviceId) -> bool {
+    me.devices.list.devices.iter().any(|e| e.device == *device)
+}
+
+/// 시작할 때: 내 계정이 내준 것이 아닌 크루 키(예전 판이 멤버 기기에 나눠 준 것)를 지웁니다. 상태를 아직 모르는
+/// 공간의 키는 그대로 둡니다(내 것일 수 있음).
 pub(crate) fn start(node: &Node) {
     let Ok(me) = node.me() else { return };
     let _g = LOCK.lock();
@@ -135,7 +156,7 @@ pub(crate) fn start(node: &Node) {
             st.ai
                 .profiles
                 .iter()
-                .any(|p| p.id == k.id && p.holder == me.device_id())
+                .any(|p| p.id == k.id && mine(&me, &p.holder))
         })
     });
     if keys.len() != n
@@ -151,6 +172,18 @@ pub(crate) fn stored_keys_for_test(node: &Node) -> Vec<(SpaceId, String)> {
         .iter()
         .map(|k| (k.space, k.id.clone()))
         .collect()
+}
+
+/// 시험용: 공급자에게 물을 때 쓰는 찾기(`crew_key`)로 상태의 지금 판 키가 이 기기에 있는지.
+pub(crate) fn has_current_key_for_test(node: &Node, space: SpaceId, id: &str) -> bool {
+    node.space_state(&space).is_some_and(|st| {
+        st.ai
+            .profiles
+            .iter()
+            .find(|p| p.id == id)
+            .and_then(|p| crew_key(node, &space, p))
+            .is_some()
+    })
 }
 
 /// 시험용: 예전 판이 받아 둔 것처럼 크루 키를 넣습니다(`start`의 정리를 보려고).
@@ -356,7 +389,165 @@ pub(crate) fn next_crew_profiles(
     Ok(out)
 }
 
-// ───────────── 내준 기기에게 번역 부탁 ─────────────
+// ───────────── 내 기기끼리 키 나누기 ─────────────
+
+fn keys_ad(from: &DeviceId, to: &DeviceId) -> Vec<u8> {
+    let mut v = KEYS_AD.to_vec();
+    v.extend_from_slice(from.as_bytes());
+    v.extend_from_slice(to.as_bytes());
+    v
+}
+
+/// 내 다른 기기에게 줄 키: 상태의 지금 판이고 내 계정의 기기가 내준 프로필의 것만.
+fn keys_to_share(node: &Node) -> Vec<CrewKey> {
+    let Ok(me) = node.me() else {
+        return Vec::new();
+    };
+    load_keys(node)
+        .into_iter()
+        .filter(|k| {
+            node.space_state(&k.space).is_some_and(|st| {
+                st.ai
+                    .profiles
+                    .iter()
+                    .any(|p| p.id == k.id && p.key_version == k.version && mine(&me, &p.holder))
+            })
+        })
+        .take(MAX_SHARE)
+        .collect()
+}
+
+async fn send_keys(
+    node: &Arc<Node>,
+    peer: PeerId,
+    device: DeviceId,
+    keys: &[CrewKey],
+) -> crate::error::Result<()> {
+    use crate::error::Error;
+    let me = node.me()?;
+    let to = crate::notes::box_key_of(node, &device)
+        .ok_or_else(|| Error::forbidden("내 활성 기기가 아닙니다"))?;
+    let plain = Zeroizing::new(
+        postcard::to_allocvec(keys).map_err(|_| Error::internal("키 묶음 직렬화 실패"))?,
+    );
+    let sealed =
+        yangpa_crypto::seal_to(&[(device, to)], &keys_ad(&me.device_id(), &device), &plain);
+    let req = YpRequest::Social(yangpa_core::wire::SocialRequest::AiKeys { sealed });
+    match node.net.request(peer, req).await? {
+        YpResponse::Ok => Ok(()),
+        YpResponse::Error { code, .. } => Err(Error::forbidden(format!("키 묶음 거절: {code:?}"))),
+        _ => Err(Error::internal("키 묶음 응답이 아님")),
+    }
+}
+
+/// 내 다른 활성 기기와 인증되었을 때(건 쪽·받은 쪽 모두): 내 계정이 내준 크루 키를 보냅니다.
+pub(crate) async fn share_with(node: &Arc<Node>, peer: PeerId, user: UserId, device: DeviceId) {
+    let Ok(me) = node.me() else { return };
+    if user != me.user()
+        || device == me.device_id()
+        || crate::notes::box_key_of(node, &device).is_none()
+    {
+        return;
+    }
+    let keys = keys_to_share(node);
+    if keys.is_empty() {
+        return;
+    }
+    if let Err(e) = send_keys(node, peer, device, &keys).await {
+        debug!(error = %e, "크루 AI 키 전달 실패(다음 연결 때 다시)");
+    }
+}
+
+/// 크루 프로필을 내준 뒤: 지금 인증된 내 다른 기기에게 키를 보냅니다(나머지는 다음에 인증될 때).
+pub(crate) fn share_now(node: &Arc<Node>) {
+    let Ok(me) = node.me() else { return };
+    for (peer, user, device) in node.peers.authed_peers() {
+        if user == me.user() && device != me.device_id() {
+            node.spawn_detached(move |node| async move {
+                share_with(&node, peer, user, device).await;
+            });
+        }
+    }
+}
+
+/// 받은 `Social::AiKeys`(인증된 피어). 내 활성 기기에서 온 것만 받아 합칩니다. 상태가 아직 모르는 판도 둡니다(이벤트가
+/// 늦게 올 수 있음). 같은 프로필의 다른 판은 상태의 지금 판이 아니면 버립니다.
+pub(crate) fn handle_keys(
+    node: &Node,
+    user: UserId,
+    device: DeviceId,
+    sealed: &[u8],
+) -> YpResponse {
+    let Ok(me) = node.me() else {
+        return YpResponse::error(WireErrorCode::Unauthenticated, "신원 없음");
+    };
+    if user != me.user()
+        || device == me.device_id()
+        || crate::notes::box_key_of(node, &device).is_none()
+    {
+        return YpResponse::error(WireErrorCode::Forbidden, "내 기기가 아님");
+    }
+    if sealed.len() > MAX_SEALED {
+        return YpResponse::error(WireErrorCode::BadRequest, "키 묶음이 너무 큼");
+    }
+    let got: Vec<CrewKey> = match yangpa_crypto::open_sealed(
+        &me.device_id(),
+        &me.device.boxkey,
+        &keys_ad(&device, &me.device_id()),
+        sealed,
+    )
+    .ok()
+    .and_then(|plain| postcard::from_bytes(&plain).ok())
+    {
+        Some(k) => k,
+        None => return YpResponse::error(WireErrorCode::BadRequest, "키 묶음을 열 수 없음"),
+    };
+    let _g = LOCK.lock();
+    let mut keys = load_keys(node);
+    let mut changed = false;
+    for k in got.into_iter().take(MAX_SHARE) {
+        let bad = k.id.is_empty()
+            || k.id.len() > MAX_ID
+            || k.key.is_empty()
+            || k.key.len() > MAX_KEY
+            || k.key.contains(['\r', '\n']);
+        if bad {
+            continue;
+        }
+        let current = node.space_state(&k.space).and_then(|st| {
+            st.ai
+                .profiles
+                .iter()
+                .find(|p| p.id == k.id)
+                .map(|p| p.key_version)
+        });
+        // 이미 가진 판이 다시 와도 정리는 합니다(상태가 새 판으로 넘어간 뒤 옛 판이 디스크에 남지 않게).
+        let n = keys.len();
+        keys.retain(|x| {
+            !(x.space == k.space
+                && x.id == k.id
+                && x.version != k.version
+                && Some(x.version) != current)
+        });
+        changed |= keys.len() != n;
+        let have = keys
+            .iter()
+            .any(|x| x.space == k.space && x.id == k.id && x.version == k.version);
+        if !have {
+            keys.push(k);
+            changed = true;
+        }
+    }
+    if keys.len() > MAX_STORED {
+        keys.drain(..keys.len() - MAX_STORED);
+    }
+    if changed && let Err(e) = node.store.put_setting(CREW_KEYS, &keys) {
+        debug!(error = %e, "받은 크루 AI 키를 저장하지 못함");
+    }
+    YpResponse::Ok
+}
+
+// ───────────── 내준 사용자의 기기에게 번역 부탁 ─────────────
 
 /// 들어온 `GetAiKey`(예전 판): 이제 키를 나눠 주지 않습니다.
 pub(crate) fn handle_get_key() -> YpResponse {
@@ -366,8 +557,8 @@ pub(crate) fn handle_get_key() -> YpResponse {
     )
 }
 
-/// 크루 프로필을 내준 기기의 노드: 인증된 연결, 없으면 저장된 노드 기록에 걸어 인증, 그래도 없으면 위치 기록·멤버
-/// 소개로 찾습니다(`voice::request_signal`과 같은 순서). 키는 그 기기에만 있어 다른 멤버에게 돌리지 않습니다.
+/// 멤버 기기 하나의 노드: 인증된 연결, 없으면 저장된 노드 기록에 걸어 인증, 그래도 없으면 위치 기록·멤버 소개로
+/// 찾습니다(`voice::request_signal`과 같은 순서). 키는 내준 사용자의 기기에만 있어 다른 멤버에게 돌리지 않습니다.
 pub(crate) async fn reach_holder(
     node: &Arc<Node>,
     space: SpaceId,
@@ -392,8 +583,89 @@ pub(crate) async fn reach_holder(
     crate::peers::reach_found(node, &user, &holder).await
 }
 
-/// 크루 프로필을 내준 기기에게 번역을 부탁합니다. 답은 보낸 글 순서대로(모델이 돌려주지 않은 글은 `None`).
-async fn ask_holder(
+/// 번역을 부탁할 기기들: 내준 기기(활성이면) 먼저, 그다음 같은 계정의 다른 활성 기기. 사용자는 폐기된 기록으로도
+/// 찾습니다(내준 기기가 폐기돼도 그 계정의 다른 기기에 키가 있을 수 있음). 내 기기는 뺍니다.
+fn holder_devices(node: &Node, space: &SpaceId, holder: &DeviceId) -> Vec<DeviceId> {
+    let me = node.me().ok().map(|m| m.device_id());
+    let st = node.space_state(space);
+    let list = st.as_ref().and_then(|st| {
+        st.devices
+            .iter()
+            .find(|(_, l)| l.get(holder).is_some())
+            .map(|(_, l)| l.clone())
+    });
+    let mut out = match list {
+        Some(l) => {
+            let mut v: Vec<DeviceId> = l
+                .contains_active(holder)
+                .then_some(*holder)
+                .into_iter()
+                .collect();
+            v.extend(l.active().map(|d| d.device).filter(|d| d != holder));
+            v
+        }
+        None => vec![*holder],
+    };
+    out.retain(|d| Some(*d) != me);
+    out
+}
+
+/// 기기 하나에게 부탁한 결과.
+enum Asked {
+    Done(Vec<Option<AiTranslation>>),
+    /// 그 기기에 키가 없거나 닿지 않음: 다음 기기로.
+    Next,
+    /// 거절·공급자 오류: 다른 기기에 물어도 같으므로 멈춤.
+    Stop(RpcError),
+}
+
+async fn ask_one(node: &Arc<Node>, peer: PeerId, req: YpRequest, n: usize) -> Asked {
+    match crate::p2p::request(node, peer, req).await {
+        Ok(YpResponse::AiTranslated(items)) if items.len() == n => Asked::Done(
+            items
+                .into_iter()
+                .map(|i| {
+                    i.map(|i| AiTranslation {
+                        text: i.text,
+                        source: i.source,
+                    })
+                })
+                .collect(),
+        ),
+        // 키가 없는 기기(받기 전·옛 빌드)·그 공간을 모르는 기기.
+        Ok(YpResponse::Error {
+            code: WireErrorCode::NotFound,
+            ..
+        }) => Asked::Next,
+        Ok(YpResponse::Error {
+            code: WireErrorCode::Forbidden,
+            ..
+        }) => {
+            warn!("크루 AI 번역: 답한 기기가 거절함");
+            Asked::Stop(RpcError::forbidden(
+                "크루 AI 프로필을 내준 멤버의 기기가 번역을 거절했습니다",
+            ))
+        }
+        // 공급자 오류 등은 답한 기기의 문구를 그대로(길이만 자름). 로그에는 종류만(공급자 문구에 키 일부가 실릴 수 있음).
+        Ok(YpResponse::Error { code, message }) => {
+            warn!(?code, "크루 AI 번역: 답한 기기가 오류로 답함");
+            Asked::Stop(RpcError::network(
+                message.chars().take(300).collect::<String>(),
+            ))
+        }
+        Ok(_) => Asked::Next,
+        Err(e) => {
+            debug!(%peer, error = %e, "크루 AI 번역 부탁 실패");
+            Asked::Next
+        }
+    }
+}
+
+/// 크루 프로필을 내준 사용자의 기기에게 번역을 부탁합니다. 이미 인증된 기기부터(내준 기기 먼저) 묻고, `dial`이면 그다음
+/// 나머지 기기를 한꺼번에 찾아 닿는 차례로 묻습니다. 아무도 답하지 않으면 `None`. 답은 보낸 글 순서대로(모델이 돌려주지
+/// 않은 글은 `None`).
+#[allow(clippy::too_many_arguments)]
+async fn ask_devices(
     node: &Arc<Node>,
     space: SpaceId,
     prof: &CrewAiProfile,
@@ -401,16 +673,11 @@ async fn ask_holder(
     target: &str,
     source: Option<&str>,
     texts: Vec<String>,
-) -> Result<Vec<Option<AiTranslation>>, RpcError> {
-    let offline = || {
-        RpcError::network(
-            "크루 AI 프로필을 내준 기기에 닿지 못했습니다. 그 기기가 켜져 있어야 합니다",
-        )
-    };
+    dial: bool,
+    limit: Duration,
+) -> Option<Result<Vec<Option<AiTranslation>>, RpcError>> {
+    use futures::StreamExt;
     let n = texts.len();
-    let peer = reach_holder(node, space, prof.holder)
-        .await
-        .ok_or_else(offline)?;
     let req = YpRequest::AiTranslate(Box::new(AiTranslateAsk {
         space,
         channel,
@@ -419,37 +686,60 @@ async fn ask_holder(
         target: target.into(),
         texts,
     }));
-    match crate::p2p::request(node, peer, req).await {
-        Ok(YpResponse::AiTranslated(items)) if items.len() == n => Ok(items
-            .into_iter()
-            .map(|i| {
-                i.map(|i| AiTranslation {
-                    text: i.text,
-                    source: i.source,
-                })
-            })
-            .collect()),
-        Ok(YpResponse::Error {
-            code: WireErrorCode::Forbidden,
-            ..
-        }) => Err(RpcError::forbidden(
-            "크루 AI 프로필을 내준 기기가 번역을 거절했습니다",
-        )),
-        // 공급자 오류 등은 내준 기기의 문구를 그대로(길이만 자름).
-        Ok(YpResponse::Error { message, .. }) => Err(RpcError::network(
-            message.chars().take(300).collect::<String>(),
-        )),
-        Ok(_) => Err(RpcError::network(
-            "크루 AI 프로필을 내준 기기의 답이 맞지 않습니다",
-        )),
-        Err(e) => {
-            debug!(space = %space.short(), %peer, error = %e, "크루 AI 번역 부탁 실패");
-            Err(offline())
+    let deadline = tokio::time::Instant::now() + limit;
+    let req = &req;
+    let ask = |peer: PeerId| async move {
+        tokio::time::timeout_at(deadline, ask_one(node, peer, req.clone(), n))
+            .await
+            .unwrap_or(Asked::Next)
+    };
+    let (authed, rest): (Vec<DeviceId>, Vec<DeviceId>) = holder_devices(node, &space, &prof.holder)
+        .into_iter()
+        .partition(|d| node.peers.authed_peer_of_device(d).is_some());
+    for d in authed {
+        let Some(peer) = node.peers.authed_peer_of_device(&d) else {
+            continue;
+        };
+        match ask(peer).await {
+            Asked::Done(items) => return Some(Ok(items)),
+            Asked::Stop(e) => return Some(Err(e)),
+            Asked::Next => {}
         }
     }
+    if !dial {
+        return None;
+    }
+    let mut finding: futures::stream::FuturesUnordered<_> = rest
+        .into_iter()
+        .map(|d| reach_holder(node, space, d))
+        .collect();
+    while let Ok(Some(found)) = tokio::time::timeout_at(deadline, finding.next()).await {
+        let Some(peer) = found else { continue };
+        match ask(peer).await {
+            Asked::Done(items) => return Some(Ok(items)),
+            Asked::Stop(e) => return Some(Err(e)),
+            Asked::Next => {}
+        }
+    }
+    warn!(space = %space.short(), "크루 AI 번역: 내준 멤버의 기기에 닿지 못함");
+    None
 }
 
-/// 들어온 `AiTranslate`(내가 내준 크루 프로필): 요청한 사용자 기준으로 역할·채널·권한·크기를 다시 본 뒤 내 키로
+/// 멤버 요청 하나에 쓸 시간: 그 요청이 온 스웜이 답을 기다리는 시간(요청 제한의 3/4, `yangpa-net`의 `daemon_deadline`)
+/// 보다 짧게. 넘기면 상대는 내 문구 대신 ‘처리 시간 초과’만 받습니다. Tor 스웜의 제한은 90초와 설정값 중 큰 쪽
+/// (`tor::tor_config`), 직접 연결(P2P) 스웜은 설정값입니다.
+fn serve_budget(node: &Node, peer: &PeerId) -> Duration {
+    let limit = if !crate::p2p::is_p2p_peer(node, peer) && crate::tor::tor_active(node) {
+        node.cfg.net.request_timeout.max(Duration::from_secs(90))
+    } else {
+        node.cfg.net.request_timeout
+    };
+    (limit - limit / 4)
+        .saturating_sub(Duration::from_secs(3))
+        .min(HOLDER_TIMEOUT)
+}
+
+/// 들어온 `AiTranslate`(내 계정이 내준 크루 프로필): 요청한 사용자 기준으로 역할·채널·권한·크기를 다시 본 뒤 내 키로
 /// 번역해 결과만 답합니다. 글은 로그에 남기지 않고, 휘발성·수명 있는 채널의 글은 캐시에도 넣지 않습니다. 휘발성
 /// 채널의 ‘AI 읽기 허용’은 요청한 기기의 설정이라 그쪽이 봅니다.
 pub(crate) async fn handle_translate(
@@ -496,9 +786,9 @@ async fn serve_translate(
         .ai
         .profiles
         .iter()
-        .find(|p| p.id == ask.profile && p.holder == me.device_id())
+        .find(|p| p.id == ask.profile && mine(&me, &p.holder))
     else {
-        return Err(err(WireErrorCode::NotFound, "내가 내준 프로필이 아님"));
+        return Err(err(WireErrorCode::NotFound, "내 계정이 내준 프로필이 아님"));
     };
     let allowed = state.ai_profile_usable(&user, &prof.id).is_some()
         && match ask.channel {
@@ -547,19 +837,34 @@ async fn serve_translate(
         key,
     };
     let texts: Vec<String> = miss.iter().map(|&i| ask.texts[i].clone()).collect();
-    let got = tokio::time::timeout(HOLDER_TIMEOUT, async {
-        let _slot = HOLDER_SLOTS.acquire().await;
-        provider(node, &ep, &system, &texts).await
-    })
-    .await
-    .map_err(|_| {
-        err(
-            WireErrorCode::Internal,
-            "AI 서비스가 제때 답하지 않았습니다",
-        )
-    })?
-    .map_err(bad)?;
-    cache_put(node, &id, &texts, &got, cacheable);
+    // 공급자 요청은 따로 돌려 제때 답하지 못해도 마저 끝내 캐시에 둡니다(앱이 잠시 뒤 다시 물으면 바로 답하게).
+    let mut task = tokio::spawn({
+        let node = node.clone();
+        let texts = texts.clone();
+        async move {
+            let _slot = HOLDER_SLOTS.acquire().await;
+            let got = provider(&node, &ep, &system, &texts).await;
+            if let Ok(g) = &got {
+                cache_put(&node, &id, &texts, g, cacheable);
+            }
+            got
+        }
+    });
+    let got = match tokio::time::timeout(serve_budget(node, peer), &mut task).await {
+        Ok(Ok(r)) => r.map_err(bad)?,
+        Ok(Err(_)) => return Err(err(WireErrorCode::Internal, "번역 작업이 끝나지 않음")),
+        Err(_) => {
+            // 캐시에 두지 않는 글(휘발성·수명 있는 채널)은 마저 끝내도 쓸 데가 없습니다.
+            if !cacheable {
+                task.abort();
+            }
+            warn!("크루 AI 번역: 멤버 요청에 제때 답하지 못함(공급자 요청은 마저 끝내 캐시에 둠)");
+            return Err(err(
+                WireErrorCode::Internal,
+                "AI 서비스가 제때 답하지 않았습니다",
+            ));
+        }
+    };
     for (i, g) in miss.into_iter().zip(got) {
         items[i] = g;
     }
@@ -654,22 +959,66 @@ pub(crate) async fn translate(
     if !miss.is_empty() {
         let texts: Vec<String> = miss.iter().map(|&i| p.texts[i].clone()).collect();
         let got = match (crew, own_key) {
-            // 남이 내준 크루 프로필: 키는 그 기기에만 있어 그 기기에게 부탁합니다.
-            (Some((space, prof)), _) if prof.holder != me.device_id() => {
-                ask_holder(node, space, prof, p.channel, target, source, texts.clone()).await?
-            }
-            (Some((space, prof)), _) => {
-                let key = crew_key(node, &space, prof).ok_or_else(|| {
-                    RpcError::not_found("이 크루 AI 프로필의 키가 이 기기에 없습니다")
-                })?;
-                let ep = Endpoint {
-                    api,
-                    base_url,
-                    model,
-                    key,
-                };
-                provider(node, &ep, &system, &texts).await?
-            }
+            // 남이 내준 프로필은 이 기기에 남은 키가 있어도 쓰지 않고 그 계정의 기기에게 부탁합니다.
+            (Some((space, prof)), _) => match crew_key(node, &space, prof)
+                .filter(|_| mine(&me, &prof.holder))
+            {
+                // 내 계정이 내준 프로필이라 키가 이 기기에 있음. 내준 기기가 아니면 연결된 내 다른 기기(내준 기기 먼저)에게
+                // 먼저 물어 그 캐시를 씁니다(같은 글에 요금이 두 번 나가지 않게). 아무도 답하지 않을 때만 이 기기의 키로.
+                Some(key) => {
+                    let asked = if prof.holder == me.device_id() {
+                        None
+                    } else {
+                        ask_devices(
+                            node,
+                            space,
+                            prof,
+                            p.channel,
+                            target,
+                            source,
+                            texts.clone(),
+                            false,
+                            OWN_FIRST_TIMEOUT,
+                        )
+                        .await
+                    };
+                    match asked {
+                        Some(r) => r?,
+                        None => {
+                            let ep = Endpoint {
+                                api,
+                                base_url,
+                                model,
+                                key,
+                            };
+                            provider(node, &ep, &system, &texts).await?
+                        }
+                    }
+                }
+                None if prof.holder == me.device_id() => {
+                    return Err(RpcError::not_found(
+                        "이 크루 AI 프로필의 키가 이 기기에 없습니다",
+                    ));
+                }
+                // 키는 내준 사용자의 기기에만 있어 그 기기들에게 부탁합니다.
+                None => ask_devices(
+                    node,
+                    space,
+                    prof,
+                    p.channel,
+                    target,
+                    source,
+                    texts.clone(),
+                    true,
+                    ASK_TIMEOUT,
+                )
+                .await
+                .unwrap_or_else(|| {
+                    Err(RpcError::network(
+                        "크루 AI 프로필을 내준 멤버의 기기에 닿지 못했습니다. 그 멤버의 기기가 하나라도 켜져 있어야 합니다",
+                    ))
+                })?,
+            },
             (None, Some(key)) => {
                 let ep = Endpoint {
                     api,
@@ -768,23 +1117,35 @@ fn cacheable_channel(s: &ChannelSettings) -> bool {
     !s.is_volatile() && s.ttl == ChatTtl::None
 }
 
-/// 시험용(`testkit::ai_cache_seed`): 내 프로필 요청이 쓸 캐시 열쇠에 번역을 넣습니다(공급자를 부르지 않고 캐시 길을 보려고).
+/// 시험용(`testkit::ai_cache_seed`): 그 요청(내 프로필·크루 프로필)이 쓸 캐시 열쇠에 번역을 넣습니다(공급자를 부르지 않고
+/// 캐시 길을 보려고).
 pub(crate) fn seed_cache_for_test(
     node: &Node,
     p: &AiTranslateParams,
     translated: &str,
 ) -> [u8; 32] {
-    let own = load_own(node);
-    let o = own.iter().find(|o| o.id == p.profile).expect("내 프로필");
+    let (api, base_url, model) = if p.crew {
+        let st = node
+            .space_state(&p.space.expect("크루"))
+            .expect("공간 상태");
+        let c = st
+            .ai
+            .profiles
+            .iter()
+            .find(|c| c.id == p.profile)
+            .expect("크루 프로필");
+        (c.api, c.base_url.clone(), c.model.clone())
+    } else {
+        let own = load_own(node);
+        let o = own.iter().find(|o| o.id == p.profile).expect("내 프로필");
+        (o.api, o.base_url.clone(), o.model.clone())
+    };
     let system = system_prompt(
         p.target.trim(),
         p.source.as_deref().map(str::trim).filter(|s| !s.is_empty()),
         p.channel.is_none(),
     );
-    let key = cache_key(
-        &cache_id(o.api, &o.base_url, &o.model, &system),
-        &p.texts[0],
-    );
+    let key = cache_key(&cache_id(api, &base_url, &model, &system), &p.texts[0]);
     let row = CachedTranslation {
         text: translated.into(),
         source: Some("English".into()),
@@ -1067,6 +1428,7 @@ async fn call(node: &Node, ep: &Endpoint, system: &str, user: &str) -> Result<St
     let v = send(node, "POST", &url, headers, body.to_string().as_bytes()).await?;
     let text = response_text(ep.api, &v);
     if text.trim().is_empty() {
+        warn!("AI API가 빈 답을 보냄");
         return Err(RpcError::network("AI API가 빈 답을 보냈습니다"));
     }
     Ok(text)
@@ -1094,11 +1456,19 @@ async fn send(
     }
     let (status, resp) = match sent {
         Ok(Some(r)) => r,
-        Ok(None) => return Err(RpcError::network("AI API에 연결하지 못했습니다")),
-        Err(_) => return Err(RpcError::network("AI API 응답이 너무 늦습니다")),
+        Ok(None) => {
+            warn!("AI API에 연결하지 못함");
+            return Err(RpcError::network("AI API에 연결하지 못했습니다"));
+        }
+        Err(_) => {
+            warn!("AI API 응답이 늦음");
+            return Err(RpcError::network("AI API 응답이 너무 늦습니다"));
+        }
     };
     let v: Value = serde_json::from_slice(&resp).unwrap_or(Value::Null);
     if !(200..300).contains(&status) {
+        // 공급자 문구는 남기지 않습니다(키 일부를 되돌려 주는 공급자가 있음). 상태와 오류 종류 이름만.
+        warn!(status, kind = error_kind(&v), "AI API가 오류로 답함");
         return Err(RpcError::network(format!(
             "AI API 오류 {status}: {}",
             error_message(&v, &resp)
@@ -1185,6 +1555,22 @@ pub(crate) async fn models(node: &Node, p: AiModelsParams) -> Result<Vec<String>
         return Err(RpcError::network("AI API가 모델 목록을 주지 않았습니다"));
     }
     Ok(list)
+}
+
+/// 로그용 오류 종류 이름(Gemini `error.status`, OpenAI `error.code`, Anthropic·OpenAI `error.type`). 영문·숫자·`_.-`로 된
+/// 64자 이하만 돌려줍니다(자유 문구는 로그에 남기지 않음).
+fn error_kind(v: &Value) -> &str {
+    let e = &v["error"];
+    [&e["status"], &e["code"], &e["type"]]
+        .into_iter()
+        .filter_map(Value::as_str)
+        .find(|s| {
+            !s.is_empty()
+                && s.len() <= 64
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+        })
+        .unwrap_or("")
 }
 
 /// 오류 응답의 사람이 읽을 문구(앞 300자).

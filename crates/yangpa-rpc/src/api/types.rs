@@ -289,6 +289,9 @@ pub struct ChannelView {
     /// 끝 기준, 열면 받아 옴).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_new: bool,
+    /// 새로 볼 수 있게 된 채널에 들어가 미뤄 둔 지난 기록을 받는 중(protocol.md "따라잡기").
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub history_syncing: bool,
 }
 
 /// 내 AI API 프로필(`ai.profiles`). 키는 돌려주지 않고 저장했는지만 알립니다.
@@ -624,6 +627,13 @@ pub struct ChannelTopics {
     pub enabled: bool,
 }
 
+/// `net.crew_door` 결과.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct CrewDoor {
+    /// 이 기기가 멤버인 크루의 문 칸을 띄워, 링크를 만든 기기가 꺼져 있어도 초대 가입을 받아 줌(기본 켬).
+    pub enabled: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileCircuits {
     /// 큰 첨부를 Tor로 주고받을 때 파일 전용 회로를 씀(`count`가 1 이상, 기본 꺼짐).
@@ -906,6 +916,24 @@ pub enum DeviceLinkStatus {
     Expired,
     /// 승인은 됐지만 받은 묶음이 링크와 맞지 않거나 저장하지 못함.
     Failed,
+}
+
+/// 연결된 기기의 첫 동기화가 지금 받는 것(`device.sync_progress`). 이 순서로 끝납니다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncStep {
+    /// 내 다른 기기에 닿는 중.
+    Connect,
+    /// 크루·친구 목록과 그 상태(`done`/`total`: 상태가 선 공간).
+    Spaces,
+    /// 채팅 기록과 연결 전 글을 열 키(공간마다 내 기기와 한 번 다 맞추면 `done`).
+    History,
+    /// 내 프로필 사진과 친구 프로필 사진.
+    Profiles,
+    /// 크루 사진.
+    Icons,
+    /// 다 받았고 더 오는 것이 없는지 잠깐 봄.
+    Finishing,
 }
 
 /// QR 코드: `size`×`size` 칸, `modules`는 위 줄부터 칸마다 `1`(검정)·`0`(흰색).
@@ -1555,6 +1583,7 @@ mod tests {
             volatile_cap: None,
             volatile_full: false,
             has_new: false,
+            history_syncing: false,
         };
         let mut v = serde_json::to_value(&c).unwrap();
         assert_eq!(v["settings"]["kind"], "forum");

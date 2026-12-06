@@ -45,6 +45,13 @@
     },
     {
       "destructive": "no",
+      "human_only": true,
+      "name": "diag.log_export",
+      "scope": "owner",
+      "space": "global"
+    },
+    {
+      "destructive": "no",
       "human_only": false,
       "name": "identity.create",
       "scope": "owner",
@@ -1256,6 +1263,20 @@
     },
     {
       "destructive": "no",
+      "human_only": false,
+      "name": "net.crew_door",
+      "scope": "read",
+      "space": "global"
+    },
+    {
+      "destructive": "no",
+      "human_only": true,
+      "name": "net.set_crew_door",
+      "scope": "settings",
+      "space": "global"
+    },
+    {
+      "destructive": "no",
       "human_only": true,
       "name": "net.bridges",
       "scope": "read",
@@ -1408,6 +1429,7 @@
     "device.link_request",
     "device.link_result",
     "device.synced",
+    "device.sync_progress",
     "supporter.updated",
     "subrole.updated",
     "update.progress",

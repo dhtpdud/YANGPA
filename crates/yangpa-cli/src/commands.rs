@@ -2510,6 +2510,7 @@ fn hide_volatile(n: Notification) -> Notification {
             channel,
             message: message.redacted(),
             notify: NotifyView {
+                history: false,
                 title: notify.title,
                 body: None,
                 sender: None,
@@ -2612,6 +2613,7 @@ mod tests {
             channel: ChannelId([2; 16]),
             message: m,
             notify: NotifyView {
+                history: false,
                 title: "t".into(),
                 body: Some("비밀".into()),
                 sender: None,

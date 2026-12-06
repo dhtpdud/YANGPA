@@ -17,7 +17,9 @@ use yangpa_core::model::{
     SpaceKind,
 };
 use yangpa_core::time::Timestamp;
-use yangpa_core::wire::{AiTranslateAsk, LamportRange, WireErrorCode, YpRequest, YpResponse};
+use yangpa_core::wire::{
+    AiTranslateAsk, LamportRange, SocialRequest, WireErrorCode, YpRequest, YpResponse,
+};
 use yangpa_daemon::CallCtx;
 use yangpa_daemon::testkit;
 use yangpa_rpc::api::{
@@ -29,17 +31,19 @@ use yangpa_rpc::api::{
     CrewConvertRequestParams, CrewCreateParams, CrewUpdateParams, EmojiCreateParams,
     EmojiDeleteParams, ForumCreatePostParams, ForumFeaturedParams, ForumListPostsParams,
     ForumPostParams, ForumPostView, ForumSort, ForumUpdatePostParams, InviteCreateParams,
-    InviteJoinStatus, InviteRevokeParams, MarkReadParams, MemberKickParams, MemberSetRolesParams,
-    MessageEditParams, MessageRefParams, MessageSendParams, RoleCreateParams, RoleUpdateParams,
-    SortOrder, SpaceChannelParams, SpaceParams, TagMatch, TransferOwnershipParams, UrlParams, m,
+    InviteJoinStatus, InviteRevokeParams, MarkReadParams, MemberBanParams, MemberKickParams,
+    MemberSetRolesParams, MessageEditParams, MessageRefParams, MessageSendParams, RoleCreateParams,
+    RoleUpdateParams, SortOrder, SpaceChannelParams, SpaceParams, TagMatch,
+    TransferOwnershipParams, UrlParams, m,
 };
 use yangpa_rpc::api::{ConnectionMode, TrustSetSpaceParams, TrustSetUserParams, UserParams};
+use yangpa_rpc::api::{CrewDoorParams, CrewServersParams, CrewUseServersParams};
 use yangpa_rpc::api::{CrewOnboardingLangParams, CrewOnboardingParams, CrewOnboardingPickParams};
-use yangpa_rpc::api::{CrewServersParams, CrewUseServersParams};
 use yangpa_rpc::api::{Empty, FileCircuitsParams, MessageListParams};
 use yangpa_rpc::api::{Method, Notification, Scope};
 use yangpa_rpc::jsonrpc::{
-    ERR_CONFIRMATION_REQUIRED, ERR_CONFLICT, ERR_FORBIDDEN, ERR_INVALID_INPUT, ERR_NOT_FOUND,
+    ERR_CONFIRMATION_REQUIRED, ERR_CONFLICT, ERR_FORBIDDEN, ERR_INVALID_INPUT, ERR_NETWORK,
+    ERR_NOT_FOUND,
 };
 use yangpa_rpc::{AuthInfo, RpcError};
 
@@ -123,8 +127,34 @@ async fn wait_member(n: &TestNode, space: SpaceId, user: UserId, present: bool) 
 async fn join(gateway: &TestNode, joiner: &TestNode, space: SpaceId) -> InviteJoinStatus {
     connect_both(gateway, joiner).await;
     let url = invite(gateway, space, None, None).await;
+    let door = InviteLink::parse_door(&url).is_some();
+    // 첫 초대가 놓은 문은 칸이 뜨기 전일 수 있습니다(Tor에서 새 onion이 뜨기를 기다리는 것과 같음).
+    if door {
+        eventually("문이 열림", || async {
+            testkit::door_link_reachable(&url).then_some(())
+        })
+        .await;
+    }
     let r = joiner.ok::<m::InviteJoin>(UrlParams { url }).await;
     assert_eq!(r.space, space);
+    // 문은 칸을 띄운 멤버 누구든 받아 줍니다(같은 칸이면 나중에 띄운 멤버, 아니면 먼저 답한 칸). 확정 기기가 아닌 멤버가
+    // 받았으면 확정 기기의 키 갱신을 기다리는 Pending이 맞으므로, 가입이 끝나기를 기다려 그 경우인지 확인합니다.
+    if door && r.status == InviteJoinStatus::Pending {
+        wait_joined(joiner, space).await;
+        let st = testkit::space_state(&joiner.node, &space).expect("상태");
+        let by = testkit::stream_events(&joiner.node, &space, StreamId::Space)
+            .expect("이벤트")
+            .into_iter()
+            .filter(|e| e.header.kind == EventKind::MemberJoin)
+            .max_by_key(|e| e.header.lamport)
+            .map(|e| e.header.author);
+        assert_ne!(
+            by,
+            Some(st.committer),
+            "확정 기기가 받아 준 문 가입이 Pending"
+        );
+        return InviteJoinStatus::Joined;
+    }
     r.status
 }
 
@@ -202,7 +232,7 @@ async fn wait_roles(n: &TestNode, space: SpaceId, user: UserId, roles: &[RoleId]
     .await;
 }
 
-fn channel_params(space: SpaceId, name: &str, kind: ChannelKind) -> ChannelCreateParams {
+pub(crate) fn channel_params(space: SpaceId, name: &str, kind: ChannelKind) -> ChannelCreateParams {
     ChannelCreateParams {
         space,
         name: name.into(),
@@ -452,10 +482,12 @@ async fn wait_role_known(n: &TestNode, space: SpaceId, role: RoleId) {
 
 // ───────────── 3. 추방 ─────────────
 
+/// 쫓겨난 크루를 지우지 않게 고친 클라이언트(`keep_removed_crews`)라도 추방 뒤 기록은 읽지 못합니다.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn kicked_member_cannot_read_new_messages_and_is_refused() {
     let cl = Cluster::new();
-    let (a, b, c, space, channel) = three_member_crew(&cl).await;
+    let keep = |c: &mut yangpa_daemon::NodeConfig| c.keep_removed_crews = true;
+    let (a, b, c, space, channel) = three_member_crew_with(&cl, keep).await;
     let c_dev = testkit::device_id(&c.node).unwrap();
     let old = a.send(space, channel, "추방 전").await;
     for n in [&b, &c] {
@@ -527,6 +559,181 @@ async fn kicked_member_cannot_read_new_messages_and_is_refused() {
     assert_eq!(code(r), ERR_FORBIDDEN);
     c.ok::<m::CrewLeave>(SpaceParams { space }).await;
     assert!(!testkit::known_spaces(&c.node).contains(&space));
+}
+
+/// 쫓겨난 기기가 쫓겨난 것을 알고 크루 문 칸을 내릴 때까지. 크루를 지웠거나(기본), 남겨 둔 상태가 멤버가 아니면 됩니다.
+async fn learns_removal(c: &TestNode, space: SpaceId) {
+    eventually(
+        "쫓겨난 C가 쫓겨난 것을 알고 문을 내림",
+        || async {
+            let gone =
+                testkit::space_state(&c.node, &space).is_none_or(|st| !st.is_member(&c.user()));
+            (gone && testkit::door_hosting(&c.node) == 0).then_some(())
+        },
+    )
+    .await;
+}
+
+/// 쫓겨난 기기에서 크루가 지워질 때까지.
+async fn wait_purged(c: &TestNode, space: SpaceId) {
+    eventually("쫓겨난 C가 크루를 지움", || async {
+        (!testkit::known_spaces(&c.node).contains(&space)).then_some(())
+    })
+    .await;
+}
+
+/// 추방한 쪽(`by`)이 가진 추방 뒤 이벤트(새 크루 키·문·채널 등)가 쫓겨난 기기(`c`)에 하나도 없는지.
+async fn nothing_after_kick_reached(by: &TestNode, c: &TestNode, space: SpaceId) {
+    let later = eventually("추방 뒤 이벤트가 생김", || async {
+        let evs = testkit::stream_events(&by.node, &space, StreamId::Space).ok()?;
+        let kick = evs
+            .iter()
+            .filter(|e| e.header.kind == EventKind::MemberKick)
+            .map(|e| e.header.lamport)
+            .max()?;
+        let later: Vec<_> = evs
+            .into_iter()
+            .filter(|e| e.header.lamport > kick)
+            .collect();
+        (!later.is_empty()).then_some(later)
+    })
+    .await;
+    for e in later {
+        assert!(
+            testkit::get_event(&c.node, &e.id()).unwrap().is_none(),
+            "추방 뒤 이벤트({:?})가 쫓겨난 기기에 감",
+            e.header.kind
+        );
+    }
+}
+
+/// 추방 순간 꺼져 있던 기기: 다시 켜져 멤버 기기에 인증을 걸면 거절한 멤버가 추방과 빠진 조상을 보내 줘, 쫓겨난 것을
+/// 알고 크루 문 칸을 내립니다. 추방 뒤의 크루 기록은 받지 않습니다. 추방 뒤에 다시 못 들어오게 낸 밴은 조상에 추방 뒤
+/// 기록(채널)이 있어 보내지 않습니다. 받은 것을 보려고 C는 쫓겨난 크루를 남겨 두다가, 지우는 빌드로 다시 켜면 지웁니다
+/// (지우기 전 빌드가 남긴 크루, 2026-12-07 신고).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn device_offline_at_the_kick_learns_it_when_back() {
+    let cl = Cluster::new();
+    let door_keep = |c: &mut yangpa_daemon::NodeConfig| {
+        c.door_loopback = true;
+        c.keep_removed_crews = true;
+    };
+    let (a, b, mut c, space, _) = three_member_crew_with(&cl, door_keep).await;
+    eventually("C가 문을 띄움", || async {
+        (testkit::door_hosting(&c.node) > 0).then_some(())
+    })
+    .await;
+    c.shutdown().await;
+    a.ok::<m::MemberKick>(MemberKickParams {
+        space,
+        user: c.user(),
+        reason: None,
+    })
+    .await;
+    wait_member(&b, space, c.user(), false).await;
+    let later = a
+        .ok::<m::ChannelCreate>(channel_params(space, "추방 뒤 채널", ChannelKind::Text))
+        .await
+        .channel;
+    wait_channel(&b, space, later).await;
+    a.ok::<m::MemberBan>(MemberBanParams {
+        space,
+        user: c.user(),
+        reason: None,
+        delete_recent: false,
+    })
+    .await;
+    eventually("B가 밴을 받음", || async {
+        testkit::space_state(&b.node, &space)?
+            .bans
+            .contains_key(&c.user())
+            .then_some(())
+    })
+    .await;
+
+    c.start_again().await;
+    connect_both(&c, &a).await;
+    learns_removal(&c, space).await;
+    let st = testkit::space_state(&c.node, &space).unwrap();
+    assert!(!st.channels.contains_key(&later), "추방 뒤 상태를 받음");
+    nothing_after_kick_reached(&a, &c, space).await;
+
+    c.restart_with(|c| c.door_loopback = true).await;
+    wait_purged(&c, space).await;
+}
+
+/// 추방의 부모가 빠진 기기: B가 방금 받은 추방 권한(C는 모름)으로 C를 추방하면, C만으로는 그 추방을 거부하고 쫓겨난
+/// 뒤라 따라잡기도 거절됩니다. B가 추방과 함께 C에게 없는 조상(권한을 준 이벤트)을 보내 C가 쫓겨난 것을 압니다.
+/// 받은 것을 보려고 C는 쫓겨난 크루를 남겨 둡니다.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn device_missing_the_kicks_parents_learns_it() {
+    let cl = Cluster::new();
+    let door_keep = |c: &mut yangpa_daemon::NodeConfig| {
+        c.door_loopback = true;
+        c.keep_removed_crews = true;
+    };
+    let (a, b, c, space, _) = three_member_crew_with(&cl, door_keep).await;
+    eventually("C가 문을 띄움", || async {
+        (testkit::door_hosting(&c.node) > 0).then_some(())
+    })
+    .await;
+    // A가 B에게 추방 권한을 주되 B에게만 넘깁니다(C에게는 전파하지 않음).
+    let role = yangpa_core::model::Role {
+        id: RoleId::random(),
+        name: "관리".into(),
+        color: 0,
+        rank: 5,
+        permissions: Permissions::KICK_MEMBERS,
+        automation: false,
+    };
+    let id = role.id;
+    let created =
+        testkit::publish_state_unpropagated(&a.node, space, None, EventBody::RoleCreate { role })
+            .await
+            .unwrap();
+    let granted = testkit::publish_state_unpropagated(
+        &a.node,
+        space,
+        None,
+        EventBody::MemberUpdate {
+            user: b.user(),
+            roles: vec![id],
+            nickname: None,
+        },
+    )
+    .await
+    .unwrap();
+    testkit::ingest_from(&b.node, space, vec![created, granted.clone()], a.peer())
+        .await
+        .unwrap();
+    eventually("B가 추방 권한을 받음", || async {
+        let st = testkit::space_state(&b.node, &space)?;
+        st.base_permissions(&b.user())
+            .contains(Permissions::KICK_MEMBERS)
+            .then_some(())
+    })
+    .await;
+    assert!(
+        testkit::get_event(&c.node, &granted.id())
+            .unwrap()
+            .is_none()
+    );
+
+    b.ok::<m::MemberKick>(MemberKickParams {
+        space,
+        user: c.user(),
+        reason: None,
+    })
+    .await;
+    wait_member(&a, space, c.user(), false).await;
+    learns_removal(&c, space).await;
+    assert!(
+        testkit::get_event(&c.node, &granted.id())
+            .unwrap()
+            .is_some(),
+        "추방의 빠진 조상을 받지 못함"
+    );
+    nothing_after_kick_reached(&b, &c, space).await;
 }
 
 // ───────────── 4. 비공개 채널 역할 더하기·빼기 ─────────────
@@ -603,6 +810,112 @@ async fn private_channel_follows_role_add_and_remove() {
     wait_roles(&b, space, b.user(), &[]).await;
     let chans = b.ok::<m::ChannelList>(SpaceParams { space }).await;
     assert!(chans.iter().all(|ch| ch.channel != secret));
+}
+
+/// 따라잡기를 한 바퀴 더 돌린 뒤까지 기다립니다(받지 않아야 할 것을 정말 받지 않는지 보려고).
+async fn catch_up_once(n: &TestNode, space: SpaceId, from: &TestNode) {
+    testkit::spawn_catch_up(&n.node, space, from.peer());
+    eventually("따라잡기가 끝남", || async {
+        testkit::catch_up_idle(&n.node).then_some(())
+    })
+    .await;
+}
+
+/// 역할을 받아 새로 볼 수 있게 된 채널의 지난 기록은 그 채널에 들어갈 때(`channel.mark_read`) 받습니다. 그 전에도 볼 수
+/// 있게 된 뒤에 쓴 글은 받고, 받는 동안 켜진 채널 표시(`history_syncing`)는 끝나면 꺼집니다.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn newly_visible_channel_history_waits_until_opened() {
+    let cl = Cluster::new();
+    let (a, b, _c, space, _) = three_member_crew(&cl).await;
+    let role = create_role(&a, space, "비밀", &[], 5).await;
+    let mut p = channel_params(space, "비밀방", ChannelKind::Text);
+    p.private_roles = Some(vec![role]);
+    p.history = Some(HistoryVisibility::Public);
+    let secret = a.ok::<m::ChannelCreate>(p).await.channel;
+    eventually("A가 비공개 채널 그룹을 만듦", || async {
+        testkit::channel_key_seq(&a.node, &space, secret)
+    })
+    .await;
+    let old = a.send(space, secret, "역할 전 비밀").await;
+    wait_channel(&b, space, secret).await;
+
+    set_roles(&a, space, b.user(), vec![role]).await;
+    eventually("B가 채널 그룹에 들어감", || async {
+        testkit::channel_key_seq(&b.node, &space, secret)
+    })
+    .await;
+    let mut b_rx = b.subscribe();
+    let new = a.send(space, secret, "역할 뒤 비밀").await;
+    // 새 글은 들어가지 않아도 오고 알림도 울립니다.
+    let fresh = next_notification(&mut b_rx, "B의 역할 뒤 글 알림", |n| match n {
+        Notification::MessageNew {
+            message, notify, ..
+        } if message.id == new => Some(notify.history),
+        _ => None,
+    })
+    .await;
+    assert!(!fresh, "새 글을 지난 기록으로 표시함");
+    catch_up_once(&b, space, &a).await;
+    assert!(
+        testkit::message_text(&b.node, &old).is_none(),
+        "들어가기 전에 지난 기록을 받음"
+    );
+
+    let mut b_rx = b.subscribe();
+    b.ok::<m::ChannelMarkRead>(MarkReadParams {
+        space,
+        channel: secret,
+        event: None,
+    })
+    .await;
+    // 들어간 뒤 받은 지난 기록은 알림·안 읽음을 올리지 않게 표시됩니다.
+    let past = next_notification(
+        &mut b_rx,
+        "B가 들어간 뒤 지난 기록을 받음",
+        |n| match n {
+            Notification::MessageNew {
+                message, notify, ..
+            } if message.id == old => Some(notify.history),
+            _ => None,
+        },
+    )
+    .await;
+    assert!(past, "지난 기록이 알림으로 표시됨");
+    eventually("받기 표시가 꺼짐", || async {
+        let chans = b.ok::<m::ChannelList>(SpaceParams { space }).await;
+        chans
+            .iter()
+            .any(|ch| ch.channel == secret && !ch.history_syncing)
+            .then_some(())
+    })
+    .await;
+}
+
+/// 크루에 처음 들어온 기기도 같습니다: 가입 전 공개 기록은 그 채널을 읽을 때(`message.list`, CLI·MCP도) 받습니다.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn joiner_gets_channel_history_when_reading() {
+    let cl = Cluster::new();
+    let a = cl.node("a").await;
+    let b = cl.node("b").await;
+    let space = create_crew(&a, "양파 크루").await;
+    let mut p = channel_params(space, "공개방", ChannelKind::Text);
+    p.history = Some(HistoryVisibility::Public);
+    let open = a.ok::<m::ChannelCreate>(p).await.channel;
+    let old = a.send(space, open, "가입 전 글").await;
+    assert_eq!(join(&a, &b, space).await, InviteJoinStatus::Joined);
+    wait_joined(&b, space).await;
+    wait_channel(&b, space, open).await;
+    let new = a.send(space, open, "가입 뒤 글").await;
+    eventually("B가 가입 뒤 글을 받음", || async {
+        testkit::message_text(&b.node, &new).map(drop)
+    })
+    .await;
+    catch_up_once(&b, space, &a).await;
+    assert!(
+        testkit::message_text(&b.node, &old).is_none(),
+        "읽기 전에 가입 전 기록을 받음"
+    );
+    sees_text(&b, space, open, "가입 전 글").await;
 }
 
 // ───────────── 4-0. gossip 이웃 ─────────────
@@ -2826,6 +3139,203 @@ async fn invite_expiry_max_uses_and_revoke_are_enforced() {
     wait_same_crew_key(&[&a, &b, &c], space).await;
 }
 
+/// 링크를 만든 기기가 꺼져 있으면 원인과 할 일을 적은 고정 문구(화면 번역 키)로 실패하고 대기 기록을 남기지 않습니다.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn invite_join_says_the_link_maker_is_off() {
+    let cl = Cluster::new();
+    let a = cl.node("a").await;
+    let c = cl.node("c").await;
+    let space = create_crew(&a, "초대 크루").await;
+    connect_both(&a, &c).await;
+    let url = invite(&a, space, None, None).await;
+    a.shutdown().await;
+    let e = c
+        .call::<m::InviteJoin>(UrlParams { url })
+        .await
+        .expect_err("꺼진 기기의 링크");
+    assert_eq!(e.code, ERR_NETWORK);
+    assert!(
+        e.message
+            .starts_with("초대 링크를 만든 기기에 닿지 못했습니다."),
+        "{}",
+        e.message
+    );
+    assert!(!testkit::is_pending_join(&c.node, &space));
+}
+
+/// 크루 문(같은 프로세스 이음): 초대 링크는 문 링크로 나가고, 링크를 만든 기기(A)가 꺼져 있어도 온라인 멤버(B)가 띄운
+/// 문 칸에서 C가 봉인된 링크를 받아 B에게 가입합니다. B는 토큰을 모르고 봉인과 가입 증명 확인만 합니다. 확정
+/// 기기(A)가 돌아오면 가입이 끝납니다.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn crew_door_lets_an_online_member_take_the_join() {
+    let cl = Cluster::new();
+    let door = |c: &mut yangpa_daemon::NodeConfig| c.door_loopback = true;
+    let mut a = cl.node_with("a", door).await;
+    let b = cl.node_with("b", door).await;
+    let c = cl.node_with("c", door).await;
+    let space = create_crew(&a, "문 크루").await;
+    // 첫 초대가 문을 놓고, A가 그 문의 칸을 띄웁니다.
+    let first = invite(&a, space, None, None).await;
+    assert!(InviteLink::parse_door(&first).is_some(), "문 링크: {first}");
+    assert!(first.len() < 120, "링크 길이 {}", first.len());
+    eventually("A가 문을 띄움", || async {
+        (testkit::door_hosting(&a.node) > 0 && testkit::door_link_reachable(&first)).then_some(())
+    })
+    .await;
+    // 만든 기기가 켜져 있으면 그 기기의 문으로 들어옵니다.
+    assert_eq!(join(&a, &b, space).await, InviteJoinStatus::Joined);
+    meet(&a, &b, space).await;
+
+    let url = invite(&a, space, None, None).await;
+    eventually("B가 문과 봉인을 받고 문을 띄움", || async {
+        let st = testkit::space_state(&b.node, &space)?;
+        (st.door.is_some() && st.invite_seals.len() >= 3 && testkit::door_hosting(&b.node) > 0)
+            .then_some(())
+    })
+    .await;
+    a.shutdown().await;
+    eventually("A가 꺼진 뒤에도 문이 열림", || async {
+        testkit::door_link_reachable(&url).then_some(())
+    })
+    .await;
+    connect_both(&b, &c).await;
+    let r = c.ok::<m::InviteJoin>(UrlParams { url }).await;
+    assert_eq!(r.space, space);
+    // 확정 기기(A)가 꺼져 있어 C는 가입 키 묶음을 기다립니다.
+    assert_eq!(r.status, InviteJoinStatus::Pending);
+    wait_member(&b, space, c.user(), true).await;
+
+    a.start_again().await;
+    connect_both(&a, &b).await;
+    connect_both(&a, &c).await;
+    wait_joined(&c, space).await;
+    wait_same_crew_key(&[&a, &b, &c], space).await;
+}
+
+/// 추방 뒤 문 교체: 추방한 기기(A)는 그 사람을 뺀 크루 키 갱신이 적용된 뒤 새 문을 놓아, 쫓겨난 C는 새 문 시드를
+/// 읽지 못합니다(크루를 지우지 않게 고친 C라도). 추방 전에 A가 만든 링크는 A가 옛 문의 칸을 띄워 계속 열립니다.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn crew_door_is_replaced_after_a_kick() {
+    let cl = Cluster::new();
+    let door = |c: &mut yangpa_daemon::NodeConfig| {
+        c.door_loopback = true;
+        c.keep_removed_crews = true;
+    };
+    let (a, b, c, space, _) = three_member_crew_with(&cl, door).await;
+    // 이 시험은 만든 기기(A)의 옛 문 칸만 봅니다(B가 띄우는 옛 문은 다음 시험).
+    b.ok::<m::NetSetCrewDoor>(CrewDoorParams { enabled: false })
+        .await;
+    let old_link = invite(&a, space, None, None).await;
+    assert!(InviteLink::parse_door(&old_link).is_some());
+    let old_door = testkit::space_state(&a.node, &space)
+        .and_then(|s| s.door.clone())
+        .expect("문");
+    a.ok::<m::MemberKick>(MemberKickParams {
+        space,
+        user: c.user(),
+        reason: None,
+    })
+    .await;
+    let new_door = eventually("A가 문을 바꾸고 B가 받음", || async {
+        let d = testkit::space_state(&b.node, &space)?.door.clone()?;
+        (d != old_door).then_some(d)
+    })
+    .await;
+    let c_door = testkit::space_state(&c.node, &space).and_then(|s| s.door.clone());
+    assert_ne!(c_door, Some(new_door), "쫓겨난 노드가 새 문 시드를 읽음");
+
+    let d = cl.node_with("d", door).await;
+    connect_both(&a, &d).await;
+    eventually("A가 옛 문의 칸도 띄움", || async {
+        testkit::door_link_reachable(&old_link).then_some(())
+    })
+    .await;
+    let r = d.ok::<m::InviteJoin>(UrlParams { url: old_link }).await;
+    assert_eq!(r.space, space);
+    assert_eq!(r.status, InviteJoinStatus::Joined);
+}
+
+/// 추방 뒤 문이 바뀌고 링크를 만든 기기(A)가 꺼져도, 교체를 받은 멤버(B)가 옛 문을 기억해 그 칸을 띄우므로 추방 전
+/// 링크로 들어옵니다(2026-12-06 신고: 밴 뒤 만든 기기가 꺼지자 폰이 켜져 있는데도 옛 링크로 가입하지 못함).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn crew_door_old_link_opens_through_a_member_after_a_kick() {
+    let cl = Cluster::new();
+    let door = |c: &mut yangpa_daemon::NodeConfig| c.door_loopback = true;
+    let (a, b, c, space, _) = three_member_crew_with(&cl, door).await;
+    let old_link = invite(&a, space, None, None).await;
+    let old_door = testkit::space_state(&a.node, &space)
+        .and_then(|s| s.door.clone())
+        .expect("문");
+    // B·C의 가입 초대와 이 링크의 봉인. 추방 알림은 A가 인증한 C 기기에만 가고, C가 그 부모(이 봉인)를 아직 못 받았으면
+    // 쫓겨난 뒤에는 따라잡기가 거절돼 알림을 적용하지 못합니다. 그러면 C가 옛 문 칸을 계속 띄워 D가 그 칸으로 갈 수 있습니다.
+    for n in [&b, &c] {
+        eventually("봉인을 받음", || async {
+            (testkit::space_state(&n.node, &space)?.invite_seals.len() >= 3).then_some(())
+        })
+        .await;
+    }
+    meet(&a, &c, space).await;
+    a.ok::<m::MemberKick>(MemberKickParams {
+        space,
+        user: c.user(),
+        reason: None,
+    })
+    .await;
+    eventually("B가 바뀐 문을 받음", || async {
+        let d = testkit::space_state(&b.node, &space)?.door.clone()?;
+        (d != old_door).then_some(())
+    })
+    .await;
+    learns_removal(&c, space).await;
+    a.shutdown().await;
+
+    let d = cl.node_with("d", door).await;
+    connect_both(&b, &d).await;
+    eventually("A가 꺼져도 B가 옛 문의 칸을 띄움", || async {
+        testkit::door_link_reachable(&old_link).then_some(())
+    })
+    .await;
+    let r = d.ok::<m::InviteJoin>(UrlParams { url: old_link }).await;
+    assert_eq!(r.space, space);
+    // 확정 기기(A)가 꺼져 있어 D는 가입 키 묶음을 기다립니다.
+    assert_eq!(r.status, InviteJoinStatus::Pending);
+    wait_member(&b, space, d.user(), true).await;
+}
+
+/// 문 링크도 폐기하면 봉인이 빠져 문이 내주지 않고, 만료·폐기 오류로 실패합니다.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn crew_door_refuses_a_revoked_link() {
+    let cl = Cluster::new();
+    let door = |c: &mut yangpa_daemon::NodeConfig| c.door_loopback = true;
+    let a = cl.node_with("a", door).await;
+    let c = cl.node_with("c", door).await;
+    let space = create_crew(&a, "문 크루").await;
+    let url = invite(&a, space, None, None).await;
+    eventually("A가 문을 띄움", || async {
+        testkit::door_link_reachable(&url).then_some(())
+    })
+    .await;
+    let token_hash = a
+        .ok::<m::InviteList>(SpaceParams { space })
+        .await
+        .into_iter()
+        .next()
+        .expect("초대")
+        .token_hash;
+    a.ok::<m::InviteRevoke>(InviteRevokeParams { space, token_hash })
+        .await;
+    let e = c
+        .call::<m::InviteJoin>(UrlParams { url })
+        .await
+        .expect_err("폐기된 링크");
+    assert!(
+        e.message.contains("만료됐거나 폐기됐습니다"),
+        "{}",
+        e.message
+    );
+    assert!(!testkit::is_pending_join(&c.node, &space));
+}
+
 // ───────────── 11. 커밋 확정 노드가 꺼졌을 때 ─────────────
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -4095,6 +4605,114 @@ async fn crew_ai_profile_translates_on_the_holder_only_for_role_members() {
     .await;
 }
 
+/// 크루 AI 프로필을 내준 기기가 꺼져 있어도 같은 계정의 다른 기기가 받아 둔 키로 멤버의 번역 부탁에 답합니다. 키는
+/// 그 계정의 활성 기기끼리만 주고받고(다른 사용자가 보낸 키 묶음은 거절), 받은 기기를 다시 켜도 남습니다.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn crew_ai_profile_is_served_by_the_holders_other_device() {
+    let cl = Cluster::new();
+    let (a, b, c, space, _) = three_member_crew(&cl).await;
+    let mut a2 = common::linked(&cl, &a, "a2", |_| {}).await;
+    let d2 = testkit::device_id(&a2.node).expect("기기 ID");
+    common::wait_own_device(&a, d2).await;
+    wait_member(&a2, space, b.user(), true).await;
+    eventually("B가 A2를 앎", || async {
+        testkit::device_list(&b.node, &a.user())?
+            .contains_active(&d2)
+            .then_some(())
+    })
+    .await;
+
+    let prof = a
+        .ok::<m::AiSaveProfile>(ai_save(
+            "Claude",
+            "https://api.example.com",
+            Some("sk-test-123"),
+        ))
+        .await;
+    a.ok::<m::CrewSetAiProfiles>(CrewAiProfilesParams {
+        space,
+        profiles: vec![CrewAiProfileInput {
+            id: prof.id.clone(),
+            roles: vec![RoleId::EVERYONE],
+        }],
+    })
+    .await;
+    // 내준 뒤 인증된 A2에게 바로 가고, 그때 연결이 없었으면 다음 인증 때 갑니다.
+    eventually("A2가 크루 AI 키를 받음", || async {
+        if testkit::ai_stored_crew_keys(&a2.node) == vec![(space, prof.id.clone())] {
+            return Some(());
+        }
+        let _ = testkit::reauth(&a2.node, a.peer()).await;
+        None
+    })
+    .await;
+    // 다른 사용자(B·C)에게는 가지 않고, A2를 다시 켜도 남습니다(내 계정이 내준 프로필의 키).
+    assert!(testkit::ai_stored_crew_keys(&b.node).is_empty());
+    assert!(testkit::ai_stored_crew_keys(&c.node).is_empty());
+    a2.restart().await;
+    assert_eq!(
+        testkit::ai_stored_crew_keys(&a2.node),
+        vec![(space, prof.id.clone())]
+    );
+    // 받은 키가 상태의 지금 판이라 A2가 캐시 없이도 공급자에게 물을 수 있습니다.
+    assert!(testkit::ai_has_current_crew_key(&a2.node, space, &prof.id));
+    assert!(!testkit::ai_has_current_crew_key(&b.node, space, &prof.id));
+
+    // 키가 있어도 A2는 연결된 A에게 먼저 물어 A의 캐시로 답받습니다(같은 글에 요금이 두 번 나가지 않게). A2 캐시는
+    // 비어 있어, A에게 묻지 않았다면 공급자에게 갔을 것입니다.
+    let tr = AiTranslateParams {
+        profile: prof.id.clone(),
+        crew: true,
+        space: Some(space),
+        channel: None,
+        source: None,
+        target: "한국어".into(),
+        texts: vec!["hello".into()],
+    };
+    testkit::ai_cache_seed(&a.node, &tr, "안녕");
+    eventually("A2가 A와 인증됨", || async {
+        testkit::authenticate(&a2.node, a.peer()).await.ok()
+    })
+    .await;
+    let got = a2.ok::<m::AiTranslate>(tr.clone()).await;
+    assert_eq!(got.items[0].text, "안녕");
+
+    // 내 기기가 아닌 C가 보낸 키 묶음은 거절합니다.
+    let r = eventually("A2가 C에게 답함", || async {
+        testkit::reauth(&c.node, a2.peer()).await.ok()?;
+        testkit::net_request(
+            &c.node,
+            a2.peer(),
+            YpRequest::Social(SocialRequest::AiKeys {
+                sealed: vec![1, 2, 3],
+            }),
+        )
+        .await
+        .ok()
+    })
+    .await;
+    assert!(
+        matches!(
+            r,
+            YpResponse::Error {
+                code: WireErrorCode::Forbidden,
+                ..
+            }
+        ),
+        "{r:?}"
+    );
+
+    // A를 끄면 B는 A2에게 부탁해 결과를 받습니다(A2가 캐시에서 답해 공급자를 부르지 않음).
+    a.shutdown().await;
+    testkit::ai_cache_seed(&a2.node, &tr, "안녕");
+    common::connect_both(&b, &a2).await;
+    let got = eventually("B가 A2에게 부탁해 번역을 받음", || async {
+        b.call::<m::AiTranslate>(tr.clone()).await.ok()
+    })
+    .await;
+    assert_eq!(got.items[0].text, "안녕");
+}
+
 // ───────────── 크루 STUN ─────────────
 
 /// 크루 STUN 서버는 관리자가 정하고, `use_crew_stun` 역할이 있고 스스로 쓰기로 한 멤버만 씁니다. 목록은 관리자에게만
@@ -5300,4 +5918,102 @@ async fn subscriber_role_is_granted_and_removed_by_the_holder() {
         vec![vip],
         "손으로 준 역할은 그대로"
     );
+}
+
+// ───────────── 내 다른 기기에서 쓴 글과 시더 범위 ─────────────
+
+/// 시더 기본 범위 '본인이 연 채널만'의 본인은 기기가 아니라 사람입니다. 내 다른 기기에서 쓴 글이 있는 채널은 이
+/// 기기에서 열지 않았어도 내주고(받을 때 기록, 그 전에 받아 둔 글은 다시 띄울 때 한 번 옮김), 글도 없고 열지도 않은
+/// 채널은 여전히 내주지 않습니다. 예전에는 새로 연결한 휴대폰이 주인이 PC에서 쓴 공지 채널을 내주지 않아, PC가 꺼져
+/// 있으면 새 멤버가 공지를 받지 못했습니다.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn own_posts_from_another_device_are_seeded() {
+    let cl = Cluster::new();
+    let a = cl.node("a").await;
+    let b = cl.node("b").await;
+    let space = create_crew(&a, "공지 크루").await;
+    let notice = a
+        .ok::<m::ChannelCreate>(channel_params(space, "공지", ChannelKind::Text))
+        .await
+        .channel;
+    let quiet = a
+        .ok::<m::ChannelCreate>(channel_params(space, "조용", ChannelKind::Text))
+        .await
+        .channel;
+    join(&a, &b, space).await;
+    wait_joined(&b, space).await;
+    let post = a.send(space, notice, "주인 공지").await;
+
+    let mut a2 = common::linked(&cl, &a, "a2", |_| {}).await;
+    let d2 = testkit::device_id(&a2.node).expect("기기 ID");
+    common::wait_own_device(&a, d2).await;
+    wait_member(&a2, space, b.user(), true).await;
+    eventually("B가 A2를 앎", || async {
+        testkit::device_list(&b.node, &a.user())?
+            .contains_active(&d2)
+            .then_some(())
+    })
+    .await;
+    // 목록을 보면 그것으로 연 채널이 되므로 A2는 저장소로만 봅니다.
+    eventually("A2가 주인 공지를 받음", || async {
+        testkit::get_event(&a2.node, &post).ok().flatten()
+    })
+    .await;
+
+    let served = |r: &YpResponse| matches!(r, YpResponse::Heads { heads, .. } if !heads.is_empty());
+    let refused = |r: &YpResponse| {
+        matches!(
+            r,
+            YpResponse::Error {
+                code: WireErrorCode::NotSeeded,
+                ..
+            }
+        )
+    };
+    connect_both(&b, &a2).await;
+    let r = heads_after_auth(&b, &a2, space, notice).await;
+    assert!(served(&r), "내 글이 있는 채널은 내줌: {r:?}");
+    let r = heads_after_auth(&b, &a2, space, quiet).await;
+    assert!(
+        refused(&r),
+        "글도 없고 열지도 않은 채널은 내주지 않음: {r:?}"
+    );
+
+    // 이 기능 전에 받아 둔 글: 기록을 잊으면 내주지 않다가, 다시 띄우면 한 번 옮기기로 다시 내줍니다.
+    testkit::forget_opened_channels(&a2.node);
+    let r = heads_after_auth(&b, &a2, space, notice).await;
+    assert!(refused(&r), "기록을 잊은 뒤: {r:?}");
+    a2.restart().await;
+    connect_both(&b, &a2).await;
+    eventually(
+        "다시 띄운 A2가 내 글이 있는 채널을 내줌",
+        || async { served(&heads_after_auth(&b, &a2, space, notice).await).then_some(()) },
+    )
+    .await;
+    let r = heads_after_auth(&b, &a2, space, quiet).await;
+    assert!(
+        refused(&r),
+        "다시 띄운 뒤에도 조용한 채널은 내주지 않음: {r:?}"
+    );
+}
+
+/// `asker`가 `seeder`와 인증한 뒤 그 채널의 머리를 묻습니다.
+async fn heads_after_auth(
+    asker: &TestNode,
+    seeder: &TestNode,
+    space: SpaceId,
+    channel: ChannelId,
+) -> YpResponse {
+    eventually("인증", || async {
+        testkit::authenticate(&asker.node, seeder.peer()).await.ok()
+    })
+    .await;
+    let stream = StreamId::Channel(channel);
+    testkit::net_request(
+        &asker.node,
+        seeder.peer(),
+        YpRequest::GetHeads { space, stream },
+    )
+    .await
+    .expect("응답")
 }

@@ -60,12 +60,18 @@ GUI·CLI·MCP 서버가 모두 이 API를 씁니다. 원격 접근은 기본 비
   `db:<표>.<열>`, `db:<열>(복호화)`(저장 키로 봉인된 열을 풀어서), `file:<데이터 경로 기준 상대 경로>`, `log:<경로>`(`--log-file`이
   데이터 경로 밖일 때), `blob:<블롭 ID 앞부분>`(키를 아는 디스크 블롭을 풀어서. 풀리지 않으면 뒤에 `(복호화 실패: 검사 불가)`),
   `blob-store:<블롭 ID 앞부분>(휘발성 첨부)`(지금 RAM에 있는 휘발성 첨부가 디스크 블롭 저장소에도 있음)
+- `diag.log_export({path}) → {}` (owner, 사람만) — 데이터 폴더의 기본 로그 파일(`logs/yangpad.log`, 크기 상한을 넘어 돌린
+  `yangpad.log.1`이 있으면 그것부터)을 시간 순서로 이어 `path` 한 파일에 씁니다. 경로 규칙은 `blob.save`와 같아 절대 경로가
+  아니면 `1005`, 이미 있는 파일이면 `1010`(덮어쓰지 않음)이고, 남은 로그가 없으면 파일을 만들지 않고 `1004`입니다. 로그는
+  이 저장소 크레이트의 경고 이상만 담고 메시지 내용·키·주소는 싣지 않지만, 평문이라 기기 짧은 ID·오류 종류 같은 메타데이터가
+  있습니다. 앱은 설정 › 진단에서 저장 창으로 고른 곳에 씁니다(Android는 앱 임시 파일에 쓴 뒤 `content://`로 옮김)
 
 ### 신원·기기
 - `identity.create({name}) → {user: UserId, device: DeviceId}` — 새 계정을 만듭니다. 계정은 내 기기에만 있어 기기를 모두
   잃으면 사라집니다. 쓸 기기를 더하려면 아래 `device.link.*`로 잇습니다
 - `identity.get() → {user, device, profile: Profile, devices: DeviceEntry[], first_syncing}` — `first_syncing`: 내 기기로 연결된 뒤
-  첫 동기화 중. 앱은 이 동안 로딩 화면을 보여 주고, 끝나면 `device.synced`가 옵니다(데몬을 다시 켜면 꺼짐)
+  첫 동기화 중. 앱은 이 동안 로딩 화면을 보여 주고, 끝나면 `device.synced`가 옵니다(데몬을 다시 켜면 꺼짐). 앱은 다시 읽는
+  응답을 기다리지 않고 `device.synced`만으로 로딩 화면을 닫습니다(기기마다 PQ 키가 들어 응답이 크고, 늦게 온 응답이 화면을 되살리지 않게)
 - `device.link.create() → {url, qr: {size, modules}, expires_at}` (owner, 사람만) — 새 기기를 들일 일회용 링크를 띄웁니다.
   토큰은 RAM에만 있고 10분 뒤 끝나며, 앞서 띄운 링크도 끝납니다(protocol.md "새 기기 연결"). 링크가 사는 동안 직접 스웜을 띄워 두고 그 주소(IP)를
   링크에 담습니다. `url`은 `yangpa://device/<bs58>`이고
@@ -173,8 +179,8 @@ GUI·CLI·MCP 서버가 모두 이 API를 씁니다. 원격 접근은 기본 비
 - `ai.translate({profile, crew?, space?, channel?, source?, target, texts}) → {items: [{text, source}]}` (owner) — `texts`를 순서대로
   번역(64개·16000자까지). `source`·`target`은 자연어 언어 이름(100자까지, `source`가 없으면 글마다 알아냄), 결과 `source`는 원문
   언어 이름(대상 언어로, 모르면 빈 칸). 모델이 형식을 어기면 그 글은 원문 그대로. `crew`면 `profile`은 `space` 크루가 내준
-  프로필이고 쓸 수 있는 역할이어야 하며(`1003`), 키는 그 프로필을 내준 기기에만 있어 그 기기에게 번역을 부탁합니다(닿지 못하면
-  `1009`, 그 기기가 거절하면 `1003`). `channel`을
+  프로필이고 쓸 수 있는 역할이어야 하며(`1003`), 키는 그 프로필을 내준 사용자의 기기에만 있어 그 기기들에게 번역을 부탁합니다
+  (내준 기기 먼저, 그다음 같은 계정의 다른 기기. 하나도 닿지 못하면 `1009`, 거절하면 `1003`). `channel`을
   주면 그 채널을 볼 수 있고(`1004`) 그 채널에서 `use_ai_translate` 권한이 있고(채널 덮어쓰기까지, `1003`) 휘발성이면 이 기기가 API
   읽기를 허용했어야 합니다(`1007`). `space`만 주면(채널·크루 이름) 크루 역할의 `use_ai_translate`(`1003`). 크루가 아닌 대화는 권한을
   보지 않음.
@@ -214,7 +220,7 @@ GUI·CLI·MCP 서버가 모두 이 API를 씁니다. 원격 접근은 기본 비
   - `mode: "invisible"`(숨기): 연결·동기화·대화는 그대로이고 다른 사람 화면에는 오프라인
   - `mode: "offline"`: 응답 뒤 데몬이 멈추고 같은 인자로 다시 뜨면서 망(Tor·P2P 스웜 포함)을 띄우지 않습니다. 오프라인에서
     다른 모드로 바꾸거나 기간이 끝나도 같은 방식으로 다시 떠 망을 켭니다(앱은 연결이 끊겼다 다시 붙음). 오프라인 동안
-    `supporter.github_begin`·`supporter.patreon_begin`·`supporter.refresh`, 로그인·증명 `subrole.*`, `crew.sync_subscriber_roles`는 `1009` "오프라인 모드에서는 할 수
+    `supporter.github_begin`·`supporter.patreon_begin`·`supporter.refresh`, 로그인·증명 `subrole.*`, `crew.sync_subscriber_roles`, `invite.join`은 `1009` "오프라인 모드에서는 할 수
     없습니다"이고 후원 확인·구독자 역할 맞추기·P2P 직접 연결 스웜도 돌지 않습니다. 쓴 글은 이 기기에 남고 다시 온라인이 되면 동기화됩니다
 
 ### 뱃지
@@ -356,7 +362,7 @@ IP만 보임), 아무도 신뢰하지 않으면 Tor입니다. 크루 신뢰는 �
   `channel.update`로 공개해야 함(한 사람만 하면 호출은 성공하지만 상대가 할 때까지 비공개로 남음)
 - `crew.leave({space}) → {}` (AI면 사람 확인) — 소유자는 먼저 넘겨야 함(`1010`). 탈퇴 이벤트를 연결된 멤버 노드에 보내 보고
   바로 이 기기의 공간 데이터(이벤트·키·보기·설정·키 그룹 상태)를 지웁니다. 아무도 못 받으면 탈퇴 이벤트만 남겨 두었다가 멤버
-  기기와 인증될 때 보냅니다(30일, `protocol.md`). 추방된 공간·가입 대기 중인 공간에서는 지우기만 합니다. 해산한 크루(`SpaceView.disbanded`)는 소유자도 나갈 수 있고
+  기기와 인증될 때 보냅니다(30일, `protocol.md`). 추방된 공간(보통 저절로 지워짐)·가입 대기 중인 공간에서는 지우기만 합니다. 해산한 크루(`SpaceView.disbanded`)는 소유자도 나갈 수 있고
   탈퇴 이벤트 없이 지웁니다(해산한 사용자의 기기는 저장된 해산 이벤트를 탈퇴처럼 다시 전함). 1:1에서 바꾼 크루면 나간 뒤 그 상대와 둘만의 1:1 공간을
   새로 만듭니다(`friend.open`과 같음, 친구 목록에서 사라지지 않게)
 - `crew.disband({space}) → {}` (AI면 사람 확인) — 크루 해산. 소유자만(`1003`).
@@ -387,7 +393,7 @@ IP만 보임), 아무도 신뢰하지 않으면 Tor입니다. 크루 신뢰는 �
   `MemberPage = {members: MemberView[], total, online}` — `total`은 조건에 맞는 수, `online`은 조건과 무관한 온라인 멤버 수
 - `member.kick({space, user, reason?}) → {}` (admin, AI면 사람 확인) — `kick` 권한, 대상보다 높은 순위, 소유자·자기 자신 불가.
   추방된 기기는 키 그룹에서 빠지고(묶음 창을 기다리지 않는 즉시 회전) 상태 키가 바뀌어 새 메시지·상태를 열 수 없으며, 시더는 그 기기의 요청을 거절. 추방된
-  쪽에는 알림 이벤트를 보내고, 받은 기록은 그 사람이 `crew.leave`를 부를 때까지 남음(읽기 전용)
+  쪽에는 추방 이벤트를 보내고, 그것을 적용한 기기는 그 크루를 지움(`space.updated` 뒤 `space.get`이 `1004`)
 - `member.set_roles({space, user, roles}) → {}` (admin) — `manage_roles`. 더하거나 빼는 역할과 대상 멤버 모두 내 순위보다 낮아야 함
   (순위는 역할 수준으로 비교: 아래 "역할·초대"의 `role.list`)
 - `member.ban({space, user, reason?, delete_recent?}) → {}` (admin, AI면 사람 확인) — 크루만, `ban` 권한. 추방하고(멤버면 기기
@@ -400,7 +406,7 @@ IP만 보임), 아무도 신뢰하지 않으면 Tor입니다. 크루 신뢰는 �
   `BanView = {user, profile: Profile | null, reason: string | null, banned_by, banned_at}` — `profile`은 받은 적 있는 프로필
 
 ### 채널
-- `channel.list({space}) → ChannelView[]` — `{channel, settings: ChannelSettings, unread, joined?, participants?, api_read_allowed, p2p, p2p_joined, anonymous?, featured_post?, attach_limit?, no_edit?, no_delete?, volatile_cap?, volatile_full?, has_new?}`
+- `channel.list({space}) → ChannelView[]` — `{channel, settings: ChannelSettings, unread, joined?, participants?, api_read_allowed, p2p, p2p_joined, anonymous?, featured_post?, attach_limit?, no_edit?, no_delete?, volatile_cap?, volatile_full?, has_new?, history_syncing?}`
   (휘발성 채널: `joined`는 입장·퇴장 방식만, `participants`는 내가 참가 중일 때 지금 참가자 사용자, `unread`는 RAM 기준.
   `p2p`는 P2P 전용 채널, `p2p_joined`는 이 기기가 `channel.p2p_join`으로 참여 중인지. 옛 응답에 없으면 `false`.
   `anonymous`는 익명 채널(거짓이면 빠짐). 익명 채널의 `participants`는 수만 맞춰 모두 `ANONYMOUS_USER`.
@@ -410,7 +416,9 @@ IP만 보임), 아무도 신뢰하지 않으면 Tor입니다. 크루 신뢰는 �
   `volatile_cap`은 상시 참여 휘발성 채널의 참가 기기 상한(다른 채널은 빠짐), `volatile_full`은 상한이 차서 이 기기가 참가하지
   못하는 중(거짓이면 빠짐, 자리가 나면 자동으로 참가).
   `has_new`는 채널 토픽(`net.channel_topics`)을 쓰는 큰 크루에서 따라가지 않는 이 채널에 이 기기가 아직 받지 않은 새 글이 있음
-  (멤버가 알려 준 채널 끝 기준, 수는 모름, 거짓이면 빠짐). 새로 켜지면 `space.updated`, 채널을 열면 꺼지고 그 채널을 받아 옵니다)
+  (멤버가 알려 준 채널 끝 기준, 수는 모름, 거짓이면 빠짐). 새로 켜지면 `space.updated`, 채널을 열면 꺼지고 그 채널을 받아 옵니다.
+  `history_syncing`은 새로 볼 수 있게 된 채널에 들어가 미뤄 둔 지난 기록을 받는 중(거짓이면 빠짐, 켜지고 꺼질 때 `space.updated`,
+  protocol.md "따라잡기" 6))
 - `channel.create({space, name, kind, parent?, topic?, security?, join_mode?, ttl_secs?, ttl_on_leave?, history?, link_previews?, private_roles?, position?, forum_tags?, p2p?, overwrites?, anonymous?, attach_limit?, no_edit?, no_delete?}) → {channel}`
   — `manage_channels`. `parent`는 있는 카테고리여야 하고(아니면 `1005`), 카테고리도 다른 카테고리 안에 둘 수 있습니다(단계
   제한 없음). 카테고리의 `parent`는 채널 생성 뒤 `CategoryParentSet`으로 따로 냅니다(protocol.md "카테고리 중첩").
@@ -445,7 +453,8 @@ IP만 보임), 아무도 신뢰하지 않으면 Tor입니다. 크루 신뢰는 �
   `join`은 온라인 참가자에게 입장을 알리고 답을 기다린 뒤(과거 기록 공개면 남은 메시지도 받은 뒤) 돌아옵니다. `leave`는 이 기기의
   그 채널 내용·세션 키를 바로 지우고, 지운 메시지를 `message.expired`로 알립니다. 이미 들어가 있거나 나와 있으면 그대로 `{}`
 - `channel.allow_api_read({space, channel, allowed}) → {}` — 휘발성 채널의 API 읽기 허용(사람만, owner 토큰). 공간·채널 ID만 설정에 저장
-- `channel.mark_read({space, channel, event?}) → {}` — `event`는 그 공간·채널의 메시지여야 함(아니면 `1004`). 빼면 그 채널의 가장 최근 메시지(글타래 답글·포럼 글·댓글 포함)까지 읽음으로 하고, 메시지가 없으면 아무것도 하지 않음(앱은 채널을 열 때와 창이 돌아올 때 이렇게 부름). 휘발성 채널의 읽음 위치는 RAM에만
+- `channel.mark_read({space, channel, event?}) → {}` — `event`는 그 공간·채널의 메시지여야 함(아니면 `1004`). 빼면 그 채널의 가장 최근 메시지(글타래 답글·포럼 글·댓글 포함)까지 읽음으로 하고, 메시지가 없으면 아무것도 하지 않음(앱은 채널을 열 때와 창이 돌아올 때 이렇게 부름). 휘발성 채널의 읽음 위치는 RAM에만.
+  새로 볼 수 있게 된 채널이면 미뤄 둔 지난 기록 받기를 시작합니다(`message.list`도 같음, protocol.md "따라잡기" 6)
 - `channel.typing({space, channel}) → {}` (write) — 이 채널에 글을 쓰는 중이라고 알림. 몇 초마다 불러도 되고 데몬이 채널마다 2초에
   한 번만 보냄(데스크톱 앱은 글을 치는 동안 2.5초에 한 번까지). 지금 이어진 기기 중 그 채널을 볼 수 있는 멤버 기기에만 가고(P2P 전용 채널은 함께
   참여한 P2P 피어, 휘발성 채널은 지금 참가자), 못 닿아도 오류가 아님. 받는 쪽이 `channel.typing` 알림을 냄. 모르는 공간·없는 채널
@@ -466,7 +475,8 @@ IP만 보임), 아무도 신뢰하지 않으면 Tor입니다. 크루 신뢰는 �
   — `before`는 그 공간·채널의 메시지여야 함(아니면 `1004`). `thread`가 포럼 게시글이면 그 게시글 자체가 글타래의 첫 메시지로
   들어갑니다(쪽을 넘기다 처음에 닿을 때, 숨긴 게시글은 빼고). `limit`보다 적게 오면 그보다 오래된 메시지가 없다는 뜻입니다(신고하며
   숨긴 메시지를 뺀 자리는 더 오래된 메시지로 채움). `messages`는 `before`(없으면 맨 끝)보다 앞의 가장 최근 `limit`개를
-  오래된 것부터 줍니다(일반 채널 (lamport, id), 휘발성 채널 (lamport, 작성 시각, id) 오름차순)
+  오래된 것부터 줍니다(일반 채널 (lamport, id), 휘발성 채널 (lamport, 작성 시각, id) 오름차순). 새로 볼 수 있게 된 채널이면
+  미뤄 둔 지난 기록 받기를 시작하고 지금 가진 것만 돌려줍니다(받은 글은 `message.new`로 옴, `channel.mark_read`와 같음)
   - `MessageView = {id, author: UserId, author_device, created_at, lamport, text, attachments: AttachmentView[], embeds, reply_to?, reactions: {emoji, count, me}[], edited_at?, deleted: bool, volatile: bool, expires_at?, thread?, author_blocked: bool, anonymous?, anon_name?, mine?, mentions_me?}`
   - `author_blocked`: 내가 차단한 사용자의 메시지. 내용은 그대로 오고 화면이 접어서 보여 줍니다
   - `anonymous`: 익명 글(익명 채널에서 썼거나 그 채널이 지금 익명). `author`·`author_device`는 모두 0인 ID(`ANONYMOUS_USER`·
@@ -501,6 +511,8 @@ IP만 보임), 아무도 신뢰하지 않으면 Tor입니다. 크루 신뢰는 �
   채널의 `link_previews`가 켜져 있고 EMBED_LINKS가 있으면 보내는 쪽이 본문 링크의 미리보기를 만들어 함께 암호화해 보냅니다(받는
   쪽은 조회하지 않음. 없으면 미리보기 없이 보냄).
   보내기와 목록 보기는 그 채널을 "열어 본 채널"로 기록합니다(시더 기본 범위·미룬 자동 내려받기·휴면 깨우기)
+  내 다른 기기에서 쓴 글을 받은 채널도 열어 본 채널이 됩니다(시더 기본 범위, 그 뒤 첨부를 미루지 않고 받음. 휴면 깨우기와
+  미뤄 둔 첨부 받기는 하지 않음)
   휘발성 채널: `thread`는 `1005`, 링크 미리보기는 채널 설정과 상관없이 만들지 않음, 들어가 있지 않거나 상시 참여 상한이 차서 밀려났으면 `1010`, 세션 키를 10초 안에
   받지 못하면 `1010`. 첨부는 데몬 메모리에만 두고(디스크·임시 파일 없음) 메시지와 함께 지웁니다. 하나가 채널의 `attach_limit`이나
   `--volatile-attachment-mib`(기본 무제한)를 넘으면 `1005`, 이 노드의 휘발성 첨부 RAM 예산 `--volatile-ram-mib`(기본 1GiB)가 모자라면 파일을 읽기 전에 `1010`.
@@ -694,7 +706,9 @@ IP만 보임), 아무도 신뢰하지 않으면 Tor입니다. 크루 신뢰는 �
   검증 공개키만 남음(가입 이벤트에도 토큰 대신 그 키로 한 서명만 실림). 링크(`https://dhtpdud.github.io/YANGPA/#invite/…`, 읽을 때는 `yangpa://invite/…`도 받음, decisions.md "링크 형식·웹 초대 페이지")는 2판이고, 크루에 상태
   체크포인트가 있으면 만들 때의 최신 체크포인트(순번, ID)를 고정해 약 40B 길어집니다(protocol.md "상태 체크포인트"). 1판 링크는
   `invite.join`이 `1005`로 거절하므로 이 판 이전에 만든 링크는 다시 만들어야 합니다
-  사람에게 주는 `url`은 약 99자의 짧은 링크이고 위 2판 링크는 만든 기기에 남습니다(protocol.md "짧은 링크")
+  사람에게 주는 `url`은 약 107자의 문 링크(판 4)입니다. 2판 링크는 링크에만 있는 비밀로 봉인해 상태(`InviteSeal`)와 만든 기기에
+  두고, 링크를 만든 기기가 꺼져 있어도 크루 문을 띄운 멤버 기기가 받아 줍니다(protocol.md "크루 문"). 문이 없는 크루면 먼저
+  문(`CrewDoorSet`)을 놓습니다. 이 기기가 Tor로 돌지 않거나 봉인을 싣지 못하면 약 99자의 짧은 링크(판 3, protocol.md "짧은 링크")를 줍니다
 - `invite.list({space}) → InviteView[]` / `invite.revoke({space, token_hash}) → {}` — `create_invite`가 없으면 자기가 만든
   초대만 보이고 그것만 폐기. `InviteView.copyable`은 이 기기에서 만들었고 횟수가 남아 아래로 다시 복사할 수 있음
 - `invite.url({space, token_hash}) → {url}` (admin, AI면 사람 확인) — 이 기기에서 만든 초대 링크를 다시 돌려줍니다. 링크를 가지면
@@ -704,7 +718,10 @@ IP만 보임), 아무도 신뢰하지 않으면 Tor입니다. 크루 신뢰는 �
   `space.list`에 없을 수 있음). 가입 묶음에는 체크포인트로 가입했으면 그 체크포인트에서 유효한 상태 키(`valid_state_keys`)와 그 뒤
   상태 키 가운데 최근 64개가, 체크포인트가 없으면 최근 상태 키 64개가 실립니다. 그보다 오래된 키로 쓴 상태 이벤트(체크포인트로 가입했으면 경계 F
   이상인 것만)가 있으면 멤버에게 그 키를 물어(`GetStateKeys`) 받는 동안 5초까지 기다렸다 답합니다(그 안에 못 받으면 `pending`).
-  만료·폐기·횟수 초과·주인이 멤버가 아님은 `1005`, 닿지 못하면 `1009`(같은 링크로 다시 시도). 이미 멤버면 지금 상태를 돌려줌.
+  만료·폐기·횟수 초과·주인이 멤버가 아님은 `1005`. 문 링크는 크루 문의 칸 8개를 한꺼번에 두드려 먼저 답한 멤버 기기에게
+  가입하고, 어느 칸에도 닿지 못하면 `1009`("크루에서 지금 켜져 있는 기기에 닿지 못했습니다…": 크루 멤버 기기가 모두 꺼졌거나 막
+  만든 링크라 아직 봉인을 받은 기기가 없음, 같은 링크로 다시 시도). 짧은 링크는 만든 기기만 받아 주고, 닿지 못하면 `1009`(문구
+  하나로 고정: 그 기기가 꺼졌거나 막 켜서 onion이 몇 분 안 열림, 같은 링크로 다시 시도). 이미 멤버면 지금 상태를 돌려줌.
   받아 준 노드에 체크포인트가 있으면 데몬이 사슬(링크의 고정에서)과 스냅숏을 받아 그 체크포인트로 상태를 세우므로 공간 스트림
   전체를 받지 않습니다. 사슬이 링크의 고정에서 이어지지 않으면 경고를 남기고 처음부터 받습니다
 
@@ -797,6 +814,10 @@ IP만 보임), 아무도 신뢰하지 않으면 Tor입니다. 크루 신뢰는 �
 - `net.set_channel_topics({enabled: bool}) → {}` (settings, 사람 토큰만) — 켜면 gossip을 쓰는 크루(활성 기기 8대 초과)에서 알림
   토픽과 최근 7일 안에 연 채널의 묶음 토픽만 구독하고, 다른 모두 보는 채널의 새 글은 그 채널을 열 때 받아 옵니다. 모든 공간의
   구독을 바로 맞춥니다. 켠 뒤 연 채널만 기록합니다.
+- `net.crew_door() → CrewDoor` (read) — `{enabled: bool}`. 이 기기가 멤버인 크루마다 크루 문 칸을 띄워 초대 가입을 받아 주는지
+  (protocol.md "크루 문"). 저장한 적이 없으면 참.
+- `net.set_crew_door({enabled: bool}) → {}` (settings, 사람 토큰만) — 끄면 띄운 문 칸을 내리고 키를 지웁니다. 이 기기가 만든 문
+  링크도 다른 멤버 기기가 띄운 문으로는 계속 열립니다.
 - `net.bridges() → BridgesView` (read, 사람 토큰만) — `{enabled, kind: "snowflake" | "obfs4" | "custom", custom: string[], qr?,
   auto?, available}`. Tor 브리지([protocol.md](protocol.md) "Tor 브리지"). `kind`는 꺼져 있어도 고른 것, `custom`은 직접 넣은
   줄, `qr`은 그 줄들(줄바꿈으로 이음)의 QR 칸(`device.link.create`의 `qr`과 같은 모양, QR에 다 들어가지 않으면 빠짐), `auto`는 Tor에 들어가지
@@ -893,7 +914,7 @@ IP만 보임), 아무도 신뢰하지 않으면 Tor입니다. 크루 신뢰는 �
 
 | `type` | 내용 |
 | --- | --- |
-| `message.new` | `{space, channel, message: MessageView, notify: {title, body?, sender?: {user, name, avatar?}}}` — 제목은 작성자 이름(크루면 `이름 · 크루 #채널`), 본문은 앞 100자(멘션은 `@이름`, 커스텀 이모지는 `:이름:`, 글 없이 첨부만이면 "첨부 파일"). `sender`는 OS 알림 프사용(표시 이름과 프로필 이미지 블롭, 이미지는 이 공간으로 `blob.read`). 휘발성은 제목 "새 메시지"에 body·sender 없음. 자동화 토큰 연결은 API 읽기를 허용하기 전까지 휘발성 내용(본문·반응)이 빠진 알림만. 스냅숏으로 받은 메시지는 알리지 않음. 내가 차단한 사용자의 메시지와 신고하며 숨긴 메시지는 알리지 않음(채널을 다시 읽으면 차단한 사람 것은 `author_blocked: true`로 들어 있음) |
+| `message.new` | `{space, channel, message: MessageView, notify: {title, body?, sender?: {user, name, avatar?}, history?}}` — 제목은 작성자 이름(크루면 `이름 · 크루 #채널`), 본문은 앞 100자(멘션은 `@이름`, 커스텀 이모지는 `:이름:`, 글 없이 첨부만이면 "첨부 파일"). `sender`는 OS 알림 프사용(표시 이름과 프로필 이미지 블롭, 이미지는 이 공간으로 `blob.read`). 휘발성은 제목 "새 메시지"에 body·sender 없음. 자동화 토큰 연결은 API 읽기를 허용하기 전까지 휘발성 내용(본문·반응)이 빠진 알림만. 스냅숏으로 받은 메시지는 알리지 않음. 내가 차단한 사용자의 메시지와 신고하며 숨긴 메시지는 알리지 않음(채널을 다시 읽으면 차단한 사람 것은 `author_blocked: true`로 들어 있음). `history`는 새로 볼 수 있게 된 채널에 들어가 받은 지난 기록(거짓이면 빠짐): 화면에는 넣되 OS 알림·안 읽음 수는 올리지 않음(protocol.md "따라잡기" 6) |
 | `message.updated` | `{space, channel, message: MessageView}` (수정·반응·삭제, 밴의 최근 메시지 삭제 포함). 숨긴 메시지는 알리지 않음 |
 | `message.expired` | `{space, channel, ids}` — 휘발성: 수명 만료, 퇴장(내 기기), 수명 '퇴장 시'인 채널에서 작성자 퇴장 |
 | `channel.typing` | `{space, channel, user, anon_name?}` — 다른 사람이 그 채널에서 글을 쓰는 중(`channel.typing`을 받음). 보낸 기기가 그 채널에 글을 쓸 수 있는 멤버이고 길이 맞을 때만, 차단한 사람·내 다른 기기는 빼고, 기기·채널마다 1초에 한 번까지. 끝났다는 알림은 없어 앱이 몇 초 뒤(데스크톱 6초) 또는 그 사람의 `message.new`에 지움. 익명 채널이면 `user`는 `ANONYMOUS_USER`, `anon_name`에 가명 |
@@ -919,6 +940,7 @@ IP만 보임), 아무도 신뢰하지 않으면 Tor입니다. 크루 신뢰는 �
 | `device.link_request` | `{name, code, contested}` — 띄운 기기 연결 링크로 새 기기가 승인을 청함(`device.link.decide`). 같은 링크를 다른 기기가 또 쓰면 `contested: true`로 다시 옴. 공간에 묶이지 않아 공간 제한 토큰에는 가지 않음 |
 | `device.link_result` | `{status}` — 이 새 기기의 연결 요청이 끝남. `status`: `approved`(신원을 설치함, `identity.get`의 `first_syncing`이 켜짐), `rejected`, `expired`, `failed`(승인됐지만 받은 묶음이 링크와 맞지 않거나 저장하지 못함) |
 | `device.synced` | `{}` — 연결된 기기의 첫 동기화가 끝남(`identity.get`의 `first_syncing`이 꺼짐) |
+| `device.sync_progress` | `{step, done, total}` — 첫 동기화가 받는 것이 바뀜(바뀔 때만). `step`은 이 순서로 끝남: `connect`(내 기기에 닿는 중), `spaces`(크루·친구 목록과 상태, 셈은 상태가 선 공간), `history`(공간마다 내 기기와 채팅 기록과 연결 전 글의 채널 뿌리까지 맞춤), `profiles`(내 프로필 사진·친구 프로필 사진), `icons`(크루 사진), `finishing`(다 받고 더 오는 것이 없는지 5초 봄, 셈 0). 사진은 받았거나 한 번 받기를 끝낸(지금 닿는 기기에 없음·포기) 것을 `done`으로 셉니다. 크루 멤버의 프로필 사진은 기다리지 않습니다 |
 | `supporter.updated` | `{error?}` — 후원 확인 상태가 바뀌었거나 로그인이 끝났음(`supporter.status`로 다시 읽음). 로그인 실패면 `error`: `denied`(거절)·`expired`(시간 초과)·`creator`(크리에이터 본인 계정이라 버림)·`network`(확인 실패)·`failed`. 공간에 묶이지 않음 |
 | `subrole.updated` | `{space?, result}` — 크루 구독자 역할의 크리에이터 연결(`space` 없음)이나 구독 증명(`space` 있음)이 끝났음. `result`: `linked`(크리에이터 연결)·`granted`(역할 받음)·`not_subscribed`·`pending`(맡은 기기가 아직 확인 중)·`invalid`(증명이 틀림)·`unreachable`(맡은 기기에 닿지 못함)·`denied`·`expired`·`no_campaign`·`too_wide`(계정 확인보다 넓은 권한이 열리는 계정이라 보내지 않음)·`relink`(이 기기의 Patreon 크리에이터 연결로 후원 목록을 읽지 못함)·`network`·`failed` |
 | `update.progress` | `{version, done, total, ready?, error?}` — `update.download` 진행(바이트, 0.5초마다). `ready`면 서명·SHA-256을 확인하고 다 받음. 실패면 `error`: `unsigned`(서명 없는 릴리스이거나 목록에 없음)·`network`·`hash`(SHA-256 불일치)·`failed`(디스크)·`cancelled`(`update.cancel`로 멈춤). 공간에 묶이지 않음 |

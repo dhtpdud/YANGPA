@@ -3,6 +3,7 @@
 //! 코어가 부르는 고리:
 //! - [`seeder_policy`]: 남의 요청에 답할지(`yangpa_sync::policy::check_seed_request`)에 쓰는 정책.
 //! - [`channel_opened`], [`mark_channel_opened`]: "본인이 연 채널만 시드" 판단과 열기 기록.
+//! - [`remember_opened`]: 내 다른 기기에서 쓴 글을 받았을 때(ingest) 그 채널도 연 채널로 기록.
 //! - [`prefetches`]: 열지 않은 채널의 첨부도 미리 받을지(헤드리스 시더의 `prefetch`).
 //! - [`is_dormant`]: 주기적 따라잡기·커밋 확정에서 뺄 휴면 공간.
 //!
@@ -10,7 +11,8 @@
 //! - `seed.policy`, `seed.policy.<공간>`: 시더 설정(개별 메시지 제외는 빼고).
 //! - `peer.policy`, `peer.policy.<공간>`: 피어 설정.
 //! - `seed.excluded.<공간>`: 개별 메시지 제외 목록(이벤트 표의 `seed_excluded`도 함께 켬).
-//! - `policy.opened.<공간>`: 열어 본(보내거나 읽은) 채널.
+//! - `policy.opened.<공간>`: 열어 본(보내거나 읽은) 채널. 내 계정이 다른 기기에서 쓴 글이 있는 채널도 듭니다.
+//! - `policy.own_posts_v1`: 이 기기에 이미 있던 내 글의 채널을 위 목록에 한 번 옮겼는지.
 //! - `policy.active.<공간>`: 마지막 활동 시각(밀리초, 한 시간에 한 번만 씀).
 //!
 //! 기본값은 `yangpa_sync::policy`의 것(Tor로 돌면 `tor_default`, P2P 전용 채널도 같음).
@@ -39,6 +41,8 @@ const SEED_KEY: &str = "seed.policy";
 const PEER_KEY: &str = "peer.policy";
 const EXCLUDED_PREFIX: &str = "seed.excluded.";
 const OPENED_PREFIX: &str = "policy.opened.";
+/// 이 기기에 있던 내 글의 채널을 열어 본 채널로 한 번 옮겼는지([`remember_own_posts_once`]).
+const OWN_POSTS_KEY: &str = "policy.own_posts_v1";
 const ACTIVE_PREFIX: &str = "policy.active.";
 /// 마지막 활동 시각을 이보다 자주 저장하지 않습니다(열 때마다 쓰기가 생기지 않게).
 const ACTIVE_SAVE_MS: u64 = 60 * 60 * 1000;
@@ -99,6 +103,31 @@ pub(crate) fn start(node: &Arc<Node>) {
             continue;
         };
         opened.extend(channels.into_iter().map(|c| (space, c)));
+    }
+    drop(opened);
+    // 표 전체를 훑으므로 시작을 막지 않게 따로.
+    node.spawn_detached(|node| async move { remember_own_posts_once(&node) });
+}
+
+/// 한 번만: 이 기기가 받아 둔 내 글(다른 기기에서 쓴 것 포함)이 있는 채널을 열어 본 채널로 기록합니다. 그 뒤에 받는
+/// 내 글은 받을 때 기록합니다(`ingest`). 신원이 아직 없으면 표시를 남기지 않고 다음 시작에 다시 봅니다.
+fn remember_own_posts_once(node: &Node) {
+    if node.store.get_setting::<bool>(OWN_POSTS_KEY).ok().flatten() == Some(true) {
+        return;
+    }
+    let Ok(me) = node.me() else {
+        return;
+    };
+    match node.store.channels_posted_by(&me.user()) {
+        Ok(rows) => {
+            for (space, channel) in rows {
+                remember_opened(node, &space, &channel);
+            }
+            if let Err(e) = node.store.put_setting(OWN_POSTS_KEY, &true) {
+                debug!(error = %e, "내 글 채널 기록 표시 저장 실패");
+            }
+        }
+        Err(e) => debug!(error = %e, "내 글이 있는 채널 찾기 실패"),
     }
 }
 
@@ -409,25 +438,44 @@ pub(crate) fn prefetches(
 /// `message.send`·`message.list`: 채널을 연 것으로 기록하고, 공간 활동을 남기고(휴면이면 깨움), 그 채널에서
 /// 미뤄 둔 자동 내려받기를 시작합니다.
 pub(crate) fn mark_channel_opened(node: &Arc<Node>, space: &SpaceId, channel: &ChannelId) {
-    let newly = node.policy.opened.lock().insert((*space, *channel));
-    if newly {
-        let channels: Vec<ChannelId> = node
-            .policy
-            .opened
-            .lock()
-            .iter()
-            .filter(|(s, _)| s == space)
-            .map(|(_, c)| *c)
-            .collect();
-        if let Err(e) = node
-            .store
-            .put_setting(&format!("{OPENED_PREFIX}{space}"), &channels)
-        {
-            debug!(error = %e, "열어 본 채널 저장 실패");
-        }
-    }
+    remember_opened(node, space, channel);
     touch(node, space);
     blobs::on_channel_opened(node, space, channel);
+}
+
+/// 채널을 열어 본 채널로 기록만 합니다(활동을 남기거나 미뤄 둔 첨부 받기를 시작하지 않음. 그 뒤 첨부는 연 채널처럼 바로
+/// 받음). '본인이 연 채널'의 본인은 기기가 아니라 사람이라, 내 다른 기기에서 쓴 글을 받아도 부릅니다(새로 연결한 기기도
+/// 내가 쓴 공지 채널을 내주게).
+pub(crate) fn remember_opened(node: &Node, space: &SpaceId, channel: &ChannelId) {
+    let mut opened = node.policy.opened.lock();
+    if !opened.insert((*space, *channel)) {
+        return;
+    }
+    let channels: Vec<ChannelId> = opened
+        .iter()
+        .filter(|(s, _)| s == space)
+        .map(|(_, c)| *c)
+        .collect();
+    // 잠근 채로 저장합니다(동시에 둘이 넣을 때 옛 목록이 새 목록을 덮지 않게).
+    if let Err(e) = node
+        .store
+        .put_setting(&format!("{OPENED_PREFIX}{space}"), &channels)
+    {
+        debug!(error = %e, "열어 본 채널 저장 실패");
+    }
+}
+
+/// 시험용: 열어 본 채널 기록과 내 글 채널을 옮긴 표시를 지웁니다(다시 띄우면 한 번 옮기기가 다시 돔).
+pub(crate) fn forget_opened(node: &Node) {
+    node.policy.opened.lock().clear();
+    for (key, _) in node
+        .store
+        .settings_with_prefix(OPENED_PREFIX)
+        .unwrap_or_default()
+    {
+        let _ = node.store.delete_setting(&key);
+    }
+    let _ = node.store.delete_setting(OWN_POSTS_KEY);
 }
 
 // ───────────── 휴면 ─────────────

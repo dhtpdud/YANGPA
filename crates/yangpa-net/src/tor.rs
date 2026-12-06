@@ -9,7 +9,7 @@
 //!
 //! 보안·다중화(TLS + yamux)는 다른 전송과 똑같이 위에서 덧씌웁니다.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -54,6 +54,8 @@ const BOOTSTRAP_RETRY_MIN: Duration = Duration::from_secs(10);
 const BOOTSTRAP_RETRY_MAX: Duration = Duration::from_secs(120);
 /// 준비된 뒤 디렉터리가 만료돼 있으면 Arti의 합의문 재시도 대기를 깨우는 간격.
 const DIR_WAKE: Duration = Duration::from_secs(600);
+/// 기억하는 '마지막 걸기가 실패한 onion' 상한(넘으면 비움: 잊으면 그 주소를 기본 격리로 한 번 더 걸 뿐).
+const MAX_SUSPECT_ONIONS: usize = 1024;
 /// lyrebird 하나가 맡는 브리지 전송(Tor Browser `pt_config.json`과 같음).
 const LYREBIRD_TRANSPORTS: [&str; 4] = ["obfs4", "snowflake", "webtunnel", "meek_lite"];
 
@@ -91,6 +93,8 @@ pub struct ArtiShared {
     streams: AtomicU64,
     /// 서비스 이름별로 읽어 둔 onion 주소(`xxxx.onion`).
     hosts: Mutex<HashMap<&'static str, String>>,
+    /// 마지막 걸기가 성공으로 끝나지 않은(실패·시간 초과) onion 주소. 다음 걸기는 새 격리로 합니다([`Self::begin_onion_dial`]).
+    suspect_onions: Mutex<HashSet<String>>,
     /// 시험용: 실제 Tor 망 대신 닿지 않는 루프백 디렉터리만 알게 합니다([`ArtiShared::offline_for_test`]).
     #[cfg(test)]
     offline: bool,
@@ -120,9 +124,28 @@ impl ArtiShared {
             dials: AtomicU64::new(0),
             streams: AtomicU64::new(0),
             hosts: Mutex::new(HashMap::new()),
+            suspect_onions: Mutex::new(HashSet::new()),
             #[cfg(test)]
             offline: false,
         })
+    }
+
+    /// onion 걸기를 시작합니다. 그 주소의 앞선 걸기가 성공으로 끝나지 않았으면 `true`: 새 격리로 걸어 Arti가 서비스
+    /// 설명서를 새로 받게 합니다. Arti 0.47은 받은 설명서를 수명(몇 시간)이 끝날 때까지 쥐고 소개 지점이 거절(NACK)할
+    /// 때만 새로 받는데, 서비스가 막 다시 켜질 때 받은 설명서의 소개 지점이 죽어 있으면 걸기마다 시간 초과로 끝나고
+    /// 새로 받지 않습니다(새로 연결한 휴대폰이 15분 넘게 PC에 닿지 못했고, 앱을 다시 켜자 2분 안에 닿음). 격리마다
+    /// 서비스 상태를 따로 둡니다(tor-hsclient `state.rs`).
+    pub(crate) fn begin_onion_dial(&self, host: &str) -> bool {
+        let mut s = lock(&self.suspect_onions);
+        if s.len() >= MAX_SUSPECT_ONIONS && !s.contains(host) {
+            s.clear();
+        }
+        !s.insert(host.to_owned())
+    }
+
+    /// onion 걸기가 성공했습니다. 다음 걸기는 다시 기본 격리로 회로를 함께 씁니다.
+    pub(crate) fn onion_dial_ok(&self, host: &str) {
+        lock(&self.suspect_onions).remove(host);
     }
 
     /// 시험용: 부트스트랩이 실제 Tor 망에서 디렉터리를 받지 않게 합니다. 시험이 망 상태에 따라 달라지지 않게 하려는 것으로,
@@ -592,7 +615,16 @@ impl Transport for ArtiTransport {
         };
         self.shared.dials.fetch_add(1, Ordering::Relaxed);
         let shared = self.shared.clone();
-        let isolation = self.isolate_each.then(TorIsolation::new);
+        let onion = match &target {
+            TorTarget::Onion { host, .. } => Some(host.clone()),
+            _ => None,
+        };
+        // 시작할 때 표시하고 성공해야 지우므로, 시간 초과로 버려진 걸기도 실패로 남습니다.
+        let fresh = onion.as_deref().is_some_and(|h| shared.begin_onion_dial(h));
+        if fresh {
+            debug!("앞선 걸기가 성공하지 못한 onion: 새 격리로 설명서를 새로 받습니다");
+        }
+        let isolation = (self.isolate_each || fresh).then(TorIsolation::new);
         Ok(async move {
             let client = shared.client().await?;
             let tor_addr = match target {
@@ -609,6 +641,9 @@ impl Transport for ArtiTransport {
                 }
                 None => client.connect(tor_addr).await?,
             };
+            if let Some(h) = &onion {
+                shared.onion_dial_ok(h);
+            }
             debug!("Tor 경유 연결 성립");
             Ok(stream)
         }
@@ -770,6 +805,125 @@ async fn accept_stream(req: StreamRequest, tx: mpsc::Sender<ListenerMsg>) {
     }
 }
 
+impl ArtiShared {
+    /// 밖에서 준 확장 ed25519 키(스칼라 32B + 접두 32B)로 onion 서비스를 띄워, `port`로 오는 스트림을 libp2p를 거치지
+    /// 않고 `tx`로 넘깁니다(크루 문). 실패하거나 멈추면 다시 띄우고, `tx`가 닫히거나 돌려준 값을 놓으면 멈춥니다.
+    /// 키는 Arti 키 저장소의 `nickname` 아래에 남으므로 문을 내린 뒤 [`ArtiShared::forget_raw_onions_except`]로 지웁니다.
+    pub fn host_raw_onion(
+        self: &Arc<Self>,
+        nickname: String,
+        secret: zeroize::Zeroizing<[u8; 64]>,
+        port: u16,
+        tx: mpsc::Sender<crate::TorStream>,
+    ) -> tokio::task::AbortHandle {
+        let shared = self.clone();
+        tokio::spawn(async move {
+            let mut delay = ONION_RETRY_MIN;
+            loop {
+                let res = run_raw_onion(&shared, &nickname, &secret, port, &tx).await;
+                if tx.is_closed() {
+                    return;
+                }
+                if let Err(e) = res {
+                    debug!(error = %e, retry_secs = delay.as_secs(), "문 onion 서비스를 띄우지 못함, 다시 시도");
+                }
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(ONION_RETRY_MAX);
+            }
+        })
+        .abort_handle()
+    }
+
+    /// [`ArtiShared::host_raw_onion`]이 남긴 키와 상태 가운데 이름이 `prefix`로 시작하고 `keep`에 없는 것을 지웁니다
+    /// (내린 문). 지금 띄운 서비스의 이름은 `keep`에 넣어야 합니다.
+    pub fn forget_raw_onions_except(&self, prefix: &str, keep: &std::collections::HashSet<String>) {
+        for base in [
+            self.state_dir.join("keystore").join("hss"),
+            self.state_dir.join("hss"),
+        ] {
+            let Ok(dir) = std::fs::read_dir(&base) else {
+                continue;
+            };
+            for entry in dir.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !name.starts_with(prefix) || keep.contains(&name) {
+                    continue;
+                }
+                let path = entry.path();
+                let res = if path.is_dir() {
+                    std::fs::remove_dir_all(&path)
+                } else {
+                    std::fs::remove_file(&path)
+                };
+                if let Err(e) = res {
+                    warn!(error = %e, "문 onion 키를 지우지 못함");
+                }
+            }
+        }
+    }
+}
+
+async fn run_raw_onion(
+    shared: &ArtiShared,
+    nickname: &str,
+    secret: &[u8; 64],
+    port: u16,
+    tx: &mpsc::Sender<crate::TorStream>,
+) -> Result<(), TorTransportError> {
+    let client = shared.client().await?;
+    // 기기 onion과 같은 까닭(`run_onion_service`)으로 준비된 뒤에 띄웁니다.
+    wait_ready(&client).await;
+    let config = service_config(nickname)?;
+    let kp = tor_llcrypto::pk::ed25519::ExpandedKeypair::from_secret_key_bytes(*secret)
+        .ok_or_else(|| TorTransportError::Service("문 키 형식 오류".into()))?;
+    let want = HsId::from(kp.public().to_bytes());
+    let launched = match client
+        .launch_onion_service_with_hsid(config.clone(), tor_hscrypto::pk::HsIdKeypair::from(kp))
+    {
+        Ok(l) => l.map(|(s, r)| (s, r.boxed())),
+        // 다시 띄울 때는 저장소에 이미 키가 있어 넣기가 실패합니다. 이름이 칸 공개키에서 나오므로 같은 키입니다.
+        Err(_) => client
+            .launch_onion_service(config)?
+            .map(|(s, r)| (s, r.boxed())),
+    };
+    let (service, requests) =
+        launched.ok_or_else(|| TorTransportError::Service("설정에서 비활성화됨".into()))?;
+    if service.onion_address() != Some(want) {
+        return Err(TorTransportError::Service(
+            "저장소의 문 키가 준 키와 다름".into(),
+        ));
+    }
+    let limiter = Arc::new(Semaphore::new(MAX_PENDING_ACCEPTS));
+    let mut streams = Box::pin(handle_rend_requests(requests));
+    while let Some(req) = streams.next().await {
+        if tx.is_closed() {
+            break;
+        }
+        let wanted = matches!(req.request(), IncomingStreamRequest::Begin(b) if b.port() == port);
+        match (wanted, limiter.clone().try_acquire_owned()) {
+            (true, Ok(permit)) => {
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    match req.accept(Connected::new_empty()).await {
+                        Ok(inner) => {
+                            let _ = tx.send(crate::TorStream { inner }).await;
+                        }
+                        Err(e) => debug!(error = %e, "문 스트림 수락 실패"),
+                    }
+                    drop(permit);
+                });
+            }
+            _ => {
+                tokio::spawn(async move {
+                    let _ = req.reject(End::new_with_reason(EndReason::DONE)).await;
+                });
+            }
+        }
+    }
+    drop(service);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -778,6 +932,18 @@ mod tests {
 
     fn shared() -> Arc<ArtiShared> {
         ArtiShared::new("/nonexistent/state".into(), "/nonexistent/cache".into())
+    }
+
+    #[test]
+    fn onion_dial_after_an_unfinished_one_gets_fresh_isolation() {
+        let s = shared();
+        assert!(!s.begin_onion_dial(ONION), "처음은 기본 격리");
+        assert!(
+            s.begin_onion_dial(ONION),
+            "앞선 걸기가 성공하지 못함(실패·시간 초과)"
+        );
+        s.onion_dial_ok(ONION);
+        assert!(!s.begin_onion_dial(ONION), "성공한 뒤로는 다시 기본 격리");
     }
 
     async fn next_event(
@@ -1173,5 +1339,55 @@ mod tests {
         .expect("onion 연결");
         drop(stream);
         assert!(s.progress().unwrap_or(0) > 0);
+    }
+
+    /// 크루 문: 시드에서 파생한 칸 키(clamp되지 않은 스칼라)로 onion이 뜨고, 공개키로만 계산한 주소에 붙어 바이트를
+    /// 주고받습니다. 실제 Tor 네트워크가 필요합니다: `cargo test -p yangpa-net -- --ignored raw_onion`.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn raw_onion_with_a_derived_slot_key_takes_streams() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = tempfile::tempdir().unwrap();
+        let s = ArtiShared::new(dir.path().join("state"), dir.path().join("cache"));
+        let seed = [42u8; 32];
+        let door = yangpa_crypto::door::door_public(&seed);
+        let public = yangpa_crypto::door::slot_public(&door, 3).unwrap();
+        let secret = yangpa_crypto::door::slot_secret(&seed, 3);
+        let (tx, mut rx) = mpsc::channel(4);
+        let _svc = s.host_raw_onion("door-spike".into(), secret, 4001, tx);
+        let server = tokio::spawn(async move {
+            let mut st = rx.recv().await.expect("들어온 스트림");
+            let mut buf = [0u8; 4];
+            st.read_exact(&mut buf).await.unwrap();
+            st.write_all(b"pong").await.unwrap();
+            st.flush().await.unwrap();
+            buf
+        });
+        let host = HsId::from(public).display_unredacted().to_string();
+        let start = std::time::Instant::now();
+        let mut stream = loop {
+            assert!(
+                start.elapsed() < Duration::from_secs(900),
+                "15분 안에 닿지 못함"
+            );
+            match tokio::time::timeout(
+                Duration::from_secs(120),
+                s.connect_stream(&host, 4001, TorIsolation::new()),
+            )
+            .await
+            {
+                Ok(Ok(st)) => break st,
+                Ok(Err(e)) => eprintln!("{:?} 실패: {e}", start.elapsed()),
+                Err(_) => eprintln!("{:?} 시간 초과", start.elapsed()),
+            }
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        };
+        eprintln!("{:?} 연결됨", start.elapsed());
+        stream.write_all(b"ping").await.unwrap();
+        stream.flush().await.unwrap();
+        let mut buf = [0u8; 4];
+        stream.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"pong");
+        assert_eq!(&server.await.unwrap(), b"ping");
     }
 }

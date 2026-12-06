@@ -674,6 +674,38 @@ impl NetHandle {
         }
     }
 
+    /// 크루 문 칸 하나를 띄웁니다(`ArtiShared::host_raw_onion`). 들어온 스트림은 `tx`로 오고, 돌려준 작업을 멈추면
+    /// 서비스가 내려갑니다. Arti가 없으면 `None`.
+    pub fn host_door(
+        &self,
+        nickname: String,
+        secret: zeroize::Zeroizing<[u8; 64]>,
+        port: u16,
+        tx: mpsc::Sender<TorStream>,
+    ) -> Option<tokio::task::AbortHandle> {
+        #[cfg(feature = "tor")]
+        {
+            self.cur()
+                .arti
+                .map(|a| a.host_raw_onion(nickname, secret, port, tx))
+        }
+        #[cfg(not(feature = "tor"))]
+        {
+            let _ = (nickname, secret, port, tx);
+            None
+        }
+    }
+
+    /// `door-`로 시작하는 문 onion 키 가운데 `keep`에 없는 것을 지웁니다(내린 문, 나간 크루).
+    pub fn forget_doors_except(&self, keep: &std::collections::HashSet<String>) {
+        #[cfg(feature = "tor")]
+        if let Some(a) = self.cur().arti {
+            a.forget_raw_onions_except("door-", keep);
+        }
+        #[cfg(not(feature = "tor"))]
+        let _ = keep;
+    }
+
     /// 상대가 identify로 알린 수신 주소(`/p2p` 없이). 연결된 피어면 identify를 받을 때까지 잠깐 기다리고,
     /// 연결이 없거나 identify를 쓰지 않는 스웜(Tor)이면 빈 목록입니다. 들어온 연결의 상대 주소를 기록해
     /// 재시작 뒤 다시 거는 데 씁니다.

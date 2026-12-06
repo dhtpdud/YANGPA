@@ -109,7 +109,7 @@ function AiTranslatePanel({ space, channel }: { space: SpaceView; channel?: Chan
         </div>
       </label>
       {pickedCrew && (
-        <span className="field-hint">{t('번역할 글은 이 프로필을 내준 멤버의 기기를 거쳐 AI 서비스로 갑니다. 그 기기가 켜져 있어야 번역됩니다.')}</span>
+        <span className="field-hint">{t('번역할 글은 이 프로필을 내준 멤버의 기기를 거쳐 AI 서비스로 갑니다. 그 멤버의 기기가 하나라도 켜져 있어야 번역됩니다.')}</span>
       )}
       {pickedCrew && details && (
         <dl className="ai-tr-details small">

@@ -96,11 +96,12 @@ yangpa-mcp (AI 연동, MCP stdio) ─┘                                        
 - 도전과제 뱃지(코어 `badge`): 서명 카드 `SignedBadgeCard{user, card: BadgeCard{version, earned, shown, founder?}, sig}`, 개발자
   계정의 원년멤버 증서 `FounderGrant{user, sig}`(`DEVELOPER`), 이름 검사 `has_emoji`. 노드 간 `YpRequest::Badges(Card | Grant |
   Own(OwnBadgeCounts))`(답 `Ok`), 상태 이벤트 `MemberBadges{card}`(101, `EventBody` 50번 변형)(protocol.md "뱃지 카드").
-- 노드 간 `Social(Profile | Devices | Notes | Contact | Propose | ContactExpired)` 요청과 `SocialReply` 답: 프로필 교환, 기기
+- 노드 간 `Social(Profile | Devices | Notes | Contact | Propose | ContactExpired | AiKeys)` 요청과 `SocialReply` 답: 프로필 교환, 기기
   목록 알림(연결한 새 기기 합류), 내 기기끼리 봉인한 개인 메모(protocol.md "기기 목록·프로필·개인 메모"), 링크용 주소 교환
   (`Contact{addrs, nodes}`·`SocialReply.addrs`·`.nodes`, 친구·내 기기와는 지금 노드 `NodeContact{peer_id, onion?}`도, protocol.md
   "피어 찾기와 위치 기록"), 임시 연락처의 친구 추가 요청(`Propose`, 답의 `SocialReply.friends`)과 만료 알림(`ContactExpired`). 내
-  기기끼리는 `Devices{devices, spaces, contacts}`와 답의 같은 칸으로 공간·연락처 기록(`OwnContact`)을 맞춥니다(protocol.md "내 다른 기기로 전하기").
+  기기끼리는 `Devices{devices, spaces, contacts}`와 답의 같은 칸으로 공간·연락처 기록(`OwnContact`)을 맞추고(protocol.md "내 다른 기기로 전하기"),
+  내가 내준 크루 AI 프로필의 키를 봉인해 나눕니다(`AiKeys{sealed}`, protocol.md "AI 번역 프로필").
 - 연락처 링크: 링크 사용 `RedeemFriendLink(FriendRedeem{token, auth, profile})`, 수락
   `FriendAccepted{token, space, events, profile?, contact?: ContactTerms{expires_at?}}`(`contact`가 있으면 임시 연락처, 없으면
   예전 친구 링크의 친구), 응답 `FriendPending`(protocol.md "연락처 링크와 친구").
@@ -204,6 +205,7 @@ pub fn open(key: &Secret32, ad: &[u8], ciphertext: &[u8]) -> Result<Zeroizing<Ve
 pub fn pad(data: &[u8]) -> Vec<u8>;
 pub fn unpad(data: &[u8]) -> Result<&[u8], CryptoError>;
 // kdf.rs — HKDF-SHA256
+// door.rs — 크루 문: 시드에서 칸 8개의 onion 키(door_public, slot_public, slot_secret), 링크 비밀로 초대 봉인(seal_invite, open_invite)
 pub fn derive(ikm: &[u8], salt: &[u8], info: &[u8]) -> Secret32;
 // body.rs — 이벤트 본문 암·복호화(encode → zl::pack → pad → seal, AD = header.aead_ad()). 예전 판(압축 없음)도 읽음
 pub fn encrypt_body(key: &Secret32, header: &EventHeader, body: &EventBody) -> Result<Vec<u8>, CryptoError>;
@@ -468,6 +470,8 @@ impl NetHandle {
     fn tor_activity(&self) -> TorActivity;            // Arti 다이얼·스트림 시도 수(누출 시험의 동기화용)
     async fn tor_connect(&self, host: &str, port: u16, isolation: TorIsolation) -> Result<TorStream, NetError>;
         // libp2p 밖의 Arti TCP 스트림(Tor로 도는 기기의 링크 미리보기). 이름은 출구가 풂, 같은 `TorIsolation`끼리만 회로 공유
+    fn host_door(&self, nickname: String, secret: Zeroizing<[u8; 64]>, port: u16, tx: mpsc::Sender<TorStream>) -> Option<AbortHandle>;
+        // 밖에서 준 확장 키로 onion을 띄워 들어온 스트림을 넘김(크루 문). 키는 forget_doors_except(keep)로 지움
 }
 pub enum NetEvent { InboundRequest { peer: PeerId, req: Incoming, reply: oneshot::Sender<YpResponse> },
                     Gossip { from: PeerId, msg_id: MessageId, msg: GossipMessage },
@@ -482,6 +486,10 @@ TCP 평문 주소만, QUIC·릴레이 회로 없음), 들어오는 연결은 oni
 AutoNAT·DCUtR·릴레이·UPnP를 모두 끕니다([protocol.md](protocol.md#tor-전용-연결)). 앱 사용자 기기의 주 스웜은 늘 이것입니다.
 `onion_listen = false`에 `tor_share`로 주 스웜의 Arti를 함께 쓰는 Tor 스웜은 신뢰 스위치의 출구 스웜입니다(받지 않고 Tor 출구로만 겁니다).
 여기에 `tor_isolated`를 켠 것은 파일 스웜입니다(회로 하나에 스웜 하나, 큰 첨부의 조각을 상대 onion 주소로 회로 여럿에 나눠 받음, 데몬 `filelink.rs`).
+onion 주소의 마지막 걸기가 성공하지 못했으면(실패, 또는 시간 초과로 버려짐) 다음 걸기는 새 격리 토큰으로 겁니다. Arti 0.47은 받은
+설명서를 수명이 끝날 때까지 쥐고 소개 지점이 거절(NACK)할 때만 새로 받는데, 서비스가 막 다시 켜질 때 받은 설명서의 소개 지점이
+죽어 있으면 걸기마다 시간 초과로 끝나기 때문입니다(격리마다 서비스 상태가 따로라 새 격리는 설명서를 새로 받음). 성공하면 다시 기본
+격리로 회로를 함께 씁니다(`ArtiShared::begin_onion_dial`).
 직접 연결 스웜(`NetMode::Normal`)은 QUIC·TCP·릴레이·DCUtR·AutoNAT(설정하면 UPnP)를 쓰고 Arti를 조립하지 않아 onion 주소에 걸지
 못합니다. IPFS 공개망 노드는 쓰지 않습니다. 데몬은 이것을 직접 연결 시더·시험의 주 스웜(`--direct`)과 P2P 쪽 직접 스웜(P2P 전용
 채널·신뢰 스위치)에만 씁니다. identify는 onion 연결에서 쓰지 않고 onion·빈
@@ -525,6 +533,8 @@ src/
                    연결한 기기의 첫 동기화(`spawn_first_sync`), 인증 거절(Revoked), 폐기된 기기 지우기
   devlink.rs     — 새 기기 연결: 링크·QR 띄우기(`device.link.*`), 인증 전 요청(`DeviceLink`·`DeviceLinkPoll`), 6자리 번호, 승인한 묶음 봉인·설치
   shortlink.rs   — 짧은 연락처·초대 링크: 만든 긴 링크 남기기(다시 복사)·내주기(`GetLink`)·받아 오기
+  door.rs        — 크루 문: 멤버 기기마다 문 칸 onion 띄우기, `DoorRequest`(봉인 내주기·가입 받기, 4바이트 길이 틀
+                   `yangpa_net::{read_frame, write_frame}`), 문 링크로 가입, 추방·밴 뒤 문 바꾸기
   qr.rs          — 화면에 띄울 QR 코드(기기 연결 링크, 브리지 공유)
   supporter/     — 후원 모듈(별도 라이선스, LICENSE-SUPPORTER.md). mod.rs·api.rs(`supporter.*`·`flair.*` RPC)·flair.rs
   supporter/mod.rs — 후원자 확인(앱의 라이브러리 탭·콘텐츠 뷰어): GitHub 기기 로그인·Patreon PKCE 로그인(둘 다 비밀키 없음, Patreon은
@@ -541,7 +551,7 @@ src/
                    `SHA256SUMS.txt`에 있는 릴리스 파일만 데이터 폴더 `updates/`에 받기(`update.progress`). Tor로 도는 기기는 Arti로만,
                    사용자가 고른 `direct` 받기만 직접 연결(`blobs::preview::http_location`·`http_open`), 설치는 앱 셸(`src-tauri/src/update.rs`)
   ai.rs          — AI 번역(`ai.*`): 내 AI API 프로필(키는 DB 설정 `ai.profiles`), 크루 프로필 목록 만들기(`crew.set_ai_profiles`,
-                   키는 내준 기기의 `ai.crew_keys`에만), 내준 기기에게 번역 부탁하기·멤버 요청 대신 번역하기(`AiTranslate`), OpenAI 호환·Anthropic·Gemini
+                   키는 내준 계정 기기들의 `ai.crew_keys`에만, 내 기기끼리 `Social::AiKeys`로 나눔), 내준 계정의 기기에게 번역 부탁하기·멤버 요청 대신 번역하기(`AiTranslate`), OpenAI 호환·Anthropic·Gemini
                    요청(`blobs::preview::http_request`, Tor로 도는 기기는 Arti)과 JSON 응답 풀기
   supporter/flair.rs — 후원자 표시(카드 배너 월 14달러·후광 월 50달러 이상, GitHub 1회 후원은 30일): 확인한 단계와 후광 색을 상태 이벤트(`MemberFlair`)로 내
                    공간마다 내기, 해소기가 적용한 것을 사용자마다 모으기(`flair.user.<사용자>`, `crews::on_resolved`),

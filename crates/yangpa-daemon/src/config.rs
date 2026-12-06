@@ -302,6 +302,10 @@ pub struct NodeConfig {
     pub checkpoint: CheckpointOptions,
     /// 원년멤버 증서를 서명하는 개발자 계정(기본 [`yangpa_core::badge::DEVELOPER`], 시험에서 바꿈).
     pub developer: Option<yangpa_core::ids::UserId>,
+    /// 시험용: 크루 문을 Tor 대신 같은 프로세스 안의 이음으로 띄우고 엽니다(`door`). 실제 노드는 늘 거짓입니다.
+    pub door_loopback: bool,
+    /// 시험용: 추방·밴된 크루를 지우지 않습니다(지우지 않게 고친 클라이언트로 쫓겨난 뒤에도 못 읽는지 볼 때). 실제 노드는 늘 거짓입니다.
+    pub keep_removed_crews: bool,
 }
 
 /// 기본 STUN 서버: 가입 없이 쓰는 공개 STUN. 직접 연결 경로(P2P 스웜·SFU 호스트)가 공유기 밖 주소를 알아낼 때만
@@ -339,6 +343,8 @@ impl NodeConfig {
             default_stun_servers: DEFAULT_STUN_SERVERS.map(String::from).to_vec(),
             checkpoint: CheckpointOptions::default(),
             developer: yangpa_core::badge::DEVELOPER,
+            door_loopback: false,
+            keep_removed_crews: false,
         }
     }
 

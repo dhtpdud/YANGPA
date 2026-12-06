@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use yangpa_core::archive::{self, ArchiveEntry, ArchiveGrant};
-use yangpa_core::body::{CustomEmoji, EventBody, InviteInfo};
+use yangpa_core::body::{CustomEmoji, EventBody, InviteInfo, Secret32};
 use yangpa_core::checkpoint::{
     self as ckpt, DelegationCert, FrontierEntry, KeyHead, MAX_CHECKPOINT_REVOKED, MAX_OWNER_CHAIN,
     OwnershipCert, SignedCheckpoint,
@@ -23,11 +23,12 @@ use yangpa_core::ids::{
 use yangpa_core::links::ContactInfo;
 use yangpa_core::model::{
     BanInfo, ChannelKind, ChannelSettings, ChannelTransport, ChatTtl, CrewAi, CrewAiProfile,
-    CrewServers, EditRules, EmojiLimits, HistoryVisibility, InviteState, MAX_AI_ID, MAX_AI_MODEL,
-    MAX_AI_NAME, MAX_AI_PROFILES, MAX_AI_ROLES, MAX_AI_URL, MAX_CREW_SERVER_LEN, MAX_CREW_SERVERS,
-    MAX_SUBSCRIBER_ROLES, MAX_VOLATILE_CAP, MIN_VOLATILE_CAP, Member, Onboarding, OnboardingLangs,
-    OverwriteTarget, PermissionOverwrite, Permissions, Role, RoleDisplay, SharedMap, SpaceKind,
-    SpaceSettings, SpaceState, SubscriberRole, valid_attach_limit,
+    CrewServers, EditRules, EmojiLimits, HistoryVisibility, InviteSeal, InviteState, MAX_AI_ID,
+    MAX_AI_MODEL, MAX_AI_NAME, MAX_AI_PROFILES, MAX_AI_ROLES, MAX_AI_URL, MAX_CREW_SERVER_LEN,
+    MAX_CREW_SERVERS, MAX_INVITE_SEAL, MAX_SUBSCRIBER_ROLES, MAX_VOLATILE_CAP, MIN_VOLATILE_CAP,
+    Member, Onboarding, OnboardingLangs, OverwriteTarget, PermissionOverwrite, Permissions, Role,
+    RoleDisplay, SharedMap, SpaceKind, SpaceSettings, SpaceState, SubscriberRole,
+    valid_attach_limit,
 };
 
 pub(super) mod keys;
@@ -375,6 +376,8 @@ impl Machine {
                 onboarding: Default::default(),
                 onboarding_langs: Default::default(),
                 subscriber_roles: Default::default(),
+                door: None,
+                invite_seals: Default::default(),
             },
             deleted_channels: imbl::OrdSet::new(),
             deleted_roles: imbl::OrdSet::new(),
@@ -590,6 +593,8 @@ impl Machine {
             EventBody::CrewSubscriberRolesSet { roles } => {
                 self.crew_subscriber_roles_set(&user, roles)
             }
+            EventBody::CrewDoorSet { prev, seed } => self.crew_door_set(&user, prev.as_ref(), seed),
+            EventBody::InviteSeal { seal } => self.invite_seal(&user, seal),
         };
         self.settle(eff)
     }
@@ -1936,6 +1941,61 @@ impl Machine {
             self.need(user, Permissions::CREATE_INVITE)?;
         }
         self.st.invites.remove(idx);
+        self.st.invite_seals.retain(|s| s.token_hash != *hash);
+        Ok(Effect::changed())
+    }
+
+    /// 크루 문 시드. 처음 놓기는 `CREATE_INVITE`, 바꾸기(추방·밴 뒤 교체)는 추방·밴·크루 관리 권한 가운데 하나가
+    /// 있어야 하고 지금과 달라야 합니다. 초대 권한만 있는 멤버가 남의 문을 바꿔 링크를 끊지 못하게 합니다. `prev`가
+    /// 지금 문과 다르면(동시에 낸 다른 문이 먼저 적용됨) 거부해, 이긴 문을 덮어쓰지 않습니다.
+    fn crew_door_set(&mut self, user: &UserId, prev: Option<&[u8; 32]>, seed: &Secret32) -> R {
+        self.need_kind(SpaceKind::Crew)?;
+        if prev.copied() != self.st.door.as_ref().map(Secret32::door_id) {
+            return Err(AuthError::Invalid("다른 문이 먼저 놓임"));
+        }
+        match &self.st.door {
+            None => self.need(user, Permissions::CREATE_INVITE)?,
+            Some(cur) if cur == seed => return Err(AuthError::Invalid("이미 그 문")),
+            Some(_) => {
+                let p = self.st.base_permissions(user);
+                let any = [
+                    Permissions::KICK_MEMBERS,
+                    Permissions::BAN_MEMBERS,
+                    Permissions::MANAGE_SPACE,
+                ];
+                if !any.iter().any(|&q| p.contains(q)) {
+                    return Err(AuthError::MissingPermission(Permissions::KICK_MEMBERS));
+                }
+            }
+        }
+        self.st.door = Some(seed.clone());
+        Ok(Effect::changed())
+    }
+
+    /// 봉인된 초대 링크. 그 초대를 만든 사람만, 초대마다 하나, 찾기 값이 겹치지 않고 한도 안이어야 합니다.
+    fn invite_seal(&mut self, user: &UserId, seal: &InviteSeal) -> R {
+        self.need_kind(SpaceKind::Crew)?;
+        if seal.sealed.len() > MAX_INVITE_SEAL {
+            return Err(AuthError::Limit("봉인된 초대 크기"));
+        }
+        let inv = self
+            .st
+            .invites
+            .iter()
+            .find(|i| i.info.token_hash == seal.token_hash)
+            .ok_or(AuthError::UnknownInvite)?;
+        if inv.created_by != *user {
+            return Err(AuthError::Invalid("남의 초대 봉인"));
+        }
+        if self
+            .st
+            .invite_seals
+            .iter()
+            .any(|s| s.token_hash == seal.token_hash || s.lookup == seal.lookup)
+        {
+            return Err(AuthError::InviteExists);
+        }
+        self.st.invite_seals.push(seal.clone());
         Ok(Effect::changed())
     }
 
@@ -2423,6 +2483,8 @@ pub(super) mod synthetic {
                 onboarding: Default::default(),
                 onboarding_langs: Default::default(),
                 subscriber_roles: Default::default(),
+                door: None,
+                invite_seals: Default::default(),
             },
             deleted_channels: imbl::OrdSet::new(),
             deleted_roles: imbl::OrdSet::new(),

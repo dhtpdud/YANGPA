@@ -19,6 +19,10 @@
 //! 스트림·Tor 채널·파일·휘발성)은 둘 중 하나라도 신뢰하는 연결이 있으면 그쪽으로 먼저, 아니면 Tor로 갑니다
 //! ([`route_ok`], [`accepts`], [`split`], [`request`]). 인증·친구·통화 신호·안내는 Tor로 갑니다. 다만 P2P 전용 채널 통화의
 //! WebRTC 신호(제안·응답·후보·화면 보기)는 그 채널에 함께 참여한 기기와의 연결로 먼저 보냅니다([`request_call_signal`]).
+//!
+//! 갓 연결한 내 기기는 예외입니다: 승인 묶음을 직접 연결로 받아 갔으면 두 기기가 그 연결의 노드를 서로 기억해
+//! ([`learn_linked`]) Tor 인증을 기다리지 않고 P2P 인증하고, Tor로 인증되기 전까지 내 기기 목록·공간 알림
+//! (`Social(Devices)`)과 공간 따라잡기를 이 연결로 합니다([`own_without_tor`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -92,6 +96,8 @@ struct Learned {
     channels: Joined,
     /// 상대가 나를 신뢰함(내게 IP를 보여도 됨).
     trusted: bool,
+    /// 안내가 아니라 기기 연결로 알게 됨([`learn_linked`]). 첫 안내가 오면 그동안 건 기록을 지워 바로 다시 겁니다.
+    linked: bool,
 }
 
 /// P2P 쪽 스웜과 참여자 기록. 모두 RAM에만 둡니다.
@@ -979,10 +985,13 @@ fn learn(node: &Arc<Node>, user: UserId, device: DeviceId, hello: &P2pHello) {
         exit_peer,
         channels,
         trusted: peer.is_some() && hello.trusted,
+        linked: false,
     };
     let moved = {
         let learned = node.p2p.learned.lock();
-        learned.get(&device).is_some_and(|o| o.addrs != entry.addrs)
+        learned
+            .get(&device)
+            .is_some_and(|o| o.addrs != entry.addrs || o.linked)
     };
     if moved {
         // 상대 주소가 바뀌었으면(망을 옮김) 다시 거는 간격을 기다리지 않고 새 주소로 겁니다.
@@ -1010,6 +1019,23 @@ fn learn(node: &Arc<Node>, user: UserId, device: DeviceId, hello: &P2pHello) {
     }
     // 바라는 연결이 바뀌었을 수 있습니다(출구 스웜을 띄우거나 멈춤, 인증을 지움, 새로 걸기).
     reconcile(node);
+}
+
+/// 기기 연결로 막 이은 내 기기의 직접 노드를 기억합니다(승인 묶음을 직접 연결로 주고받은 두 노드). 그 기기와 Tor로
+/// 인증되기 전에 이 연결로 P2P 인증해 첫 동기화를 합니다. 안내로 이미 안 기기는 그대로 둡니다. `addrs`가 비면 걸지 않고
+/// 상대가 걸어 오기를 기다립니다(승인한 쪽은 새 기기의 받는 주소를 모름).
+pub(crate) fn learn_linked(node: &Node, device: DeviceId, peer: PeerId, addrs: Vec<Multiaddr>) {
+    let Ok(me) = node.me() else { return };
+    node.p2p.learned.lock().entry(device).or_insert(Learned {
+        user: me.user(),
+        peer: Some(peer),
+        addrs: addrs.into_iter().filter(dialable).collect(),
+        exit_peer: None,
+        channels: Joined::new(),
+        // 내 기기끼리는 늘 서로 신뢰합니다(`trust::trusts`).
+        trusted: true,
+        linked: true,
+    });
 }
 
 fn forget_device(node: &Arc<Node>, device: &DeviceId) {
@@ -1576,10 +1602,48 @@ fn accept(node: &Arc<Node>, side: Side, peer: PeerId, auth: &PeerAuth) {
     for space in spaces {
         sync_service::spawn_catch_up(node, space, peer);
     }
-    // 신뢰로 일반 내용도 이 연결로 나르면 Tor 피어로 한 번 더 맞춥니다(요청은 이 연결로 갑니다).
+    // 신뢰로 일반 내용도 이 연결로 나르면 Tor 피어로 한 번 더 맞춥니다(요청은 이 연결로 갑니다). Tor로 아직 인증하지
+    // 못한 내 기기면 이 연결의 피어로 맞춥니다.
     if let Some(tor) = normal_tor_peer(node, &peer) {
         sync_service::catch_up_peer(node, tor);
+    } else if own_without_tor(node, &peer) {
+        sync_service::catch_up_peer(node, peer);
     }
+}
+
+/// 이 P2P 피어가 아직 Tor로 인증되지 않은 내 다른 기기인지(기기 연결 직후). 그동안은 이 연결이 `Social(Devices)`와 공간
+/// 따라잡기를 Tor 대신 나릅니다.
+pub(crate) fn own_without_tor(node: &Node, peer: &PeerId) -> bool {
+    own_device(node, peer).is_some_and(|d| node.peers.authed_peer_of_device(&d).is_none())
+}
+
+/// Tor로 아직 인증하지 못한 내 기기들의 직접 연결 피어(기기 연결 직후). 키·사진 요청을 Tor 피어보다 먼저 이리로 묻습니다.
+pub(crate) fn own_direct_peers(node: &Node) -> Vec<PeerId> {
+    node.peers
+        .p2p_peers()
+        .into_iter()
+        .map(|(p, _, _)| p)
+        .filter(|p| own_without_tor(node, p))
+        .collect()
+}
+
+/// Tor로 아직 인증하지 못한 내 기기와 직접 연결로 인증돼 있으면 그 피어(기기 연결 직후). 새 이벤트를 이리로 밉니다.
+pub(crate) fn linked_peer(node: &Node, device: &DeviceId) -> Option<PeerId> {
+    if node.peers.authed_peer_of_device(device).is_some() {
+        return None;
+    }
+    node.peers
+        .p2p_peers()
+        .into_iter()
+        .find(|(p, _, d)| d == device && own_device(node, p).is_some())
+        .map(|(p, _, _)| p)
+}
+
+/// 이 P2P 피어가 내 다른 기기면 그 기기.
+fn own_device(node: &Node, peer: &PeerId) -> Option<DeviceId> {
+    let (user, device) = node.peers.p2p_identity(peer)?;
+    let me = node.me().ok()?;
+    (user == me.user() && device != me.device_id()).then_some(device)
 }
 
 /// 연결을 건 쪽의 P2P 인증. 이미 인증됐으면 바로 돌려줍니다.
@@ -1608,10 +1672,35 @@ async fn ensure_auth(node: &Arc<Node>, side: Side, peer: PeerId) -> Result<(User
                 return Err(Error::forbidden("이 기기와 바라는 P2P 연결이 아님"));
             }
             accept(node, side, peer, &theirs);
+            // 건 쪽이 내 기기 목록·공간을 알립니다(Tor 인증의 `identity::on_authenticated`와 같은 몫).
+            if own_without_tor(node, &peer) {
+                identity::spawn_send_devices(node, peer, theirs.user);
+            }
             Ok((theirs.user, theirs.device))
         }
         YpResponse::Error { code, .. } => Err(Error::forbidden(format!("P2P 인증 거절: {code:?}"))),
         _ => Err(Error::internal("인증 응답이 아님")),
+    }
+}
+
+/// 상대가 걸어 온 인증에 답만 했고 상대는 그 답을 아직 처리하지 못했을 때(이쪽 요청이 먼저 닿아 "인증 전"으로 거절됨) 내
+/// `Auth`를 한 번 더 보내 받아 주게 합니다(`peers::reconfirm_auth`의 P2P 판). 받아 주면 true.
+pub(crate) async fn reconfirm(node: &Arc<Node>, peer: PeerId) -> bool {
+    let side = side_of(node, &peer);
+    let lock = node.p2p.auth_locks.lock().entry(peer).or_default().clone();
+    let _g = lock.lock().await;
+    let Some(h) = handle_of(node, side) else {
+        return false;
+    };
+    let local = h.local_peer_id();
+    let Ok(mine) = auth_for(node, &local, &peer) else {
+        return false;
+    };
+    match h.request(peer, YpRequest::Auth(Box::new(mine))).await {
+        Ok(YpResponse::Auth(theirs)) => theirs
+            .verify(&peer.to_bytes(), &local.to_bytes(), MAX_AUTH_SKEW_MS)
+            .is_ok(),
+        _ => false,
     }
 }
 
@@ -2044,7 +2133,8 @@ pub(crate) fn push(node: &Arc<Node>, space: SpaceId, events: Vec<SignedEvent>) {
 // ───────────── P2P 쪽 스웜에서 받은 요청 ─────────────
 
 /// P2P 쪽 스웜에서 받는 요청: 인증, 기기 연결, 그리고 인증된 뒤의 데이터 요청(이벤트 전송·따라잡기·파일·휘발성 채널). 무엇을
-/// 내줄지는 각 처리기가 [`route_ok`]로 가립니다. 나머지(공간·친구·통화 신호·안내 등)는 Tor로만 받습니다.
+/// 내줄지는 각 처리기가 [`route_ok`]로 가립니다. 기기 연결 직후의 내 기기에게서는 `Social(Devices)`·`GetStateKeys`·
+/// `GetChannelRoots`도 받습니다. 나머지(공간·친구·통화 신호·안내 등)는 Tor로만 받습니다.
 async fn handle_inbound(node: &Arc<Node>, side: Side, peer: PeerId, req: Incoming) -> YpResponse {
     if node.me.read().is_none() {
         return YpResponse::error(WireErrorCode::Unauthenticated, "이 노드에 아직 신원이 없음");
@@ -2071,7 +2161,14 @@ async fn handle_inbound(node: &Arc<Node>, side: Side, peer: PeerId, req: Incomin
             return devlink::handle_request(node, peer, *r);
         }
         YpRequest::DeviceLinkPoll { token } if side == Side::Direct => {
-            return devlink::handle_poll(node, peer, token);
+            let resp = devlink::handle_poll(node, peer, token);
+            // 승인 묶음을 이 연결로 받아 간 새 기기: Tor를 기다리지 않고 이 연결로 P2P 인증받게 기억합니다.
+            if matches!(resp, YpResponse::DeviceLinkGrant(_))
+                && let Some(device) = devlink::granted_device(node, peer, &token)
+            {
+                learn_linked(node, device, peer, Vec::new());
+            }
+            return resp;
         }
         req => req,
     };
@@ -2122,6 +2219,24 @@ async fn handle_inbound(node: &Arc<Node>, side: Side, peer: PeerId, req: Incomin
         } => volatile::handle_key_wrap(node, peer, space, channel, generation, wrap, recipients),
         // P2P 전용 채널의 글 쓰는 중 알림(처리기가 `route_ok`로 채널을 가림).
         YpRequest::Typing { space, channel } => crate::typing::handle(node, peer, space, channel),
+        // 내 기기의 기기 목록·공간 알림(기기 연결 직후 Tor로 인증되기 전에 보냄). 남의 기기는 Tor로만.
+        YpRequest::Social(r @ yangpa_core::wire::SocialRequest::Devices { .. })
+            if own_device(node, &peer).is_some() =>
+        {
+            identity::handle_social(node, peer, r).await
+        }
+        // 기기 연결 직후의 내 기기가 받아들인 공간의 상태를 열 키(답은 그 기기의 상자 키로 봉인). 남의 기기는 Tor로만.
+        YpRequest::GetStateKeys { space, ids } if own_device(node, &peer).is_some() => {
+            crate::keygroup::relay::handle_get_state_keys(node, &peer, space, ids)
+        }
+        // 연결 전에 쓴 글을 열 채널 뿌리(같은 봉인, 답하는 쪽 검사도 Tor와 같음).
+        YpRequest::GetChannelRoots {
+            space,
+            channel,
+            ids,
+        } if own_device(node, &peer).is_some() => {
+            crate::keygroup::relay::handle_get_roots(node, &peer, space, channel, ids)
+        }
         YpRequest::Signal {
             space,
             channel,

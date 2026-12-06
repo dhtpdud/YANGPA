@@ -1980,6 +1980,7 @@ mod tests {
                         volatile_cap: None,
                         volatile_full: false,
                         has_new: false,
+                        history_syncing: false,
                     };
                     to_v(vec![
                         view(NOTICE, ChannelSettings::text("공지")),

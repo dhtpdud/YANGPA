@@ -7,6 +7,7 @@ pub mod aead;
 pub mod blob;
 pub mod blobpack;
 pub mod body;
+pub mod door;
 pub mod error;
 pub mod identity;
 pub mod kdf;

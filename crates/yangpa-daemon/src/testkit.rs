@@ -33,14 +33,31 @@ use crate::error::{Error, Result};
 use crate::node::Node;
 use crate::{ingest, keys, messages, peers};
 
-/// 피어가 보낸 것처럼 이벤트를 적용합니다(인증·멤버 검사 없이 적용 경로만).
+/// 피어가 보낸 것처럼 이벤트를 적용합니다(인증·멤버 검사 없이 적용 경로만). 노드가 멈췄으면 오류입니다.
 pub async fn ingest_from(
     node: &Arc<Node>,
     space: SpaceId,
     events: Vec<SignedEvent>,
     from: PeerId,
 ) -> Result<IngestReport> {
-    ingest::ingest(node, space, events, Source::Peer(from)).await
+    unless_stopped(
+        node,
+        ingest::ingest(node, space, events, Source::Peer(from)),
+    )
+    .await
+}
+
+/// 멈춘 노드는 적용 잠금을 놓지 않아(`Node::shutdown`) 적용이 끝없이 기다립니다. 폐기를 안 기기는 스스로 지우고 몇 초 뒤
+/// 멈추므로(`identity::wipe`), 시험이 그 노드에 넘겨도 걸리지 않게 멈추면 오류로 끝냅니다.
+async fn unless_stopped<T>(
+    node: &Node,
+    f: impl std::future::Future<Output = Result<T>>,
+) -> Result<T> {
+    let mut stop = node.shutdown_signal();
+    tokio::select! {
+        r = f => r,
+        _ = stop.wait_for(|s| *s) => Err(Error::internal("노드가 멈춤")),
+    }
 }
 
 /// 실시간 전파(gossip·`PushEvents`)로 받은 것처럼 적용합니다. 인증·멤버 검사 없이 적용 경로만 타고, 상태·키 갱신 이벤트는
@@ -51,7 +68,7 @@ pub async fn ingest_live_from(
     events: Vec<SignedEvent>,
     from: PeerId,
 ) -> Result<IngestReport> {
-    ingest::ingest_live(node, space, events, from).await
+    unless_stopped(node, ingest::ingest_live(node, space, events, from)).await
 }
 
 /// 이 노드의 기기로 서명한 본문 없는(머리만) 상태 이벤트 `n`개. 이 노드에 넣지도 전파하지도 않습니다(받는 쪽의
@@ -282,13 +299,18 @@ pub fn ai_stored_crew_keys(node: &Arc<Node>) -> Vec<(SpaceId, String)> {
     crate::ai::stored_keys_for_test(node)
 }
 
+/// 상태의 지금 판 크루 AI 키가 이 기기에 있어 공급자에게 바로 물을 수 있는지.
+pub fn ai_has_current_crew_key(node: &Arc<Node>, space: SpaceId, id: &str) -> bool {
+    crate::ai::has_current_key_for_test(node, space, id)
+}
+
 /// 예전 판이 멤버 기기에 나눠 준 것처럼 크루 AI 키를 넣고, 시작 때의 정리(`ai::start`)를 다시 돌립니다.
 pub fn ai_put_received_key_and_restart(node: &Arc<Node>, space: SpaceId, id: &str, key: &str) {
     crate::ai::put_key_for_test(node, space, id, key);
     crate::ai::start(node);
 }
 
-/// 내 프로필 번역 요청(`texts[0]`)이 쓸 캐시 열쇠에 번역을 넣고 그 열쇠를 돌려줍니다.
+/// 번역 요청(`texts[0]`, 내 프로필·크루 프로필)이 쓸 캐시 열쇠에 번역을 넣고 그 열쇠를 돌려줍니다.
 pub fn ai_cache_seed(
     node: &Arc<Node>,
     p: &yangpa_rpc::api::AiTranslateParams,
@@ -381,6 +403,13 @@ pub async fn send_unpropagated_with_root(
 /// 피어와 `Auth`를 주고받습니다(상대가 친구·멤버로 믿지 않으면 오류).
 pub async fn authenticate(node: &Arc<Node>, peer: PeerId) -> Result<()> {
     peers::ensure_auth(node, peer).await.map(|_| ())
+}
+
+/// `from`의 `Auth`를 믿을지 다시 보지 않고 바로 기억합니다(믿기로 본 뒤 기억하기 전에 신뢰가 바뀐 경합 흉내).
+pub fn remember_auth_from(node: &Arc<Node>, from: &Node) -> Result<()> {
+    let auth = peers::my_auth(from, &node.peer_id())?;
+    peers::remember(node, &from.peer_id(), &auth);
+    Ok(())
 }
 
 /// 음성·Tor·위치 기록·주소 기록(B5) 시험 도우미.
@@ -753,6 +782,24 @@ pub fn is_authed(node: &Node, peer: PeerId) -> bool {
     node.peers.identity_of(&peer).is_some()
 }
 
+/// 이 노드만 그 피어의 인증을 잊습니다(상대의 `Auth` 답을 아직 처리하지 못한 것처럼). 잊은 사용자·기기를 돌려줍니다.
+pub fn forget_auth(node: &Node, peer: PeerId) -> Option<(UserId, DeviceId)> {
+    let id = node.peers.identity_of(&peer)?;
+    node.peers.forget_devices(&[id.1]);
+    Some(id)
+}
+
+/// 잊었던 인증을 되돌립니다(늦게 온 `Auth` 답을 이제 처리한 것처럼, 상대에게는 아무것도 보내지 않음).
+pub fn restore_auth(node: &Node, peer: PeerId, (user, device): (UserId, DeviceId)) {
+    node.peers.set_authed(peer, user, device);
+}
+
+/// 그 피어에게 임시 연락처 만료 알림(`Social(ContactExpired)`)을 보내고 답을 기다립니다.
+pub async fn tell_contact_expired(node: &Node, peer: PeerId) {
+    let req = YpRequest::Social(yangpa_core::wire::SocialRequest::ContactExpired);
+    let _ = node.net.request(peer, req).await;
+}
+
 /// 그 피어와의 연결을 끊습니다(망이 바뀌어 끊긴 것처럼, 차단은 하지 않음).
 pub fn disconnect(node: &Node, peer: PeerId) {
     node.net.disconnect(peer);
@@ -829,6 +876,11 @@ pub fn tor_download_limits(node: &Node) -> Option<(usize, u32, u32)> {
 /// 진행 중인 따라잡기가 없는지.
 pub fn catch_up_idle(node: &Node) -> bool {
     crate::sync_service::catch_up_idle(node)
+}
+
+/// 이 (공간, 피어) 따라잡기가 끝나지 않고 도는 것으로 둡니다.
+pub fn hold_catch_up(node: &Node, space: SpaceId, peer: PeerId) {
+    crate::sync_service::hold_catch_up(node, space, peer)
 }
 
 /// 이 공간의 따라잡기가 도는 중인지.
@@ -1204,6 +1256,11 @@ pub fn install_stolen_seed(victim: &Node, thief: &Arc<Node>) -> Result<DeviceId>
 /// 띄운 기기 연결 링크의 기한을 지난 것으로 만듭니다.
 pub fn expire_device_link(node: &Node) {
     crate::devlink::expire(node);
+}
+
+/// 새 기기가 승인 뒤 첫 인증을 걸지 않게 합니다(Tor가 아직 준비되지 않은 새 기기 흉내).
+pub fn skip_first_auth(node: &Node) {
+    crate::devlink::skip_first_auth(node);
 }
 
 /// 이 노드의 신원 키·기기 키로 `base`에 새 기기 하나를 더한 판을 공동 서명합니다. 더한 기기 ID도 돌려줍니다.
@@ -2249,6 +2306,11 @@ pub fn hold_root_relay(node: &Node, hold: bool) {
         .store(hold, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// 열어 본 채널 기록을 모두 잊습니다(이 기능 전의 기기처럼). 다시 띄우면 이 기기에 있던 내 글의 채널을 한 번 다시 옮깁니다.
+pub fn forget_opened_channels(node: &Node) {
+    crate::policy::forget_opened(node);
+}
+
 /// 저장소를 보지 않고, 이 기기가 보관한 그룹 상태·받은 R만으로 그 메시지의 채널 뿌리를 파생할 수 있는지.
 pub fn can_derive_root(node: &Node, header: &EventHeader) -> bool {
     let (KeyRef::Record { root }, Some(channel)) = (header.key, header.channel) else {
@@ -2333,4 +2395,14 @@ pub async fn synthetic_members(
     ingest::ingest(node, space, out.clone(), Source::Local).await?;
     crate::keygroup::on_state_changed(node, space);
     Ok(out)
+}
+
+/// 이 노드가 띄운 크루 문 칸 수.
+pub fn door_hosting(node: &Node) -> usize {
+    crate::door::hosting(node)
+}
+
+/// 같은 프로세스 문(`NodeConfig::door_loopback`)에서 이 문 링크의 칸 가운데 받는 쪽이 살아 있는 것이 있는지.
+pub fn door_link_reachable(url: &str) -> bool {
+    crate::door::loopback_reachable(url)
 }

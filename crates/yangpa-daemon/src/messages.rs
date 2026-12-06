@@ -213,6 +213,7 @@ pub(crate) fn notify_view(node: &Node, space: &SpaceId, rec: &MessageRecord) -> 
         }
     });
     NotifyView {
+        history: crate::history::is_old(node, space, &rec.channel, rec.lamport),
         sender: Some(NotifySender {
             user,
             name: author_name,

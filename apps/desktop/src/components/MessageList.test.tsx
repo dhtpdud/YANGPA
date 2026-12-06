@@ -11,11 +11,17 @@ import { cleanup, render } from '../test/dom';
 import { MessageList } from './MessageList';
 
 const fake = vi.hoisted(() => {
-  const state = { count: 0 };
+  // 행마다 40px.
+  const state = { count: 0, key: (i: number): string | number => i };
+  const item = (i: number) => ({ index: i, key: state.key(i), start: i * 40, size: 40, end: (i + 1) * 40, lane: 0 });
   const v = {
     scrollToEnd: vi.fn(),
     scrollToIndex: vi.fn(),
-    getVirtualItems: () => Array.from({ length: state.count }, (_, i) => ({ index: i, key: i, start: i * 40, size: 40, end: (i + 1) * 40, lane: 0 })),
+    scrollToOffset: vi.fn(),
+    getVirtualItems: () => Array.from({ length: state.count }, (_, i) => item(i)),
+    get measurementsCache() {
+      return Array.from({ length: state.count }, (_, i) => item(i));
+    },
     getTotalSize: () => state.count * 40,
     isAtEnd: () => false,
     measureElement: () => undefined,
@@ -24,8 +30,9 @@ const fake = vi.hoisted(() => {
 });
 
 vi.mock('@tanstack/react-virtual', () => ({
-  useVirtualizer: (o: { count: number }) => {
+  useVirtualizer: (o: { count: number; getItemKey: (i: number) => string | number }) => {
     fake.state.count = o.count;
+    fake.state.key = o.getItemKey;
     return fake.v;
   },
 }));
@@ -48,6 +55,7 @@ beforeEach(() => {
 afterEach(async () => {
   await cleanup();
   fake.v.scrollToEnd.mockClear();
+  fake.v.scrollToOffset.mockClear();
   useStore.setState({ sent: null, channels: {} });
 });
 
@@ -72,6 +80,31 @@ describe('보낸 메시지로 내리기', () => {
     expect(fake.v.scrollToEnd).toHaveBeenCalledTimes(1);
     setMessages([m('m1', 1), m('m2', 2), m('m3', 3)]);
     expect(fake.v.scrollToEnd).toHaveBeenCalledTimes(1);
+  });
+
+  it('위로 지난 기록이 끼어들면 맨 아래에 있던 화면은 맨 아래에 둔다', async () => {
+    setMessages([m('m3', 3)]);
+    await render(<MessageList space="S" channel="A" />);
+    fake.v.scrollToEnd.mockClear();
+    setMessages([m('m1', 1), m('m2', 2), m('m3', 3)]);
+    expect(fake.v.scrollToEnd).toHaveBeenCalledTimes(1);
+  });
+
+  it('위로 올려 보던 중이면 보던 메시지를 같은 자리에 다시 둔다', async () => {
+    setMessages([m('m3', 3), m('m4', 4)]);
+    const { el: root } = await render(<MessageList space="S" channel="A" />);
+    // 행: 시작(0) · 날짜(40) · m3(80) · m4(120). 맨 아래가 아닌 50px에서 m3이 위에서 30px 아래에 보임.
+    const el = root.querySelector<HTMLElement>('.msg-scroll')!;
+    Object.defineProperty(el, 'scrollHeight', { configurable: true, value: 1000 });
+    el.scrollTop = 50;
+    act(() => {
+      el.dispatchEvent(new Event('scroll'));
+    });
+    fake.v.scrollToEnd.mockClear();
+    // m1·m2가 m3 위에 끼면 m3은 160px로 갑니다.
+    setMessages([m('m1', 1), m('m2', 2), m('m3', 3), m('m4', 4)]);
+    expect(fake.v.scrollToOffset).toHaveBeenCalledWith(130);
+    expect(fake.v.scrollToEnd).not.toHaveBeenCalled();
   });
 
   it('다른 채널·글타래에서 보낸 신호나 오래된 신호로는 움직이지 않는다', async () => {

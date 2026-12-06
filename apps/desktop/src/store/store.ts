@@ -33,6 +33,7 @@ import {
   type DeviceId,
   type DeviceLinkRequestView,
   type DeviceLinkStatus,
+  type SyncProgress,
   type VoiceParticipant,
 } from '../api/types';
 import { appLinkKind, channelLink } from '../lib/links';
@@ -321,6 +322,10 @@ export interface State extends ApplyState {
   sent: { key: string; id: EventId; at: number } | null;
   /** 첫 동기화 화면을 이번 실행에서 넘김. */
   firstSyncSkipped: boolean;
+  /** 첫 동기화가 지금 받는 것(`device.sync_progress`). 첫 알림 전에는 null. */
+  syncProgress: SyncProgress | null;
+  /** 응답을 기다리는 크루 참가 수(레일에 그만큼 자리 아이콘을 돌림, `modals/Crew.tsx` `joinCrew`). */
+  joining: number;
   /** 내 링크로 들어와 승인을 기다리는 새 기기. 참이면 허용 창을 띄웁니다. */
   deviceLinkRequest: DeviceLinkRequestView | null;
   /** 새 기기 쪽: 쓰던 기기의 판단. 연결 화면이 읽고 지웁니다. */
@@ -390,7 +395,8 @@ export interface Actions {
 
   refreshSpaces(): Promise<void>;
   refreshSpace(space: SpaceId): void;
-  ensureSpace(space: SpaceId): Promise<SpaceView | undefined>;
+  /** 공간 보기(없으면 읽음). `fresh`면 있어도 새로 읽습니다. */
+  ensureSpace(space: SpaceId, fresh?: boolean): Promise<SpaceView | undefined>;
   refreshFriends(): Promise<void>;
   /** 내 신원을 다시 읽습니다(내 프로필이 다른 기기에서 왔을 때). */
   refreshIdentity(): Promise<void>;
@@ -574,9 +580,11 @@ export function defaultChannel(view: SpaceView, remembered?: ChannelId): Channel
   const ok = (c: ChannelView) => c.settings.kind !== 'category';
   if (remembered && view.channels.some((c) => c.channel === remembered && ok(c))) return remembered;
   const sorted = sortChannels(view.channels).filter(ok);
+  // 사이드바 맨 위의 글·포럼 채널(음성은 들어가는 곳이 아니라 건너뜀).
+  const chat = (c: ChannelView) => c.settings.kind === 'text' || c.settings.kind === 'forum';
   return (
-    sorted.find((c) => c.settings.kind === 'text' && c.settings.security === 'normal')?.channel ??
-    sorted.find((c) => c.settings.kind === 'text')?.channel ??
+    sorted.find((c) => chat(c) && c.settings.security === 'normal')?.channel ??
+    sorted.find(chat)?.channel ??
     sorted[0]?.channel ??
     null
   );
@@ -680,6 +688,13 @@ export const useStore = create<Store>()((set, get) => {
         break;
       case 'refreshIdentity':
         void s.refreshIdentity();
+        break;
+      // 건너뛰기와 같은 표시라 늦게 온 first_syncing: true 응답이 화면을 되살리지 못합니다.
+      case 'firstSynced':
+        set({ firstSyncSkipped: true });
+        break;
+      case 'syncProgress':
+        set({ syncProgress: e.progress });
         break;
       case 'supporter':
         void s.refreshSupporter();
@@ -965,6 +980,8 @@ export const useStore = create<Store>()((set, get) => {
     client: null,
     phase: 'loading',
     firstSyncSkipped: false,
+    syncProgress: null,
+    joining: 0,
     deviceLinkRequest: null,
     deviceLinkResult: null,
     deviceLinkUrl: null,
@@ -1213,14 +1230,14 @@ export const useStore = create<Store>()((set, get) => {
       );
     },
 
-    async ensureSpace(space) {
+    async ensureSpace(space, fresh = false) {
       const have = get().views[space];
-      if (have) return have;
+      if (have && !fresh) return have;
       const client = get().client;
-      if (!client) return undefined;
+      if (!client) return have;
       const view = await client.call('space.get', { space }).catch(() => undefined);
       if (view) set({ views: { ...get().views, [space]: view } });
-      return view;
+      return view ?? have;
     },
 
     async refreshIdentity() {
@@ -1387,6 +1404,7 @@ export const useStore = create<Store>()((set, get) => {
         me: null,
         myDevice: null,
         firstSyncSkipped: false,
+        syncProgress: null,
         deviceLinkRequest: null,
         deviceLinkResult: null,
         supporter: null,

@@ -99,6 +99,23 @@ describe('답하기 창', () => {
     expect(useStore.getState().prefs.onboarded).toEqual([SPACE]);
     expect(onClose).toHaveBeenCalled();
   });
+
+  it('가입 직후 채널 없이 뜬 창을 닫으면 맨 위 채널로 들어간다', async () => {
+    const { ensureSpace, selectSpace } = useStore.getState();
+    const fresh = vi.fn(async () => view());
+    const enter = vi.fn(async () => undefined);
+    useStore.setState({ me: 'me', views: { [SPACE]: view() }, selected: { space: SPACE, channel: null }, ensureSpace: fresh, selectSpace: enter });
+    try {
+      const onClose = vi.fn();
+      const { el } = await render(<CrewOnboardingModal space={SPACE} onClose={onClose} />);
+      await click(button(el, '나중에'));
+      expect(onClose).toHaveBeenCalled();
+      expect(fresh).toHaveBeenCalledWith(SPACE, true);
+      expect(enter).toHaveBeenCalledWith(SPACE);
+    } finally {
+      useStore.setState({ ensureSpace, selectSpace, selected: { space: 'home', channel: null } });
+    }
+  });
 });
 
 async function typeInto(input: HTMLInputElement, value: string) {

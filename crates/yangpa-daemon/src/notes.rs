@@ -222,7 +222,7 @@ fn merge(node: &Node, items: Vec<NoteItem>) {
 }
 
 /// 내 활성 기기의 상자 공개 키.
-fn box_key_of(node: &Node, device: &DeviceId) -> Option<BoxPublicKey> {
+pub(crate) fn box_key_of(node: &Node, device: &DeviceId) -> Option<BoxPublicKey> {
     let me = node.me().ok()?;
     me.devices
         .list

@@ -18,6 +18,11 @@ const MAX_RUNNING = 2;
 const MAX_CACHE = 4000;
 /** 실패한 조건(프로필·언어)은 이만큼 다시 보내지 않습니다(같은 오류 알림이 쏟아지지 않게). */
 const FAIL_COOLDOWN_MS = 60_000;
+/**
+ * 실패한 뒤 번역을 받지 못한 글을 저절로 다시 묻는 횟수(쉬는 시간이 끝날 때마다, 성공하면 처음부터). 한 번의 일시적
+ * 오류로 화면의 나머지 글이 원문으로 남지 않게 하되, 키 오류 같은 영구 오류가 끝없이 돌지 않게 셉니다.
+ */
+const MAX_RETRIES = 3;
 
 type Waiter = (r: AiTranslation | null) => void;
 
@@ -31,8 +36,29 @@ let running = 0;
 /** 캐시를 비울 때마다 늘어, 보이는 글이 다시 번역을 요청하게 합니다. */
 let generation = 0;
 const genListeners = new Set<() => void>();
+/** 조건별로 저절로 다시 물은 횟수와, 다시 묻기를 기다리는 조건. */
+const retries = new Map<string, number>();
+const retryPending = new Set<string>();
+/** 요청이 실패한(또는 쉬는 중이라 보내지 못한) 글의 캐시 키. 다시 묻기는 이 글만 다시 보냅니다. 답이 와도 번역이 없던
+ *  글(null)은 넣지 않아, 다시 묻기마다 크루 AI 키를 쓰지 않습니다. */
+const failed = new Set<string>();
+/** 다시 묻기 때마다 늘어, 번역을 받지 못한 글만 다시 요청하게 합니다(받은 글은 그대로). */
+let retryTick = 0;
+const retryListeners = new Set<() => void>();
 
 const groupOf = (ctx: TrCtx) => JSON.stringify(ctx.params);
+
+function scheduleRetry(group: string) {
+  const n = retries.get(group) ?? 0;
+  if (n >= MAX_RETRIES || retryPending.has(group)) return;
+  retries.set(group, n + 1);
+  retryPending.add(group);
+  setTimeout(() => {
+    retryPending.delete(group);
+    retryTick++;
+    for (const l of retryListeners) l();
+  }, FAIL_COOLDOWN_MS + 500);
+}
 
 function settle(key: string, r: AiTranslation | null, keep: boolean) {
   if (r && keep) {
@@ -50,15 +76,24 @@ async function run(job: (typeof jobs)[number]) {
   try {
     if (!client) throw new Error(t('데몬에 연결되지 않았습니다'));
     const { items } = await client.call('ai.translate', { ...job.ctx.params, texts: job.texts });
+    retries.delete(groupOf(job.ctx));
+    for (const k of job.keys) failed.delete(k);
     // 도는 중에 캐시를 비웠으면 옛 결과는 캐시에 다시 넣지 않습니다.
     job.keys.forEach((k, i) => settle(k, items[i] ?? null, !job.ctx.volatile && gen === generation));
   } catch (e) {
     const group = groupOf(job.ctx);
-    if ((failedUntil.get(group) ?? 0) < Date.now()) {
+    // 저절로 다시 묻는 중의 실패는 알리지 않고, 다시 묻기를 다 쓰면 다시 알립니다.
+    const n = retries.get(group) ?? 0;
+    const quiet = n > 0 && n < MAX_RETRIES;
+    if (!quiet && (failedUntil.get(group) ?? 0) < Date.now()) {
       useStore.getState().toast('error', t('AI 번역 실패: {error}', { error: e instanceof Error ? e.message : String(e) }));
     }
     failedUntil.set(group, Date.now() + FAIL_COOLDOWN_MS);
-    for (const k of job.keys) settle(k, null, false);
+    scheduleRetry(group);
+    for (const k of job.keys) {
+      failed.add(k);
+      settle(k, null, false);
+    }
   }
 }
 
@@ -102,7 +137,10 @@ export function translate(ctx: TrCtx, text: string): Promise<AiTranslation | nul
   const hit = cache.get(key);
   if (hit) return Promise.resolve(hit);
   const group = groupOf(ctx);
-  if ((failedUntil.get(group) ?? 0) > Date.now()) return Promise.resolve(null);
+  if ((failedUntil.get(group) ?? 0) > Date.now()) {
+    failed.add(key);
+    return Promise.resolve(null);
+  }
   return new Promise((resolve) => {
     const waiting = inflight.get(key);
     if (waiting) {
@@ -120,12 +158,15 @@ export function translate(ctx: TrCtx, text: string): Promise<AiTranslation | nul
 /** 설정을 바꿔 다시 시도할 때(프로필 저장 등) 실패 기록을 지웁니다. */
 export function resetTranslateFailures() {
   failedUntil.clear();
+  retries.clear();
 }
 
 /** 번역 캐시 초기화: 메모리의 번역 결과·실패 기록을 지우고 보이는 글을 다시 번역합니다. */
 export function clearTranslateCache() {
   cache.clear();
   failedUntil.clear();
+  retries.clear();
+  failed.clear();
   generation++;
   for (const l of genListeners) l();
 }
@@ -133,6 +174,11 @@ export function clearTranslateCache() {
 function subscribeGen(l: () => void) {
   genListeners.add(l);
   return () => genListeners.delete(l);
+}
+
+function subscribeRetry(l: () => void) {
+  retryListeners.add(l);
+  return () => retryListeners.delete(l);
 }
 
 /** 번역할 만한 글인지(빈 글·기호만은 보내지 않음). */
@@ -160,21 +206,26 @@ export function useTranslated(text: string | undefined, space: SpaceView | undef
   const prefs = useStore((s) => s.prefs.aiTr);
   const me = useStore((s) => s.identity?.user);
   const gen = useSyncExternalStore(subscribeGen, () => generation);
+  const tick = useSyncExternalStore(subscribeRetry, () => retryTick);
   const sep = !channel && text ? slugSep(text) : null;
   // 이모지 표기(`<:pepe_happy:1>`) 안의 `_`는 풀지 않습니다(풀면 그림이 깨짐).
   const sent = sep && text ? mapOutsideEmoji(text, (s) => s.replace(SEP_RUN, ' ')) : text;
   const ctx = worth(sent) ? trContext(prefs, space, channel, me) : null;
   const key = ctx ? `${gen}\n${ctx.cacheKey}\n${JSON.stringify(ctx.params)}\n${sent}` : '';
-  const [result, setResult] = useState<{ key: string; r: AiTranslation | null } | null>(null);
+  const [result, setResult] = useState<{ key: string; r: AiTranslation | null; tick: number } | null>(null);
+  // 요청이 실패한 글만 다시 묻기 때마다 다시 요청합니다. 받은 글(번역이 없던 글 포함)은 그때의 값을 그대로 둬 다시
+  // 보내지 않습니다(캐시에 두지 않는 휘발성 글이 다시 AI로 가지 않게).
+  const failedNow = !!ctx && result?.key === key && result.r === null && failed.has(`${ctx.cacheKey}\n${sent}`);
+  const retry = failedNow ? tick : (result?.tick ?? 0);
   useEffect(() => {
     if (!ctx || !sent) return;
     let alive = true;
-    void translate(ctx, sent).then((r) => alive && setResult({ key, r }));
+    void translate(ctx, sent).then((r) => alive && setResult({ key, r, tick: retry }));
     return () => {
       alive = false;
     };
     // ctx는 key에 모두 들어 있습니다.
-  }, [key]);
+  }, [key, retry]);
   const got = ctx && sent ? (result?.key === key ? result.r : cache.get(`${ctx.cacheKey}\n${sent}`) ?? null) : null;
   const r = got && sep ? { ...got, text: got.text.replace(SPACE_RUN, sep) } : got;
   return r && r.text.trim() && r.text !== text ? r : null;

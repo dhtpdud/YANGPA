@@ -5,7 +5,7 @@
 // - 위쪽 끝 근처로 스크롤하면 keyset 페이지(message.list before)를 더 읽습니다.
 // - 포럼 글타래는 데몬이 맨 앞 페이지에 게시글 자체를 함께 주므로, 그 메시지를 맨 위 게시글(제목·태그·본문)로 그립니다.
 
-import { useVirtualizer } from '@tanstack/react-virtual';
+import { useVirtualizer, type VirtualItem } from '@tanstack/react-virtual';
 import { ArrowDown, CloudOff, Hash, Flame, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { ChannelView, GapView, MessageView } from '../api/types';
@@ -22,6 +22,8 @@ const EMPTY_MSGS: MessageView[] = [];
 /** 보낸 뒤 이 시간 안에 들어온 내 메시지만 따라 내립니다(600ms 재조회 대비 여유). */
 const SENT_FOLLOW_MS = 5000;
 const EMPTY_GAPS: GapView[] = [];
+
+const isMessageRow = (r: Row | undefined) => r?.kind === 'message' || r?.kind === 'post';
 
 function estimate(row: Row | undefined): number {
   if (!row) return 40;
@@ -80,9 +82,11 @@ export function MessageList({
   const gaps = state?.gaps ?? EMPTY_GAPS;
   const reachedStart = !!state?.reachedStart;
   const loadingOlder = !!state?.loadingOlder;
+  // 지난 기록을 받는 동안은 아직 시작이 아니므로 맨 위에 불러오는 중을 보입니다.
+  const syncing = !!channelView?.history_syncing;
   const rows = useMemo(
-    () => buildRows({ messages, gaps, reachedStart, loadingOlder, post: thread }),
-    [messages, gaps, reachedStart, loadingOlder, thread],
+    () => buildRows({ messages, gaps, reachedStart: reachedStart && !syncing, loadingOlder: loadingOlder || syncing, post: thread }),
+    [messages, gaps, reachedStart, loadingOlder, syncing, thread],
   );
   const members = useMemo(() => new Map((view?.members ?? []).map((m) => [m.user, m])), [view?.members]);
   const roles = view?.roles ?? [];
@@ -124,12 +128,37 @@ export function MessageList({
 
   // 맨 아래에 붙어 있었는지(스크롤할 때만 갱신). 입력창이 커져 목록 칸이 줄어도 스크롤 사건은 없으므로 줄기 전 상태가 남습니다.
   const pinned = useRef(true);
+  // 보던 자리: 화면 맨 위에 걸친 메시지와 그 위치(스크롤할 때 갱신).
+  const reading = useRef<{ key: VirtualItem['key']; top: number } | null>(null);
   const onScroll = () => {
     const el = parentRef.current;
     if (!el) return;
     pinned.current = el.scrollHeight - el.clientHeight - el.scrollTop <= 48;
+    const top = virtualizer.getVirtualItems().find((v) => v.end > el.scrollTop && isMessageRow(rowsRef.current[v.index]));
+    reading.current = top ? { key: top.key, top: top.start - el.scrollTop } : null;
     if (el.scrollTop < 900 && initialised.current) void loadOlder(space, channel, thread);
   };
+
+  // 지난 기록이 위로 끼어들어도(동기화·알림으로 옴) 보던 화면을 그대로 둡니다. 가상화는 화면 맨 위 행을 기준으로 위치를
+  // 지키는데, 그 행이 '시작'·날짜 줄이면 끼어든 기록이 그 아래로 들어가 보던 메시지가 밀려 내려갑니다(짧은 목록이 넘칠 때 맨
+  // 위로 튐). 그래서 맨 아래에 있었으면 맨 아래에, 아니면 보던 메시지를 같은 자리에 다시 둡니다. 끝에 붙은 새 글을 따라가는
+  // 것은 followOnAppend가 합니다.
+  const lastKey = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    const last = rows.at(-1)?.key;
+    const appended = last !== lastKey.current;
+    lastKey.current = last;
+    const el = parentRef.current;
+    if (!el || !initialised.current) return;
+    if (pinned.current) {
+      if (!appended) virtualizer.scrollToEnd();
+      return;
+    }
+    const r = reading.current;
+    const idx = r ? rows.findIndex((x) => x.key === r.key) : -1;
+    const item = idx >= 0 ? virtualizer.measurementsCache[idx] : undefined;
+    if (r && item && Math.abs(item.start - r.top - el.scrollTop) > 1) virtualizer.scrollToOffset(item.start - r.top);
+  }, [rows, virtualizer]);
 
   // 답장 띠·여러 줄 입력·첨부로 입력창이 커지면 목록 칸이 줄어 끝에서 밀려납니다. 맨 아래에 있었으면 다시 붙여서
   // 마지막 메시지가 가려지지 않고 새 메시지도 계속 따라가게 합니다.

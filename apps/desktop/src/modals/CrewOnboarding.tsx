@@ -61,13 +61,30 @@ export function needsOnboarding(view: SpaceView, me: string | null, done: string
 // 이번 실행에서 ‘나중에’로 닫은 크루(앱을 다시 켜면 다시 띄움).
 const dismissed = new Set<string>();
 
+/** 이 크루를 보면 온보딩 창이 저절로 뜰지(이번 실행에서 ‘나중에’로 닫지 않았고 답할 온보딩이 있음). */
+export function promptsOnboarding(view: SpaceView, me: string | null, done: string[]): boolean {
+  return !dismissed.has(view.space) && needsOnboarding(view, me, done);
+}
+
+/**
+ * 가입 직후처럼 채널을 고르기 전에 띄운 온보딩을 닫았으면 이제 맨 위 채널로 들어갑니다. 고른 역할로 보이는 채널이
+ * 달라졌을 수 있어 보기를 새로 읽습니다.
+ */
+async function enterTopChannel(space: string) {
+  const s = useStore.getState();
+  if (s.selected.space !== space || s.selected.channel) return;
+  await s.ensureSpace(space, true);
+  const now = useStore.getState();
+  if (now.selected.space === space && !now.selected.channel) await now.selectSpace(space);
+}
+
 /** 보고 있는 크루에 답할 온보딩이 있으면 창을 띄웁니다(다른 창이 열려 있으면 기다림). */
 export function useCrewOnboardingPrompt(view: SpaceView | undefined) {
   const me = useStore((s) => s.me);
   const modalOpen = useStore((s) => s.modal !== null);
   const done = useStore((s) => s.prefs.onboarded);
   useEffect(() => {
-    if (!view || modalOpen || dismissed.has(view.space) || !needsOnboarding(view, me, done)) return;
+    if (!view || modalOpen || !promptsOnboarding(view, me, done)) return;
     useStore.getState().openModal({ kind: 'crewOnboarding', space: view.space });
   }, [view, me, modalOpen, done]);
 }
@@ -93,6 +110,7 @@ export function CrewOnboardingModal({ space, lang, onClose }: { space: string; l
   const later = () => {
     dismissed.add(space);
     onClose();
+    void enterTopChannel(space);
   };
   const toggle = (qi: number, oi: number) =>
     setAnswers(
@@ -112,6 +130,7 @@ export function CrewOnboardingModal({ space, lang, onClose }: { space: string; l
     const done = useStore.getState().prefs.onboarded.filter((x) => x !== space);
     setPrefs({ onboarded: [...done, space].slice(-MAX_ONBOARDED) });
     onClose();
+    void enterTopChannel(space);
   };
   return (
     <Modal
