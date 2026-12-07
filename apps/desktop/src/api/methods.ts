@@ -126,6 +126,7 @@ const METHOD_KEYS: Record<MethodName, true> = {
   'message.delete': true,
   'message.react': true,
   'message.unreact': true,
+  'message.reactors': true,
   'message.search': true,
   'message.report': true,
   'report.list': true,

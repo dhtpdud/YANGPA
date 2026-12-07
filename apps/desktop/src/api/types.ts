@@ -1506,6 +1506,7 @@ export interface Methods {
   'message.delete': [MessageRefParams, Empty];
   'message.react': [ReactParams, Empty];
   'message.unreact': [ReactParams, Empty];
+  'message.reactors': [ReactParams, UserId[]];
   /** `author`를 주면 그 사람이 쓴 글만(익명 글 제외, `query`는 비어도 됨). */
   'message.search': [MessageSearchParams, MessageSearchPage];
   /** 크루 운영진(추방·추방 금지·메시지 관리 권한)에게 신고합니다. `hide`면 내 화면에서 접습니다. */

@@ -247,6 +247,7 @@ routes! {
     MessageDelete => message::delete,
     MessageReact => message::react,
     MessageUnreact => message::unreact,
+    MessageReactors => message::reactors,
     MessageSearch => message::search,
     ForumCreatePost => message::forum_create_post,
     ForumListPosts => message::forum_list_posts,

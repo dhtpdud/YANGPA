@@ -39,7 +39,7 @@ use yangpa_rpc::api::{
 use yangpa_rpc::api::{ConnectionMode, TrustSetSpaceParams, TrustSetUserParams, UserParams};
 use yangpa_rpc::api::{CrewDoorParams, CrewServersParams, CrewUseServersParams};
 use yangpa_rpc::api::{CrewOnboardingLangParams, CrewOnboardingParams, CrewOnboardingPickParams};
-use yangpa_rpc::api::{Empty, FileCircuitsParams, MessageListParams};
+use yangpa_rpc::api::{Empty, FileCircuitsParams, MessageListParams, ReactParams};
 use yangpa_rpc::api::{Method, Notification, Scope};
 use yangpa_rpc::jsonrpc::{
     ERR_CONFIRMATION_REQUIRED, ERR_CONFLICT, ERR_FORBIDDEN, ERR_INVALID_INPUT, ERR_NETWORK,
@@ -4308,9 +4308,30 @@ async fn anonymous_channel_hides_authors_and_keeps_anonymous_posts() {
             .kind,
         EventKind::Message
     );
+    // 반응한 사람(message.reactors): 익명 글은 익명을 끈 뒤에도 가리고, 이름으로 쓴 글은 알려 줍니다.
+    let react = |id| ReactParams {
+        space,
+        channel,
+        id,
+        emoji: "✅".into(),
+    };
+    a.ok::<m::MessageReact>(react(secret)).await;
+    a.ok::<m::MessageReact>(react(named)).await;
+    assert_eq!(
+        code(a.call::<m::MessageReactors>(react(secret)).await),
+        ERR_FORBIDDEN
+    );
+    assert_eq!(
+        a.ok::<m::MessageReactors>(react(named)).await,
+        vec![a.user()]
+    );
     // 다시 켜면 켜져 있는 동안은 지난 글도 가려집니다.
     set_anonymous(&a, space, channel, true).await;
     wait_message(&a, space, channel, named, |m| m.anonymous).await;
+    assert_eq!(
+        code(a.call::<m::MessageReactors>(react(named)).await),
+        ERR_FORBIDDEN
+    );
     let view = a.ok::<m::SpaceGet>(SpaceParams { space }).await;
     assert!(
         view.channels

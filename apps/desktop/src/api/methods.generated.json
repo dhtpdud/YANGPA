@@ -879,6 +879,13 @@
     {
       "destructive": "no",
       "human_only": false,
+      "name": "message.reactors",
+      "scope": "read",
+      "space": "required"
+    },
+    {
+      "destructive": "no",
+      "human_only": false,
       "name": "message.search",
       "scope": "read",
       "space": "optional_filtered"

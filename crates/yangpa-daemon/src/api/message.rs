@@ -294,6 +294,32 @@ pub(crate) async fn unreact(
     react_inner(node, ctx, p, false).await
 }
 
+/// 봇이 ✅ 같은 반응을 누른 사람의 권한을 확인할 수 있게. 익명은 화면에서 반응도 수와 내 반응만 보이므로
+/// (decisions.md '익명 채널') 지금 익명인 채널이나 익명 글이면 알려 주지 않습니다.
+pub(crate) async fn reactors(
+    node: &Arc<Node>,
+    _ctx: &CallCtx,
+    p: P<m::MessageReactors>,
+) -> R<m::MessageReactors> {
+    let (state, ch) = channel_ctx(node, &p.space, &p.channel, Permissions::NONE)?;
+    if ch.is_volatile() {
+        return Err(RpcError::invalid_input(
+            "휘발성 채널은 반응한 사람을 알려 주지 않습니다",
+        ));
+    }
+    let emoji = rpc(messages::parse_reaction(&p.emoji))?;
+    let rec = node
+        .store
+        .get_message(&p.id, None)
+        .map_err(Error::from)?
+        .filter(|r| r.space == p.space && r.channel == p.channel && !r.deleted)
+        .ok_or_else(|| RpcError::not_found("없는 메시지"))?;
+    if rec.anonymous || state.is_anonymous(&p.channel) {
+        return Err(RpcError::forbidden("익명 글은 반응한 사람을 가립니다"));
+    }
+    Ok(node.store.reactors(&p.id, &emoji).map_err(Error::from)?)
+}
+
 pub(crate) async fn list(
     node: &Arc<Node>,
     ctx: &CallCtx,

@@ -523,6 +523,8 @@ IP만 보임), 아무도 신뢰하지 않으면 Tor입니다. 크루 신뢰는 �
 - `message.delete({space, channel, id}) → {}` — 남의 메시지는 MANAGE_MESSAGES(AI면 사람 확인). 삭제 금지 채널에서는
   MANAGE_MESSAGES가 있어야 함(자기 메시지도, 아니면 `1003`)
 - `message.react({space, channel, id, emoji}) → {}` / `message.unreact({...}) → {}` — emoji는 유니코드 또는 `<:이름:ID>`
+- `message.reactors({space, channel, id, emoji}) → UserId[]` — 그 이모지로 반응한 사람(반응한 순서). 봇이 ✅·❌를 누른 사람의
+  권한을 확인할 때 씁니다. 지금 익명인 채널이나 익명 글이면 `forbidden`(화면처럼 반응도 수와 내 반응만), 휘발성 채널은 `invalid_input`
 - `message.search({space?, channel?, author?, query?, offset?, limit?}) → {messages: MessageView[], total, offset, took_ms}` (read) —
   일반 등급만(로컬 DB, 채팅·포럼 게시글·댓글). 결과 수에 상한이 없고 최신순(작성 시각, 같으면 ID 내림차순)으로 `offset`부터
   `limit`개(기본 50, 최대 500)씩 쪽을 나눔. `total`은 권한·숨김까지 거른 전체 수, `offset`은 실제 시작 위치(끝을 넘으면 마지막 쪽),

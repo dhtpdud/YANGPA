@@ -3,6 +3,7 @@
 //! 표에 없는 메서드는 서버가 핸들러에 넘기지 않고 `-32601`로 거절합니다(범위 검사를 우회하는 메서드가 없게).
 
 use yangpa_core::device::Profile;
+use yangpa_core::ids::UserId;
 use yangpa_core::model::Role;
 
 use super::params::*;
@@ -261,6 +262,8 @@ api_methods! {
     MessageDelete = "message.delete" [Write, Required, destructive_others] (MessageRefParams) -> Empty;
     MessageReact = "message.react" [Write, Required] (ReactParams) -> Empty;
     MessageUnreact = "message.unreact" [Write, Required] (ReactParams) -> Empty;
+    /// 그 이모지로 반응한 사람(반응한 순서). 익명 채널·익명 글은 반응도 가리므로 거절, 휘발성 채널은 지원하지 않음.
+    MessageReactors = "message.reactors" [Read, Required] (ReactParams) -> Vec<UserId>;
     MessageSearch = "message.search" [Read, OptionalFiltered] (MessageSearchParams) -> MessageSearchPage;
     ForumCreatePost = "forum.create_post" [Write, Required] (ForumCreatePostParams) -> EventRef;
     ForumListPosts = "forum.list_posts" [Read, Required] (ForumListPostsParams) -> Vec<ForumPostView>;
