@@ -2293,5 +2293,7 @@
   "데몬의 경고·오류 기록을 파일로 저장합니다. 메시지 내용·키·주소는 없지만 암호화하지 않은 글이라 기기 짧은 ID·오류 종류 같은 정보가 들어 있습니다.": "Menyimpan peringatan dan kesalahan layanan latar belakang ke berkas. Berkas ini tidak memuat isi pesan, kunci, atau alamat, tetapi berupa teks tanpa enkripsi dan mencakup info seperti ID perangkat singkat dan jenis kesalahan.",
   "{name}에 참가했습니다": "Bergabung dengan {name}",
   "크루에 참가하는 중": "Sedang bergabung ke kru",
-  "지난 기록을 받는 중": "Mengambil pesan sebelumnya"
+  "지난 기록을 받는 중": "Mengambil pesan sebelumnya",
+  "휘발성 채널은 반응한 사람을 알려 주지 않습니다": "Saluran sementara tidak menampilkan siapa yang bereaksi",
+  "익명 글은 반응한 사람을 가립니다": "Postingan anonim menyembunyikan siapa yang bereaksi"
 }

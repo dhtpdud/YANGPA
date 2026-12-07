@@ -2293,5 +2293,7 @@
   "데몬의 경고·오류 기록을 파일로 저장합니다. 메시지 내용·키·주소는 없지만 암호화하지 않은 글이라 기기 짧은 ID·오류 종류 같은 정보가 들어 있습니다.": "Lưu cảnh báo và lỗi của dịch vụ nền vào một tệp. Tệp không chứa nội dung tin nhắn, khóa hay địa chỉ, nhưng là văn bản không mã hóa và có các thông tin như ID thiết bị rút gọn và loại lỗi.",
   "{name}에 참가했습니다": "Đã tham gia {name}",
   "크루에 참가하는 중": "Đang tham gia nhóm",
-  "지난 기록을 받는 중": "Đang tải tin nhắn cũ hơn"
+  "지난 기록을 받는 중": "Đang tải tin nhắn cũ hơn",
+  "휘발성 채널은 반응한 사람을 알려 주지 않습니다": "Kênh tạm thời không cho biết ai đã thả cảm xúc",
+  "익명 글은 반응한 사람을 가립니다": "Bài đăng ẩn danh ẩn người đã thả cảm xúc"
 }

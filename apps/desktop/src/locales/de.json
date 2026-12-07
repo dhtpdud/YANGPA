@@ -2389,5 +2389,7 @@
   "데몬의 경고·오류 기록을 파일로 저장합니다. 메시지 내용·키·주소는 없지만 암호화하지 않은 글이라 기기 짧은 ID·오류 종류 같은 정보가 들어 있습니다.": "Speichert die Warnungen und Fehler des Hintergrunddienstes in einer Datei. Sie enthält keine Nachrichteninhalte, Schlüssel oder Adressen, ist aber unverschlüsselter Text und enthält Angaben wie kurze Geräte-IDs und Fehlerarten.",
   "{name}에 참가했습니다": "{name} beigetreten",
   "크루에 참가하는 중": "Crew wird beigetreten",
-  "지난 기록을 받는 중": "Ältere Nachrichten werden geladen"
+  "지난 기록을 받는 중": "Ältere Nachrichten werden geladen",
+  "휘발성 채널은 반응한 사람을 알려 주지 않습니다": "Flüchtige Kanäle zeigen nicht, wer reagiert hat",
+  "익명 글은 반응한 사람을 가립니다": "Anonyme Beiträge verbergen, wer reagiert hat"
 }

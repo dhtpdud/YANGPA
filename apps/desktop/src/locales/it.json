@@ -2413,5 +2413,7 @@
   "데몬의 경고·오류 기록을 파일로 저장합니다. 메시지 내용·키·주소는 없지만 암호화하지 않은 글이라 기기 짧은 ID·오류 종류 같은 정보가 들어 있습니다.": "Salva in un file gli avvisi e gli errori del servizio in background. Non contiene il contenuto dei messaggi, chiavi o indirizzi, ma è testo non cifrato e include dati come ID brevi dei dispositivi e tipi di errore.",
   "{name}에 참가했습니다": "Ti sei unito a {name}",
   "크루에 참가하는 중": "Ingresso nella crew in corso",
-  "지난 기록을 받는 중": "Recupero dei messaggi precedenti"
+  "지난 기록을 받는 중": "Recupero dei messaggi precedenti",
+  "휘발성 채널은 반응한 사람을 알려 주지 않습니다": "I canali volatili non mostrano chi ha reagito",
+  "익명 글은 반응한 사람을 가립니다": "I post anonimi nascondono chi ha reagito"
 }
