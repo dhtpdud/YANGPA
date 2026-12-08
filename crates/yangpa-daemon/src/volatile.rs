@@ -30,6 +30,7 @@ pub(crate) mod attach;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use yangpa_net::PeerIdShort;
 
 use parking_lot::Mutex;
 use tracing::debug;
@@ -1124,7 +1125,9 @@ fn deliver_key(
                 };
                 match r {
                     Ok(()) => return,
-                    Err(e) => debug!(peer = %peer, attempt, error = %e, "세션 키 갱신 전달 실패"),
+                    Err(e) => {
+                        debug!(peer = %peer.short(), attempt, error = %e, "세션 키 갱신 전달 실패")
+                    }
                 }
                 if attempt == KEY_RETRIES {
                     break;
@@ -2905,12 +2908,12 @@ async fn send_presence(
     match crate::p2p::request(node, peer, req).await {
         Ok(YpResponse::Ok) => true,
         Ok(YpResponse::Error { code, .. }) => {
-            debug!(peer = %peer, code = ?code, "입장 알림 거절");
+            debug!(peer = %peer.short(), code = ?code, "입장 알림 거절");
             false
         }
         Ok(_) => false,
         Err(e) => {
-            debug!(peer = %peer, error = %e, "입장 알림 실패");
+            debug!(peer = %peer.short(), error = %e, "입장 알림 실패");
             false
         }
     }
@@ -2936,7 +2939,7 @@ fn push_events(node: &Arc<Node>, space: SpaceId, to: Vec<PeerId>, events: Vec<Si
         let events = events.clone();
         node.spawn_detached(move |node| async move {
             if let Err(e) = push_to(&node, space, peer, &events).await {
-                debug!(peer = %peer, error = %e, "휘발성 이벤트 직접 전송 실패");
+                debug!(peer = %peer.short(), error = %e, "휘발성 이벤트 직접 전송 실패");
             }
         });
     }
@@ -3310,7 +3313,7 @@ async fn request_snapshot(
         Ok(YpResponse::VolatileEvents(items)) => Some((device, items)),
         Ok(_) => None,
         Err(e) => {
-            debug!(peer = %peer, error = %e, "휘발성 스냅숏 요청 실패");
+            debug!(peer = %peer.short(), error = %e, "휘발성 스냅숏 요청 실패");
             None
         }
     }

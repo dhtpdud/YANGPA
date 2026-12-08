@@ -347,6 +347,44 @@ describe('채널 메시지 순서', () => {
     await useStore.getState().loadLatest('S', 'N');
     expect(texts('S/N')).toEqual(['1', '2', '3']);
   });
+
+  it('알림을 놓친 뒤에는 열어 둔 다른 채널을 버려, 다시 열면 데몬에서 새 글을 읽는다', async () => {
+    let page = [m(1)];
+    const call = setup(() => page);
+    const other = { channel: 'B', unread: 0, settings: { kind: 'text', security: 'normal' } };
+    const full = { ...view, channels: [...view.channels, other] } as unknown as SpaceView;
+    const answers: Record<string, unknown> = { 'space.get': full, 'space.list': [] };
+    call.mockImplementation(async (method: string) => (method === 'message.list' ? { messages: page, gaps: [] } : (answers[method] ?? {})));
+    useStore.setState({ views: { S: full } });
+    await useStore.getState().selectChannel('S', 'B');
+    await useStore.getState().selectChannel('S', 'N');
+    await useStore.getState().loadLatest('S', 'N', 'T');
+    expect(texts('S/B')).toEqual(['1']);
+    // 그사이 두 채널에 새 글이 왔지만 알림은 오지 않았습니다(Android 웹뷰가 멈춘 동안).
+    page = [m(1), m(2)];
+    useStore.getState().resync();
+    await vi.waitFor(() => expect(texts('S/N')).toEqual(['1', '2']));
+    // 보는 채널 안의 열린 게시글은 남기고 다시 읽습니다.
+    await vi.waitFor(() => expect(texts('S/N/T')).toEqual(['1', '2']));
+    expect(useStore.getState().channels['S/B']).toBeUndefined();
+    // 공간 보기도 다시 읽습니다(놓친 안 읽음 수·채널 변경).
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith('space.get', { space: 'S' }));
+    await useStore.getState().selectChannel('S', 'B');
+    expect(texts('S/B')).toEqual(['1', '2']);
+  });
+
+  it('놓친 새 글이 한 쪽보다 많으면 옛 목록과 합치지 않고 받은 쪽으로 바꾼다', async () => {
+    const range = (from: number, n: number) => Array.from({ length: n }, (_, i) => m(from + i));
+    let page = range(1, 3);
+    setup(() => page);
+    await useStore.getState().loadLatest('S', 'N');
+    page = range(201, 100);
+    await useStore.getState().loadLatest('S', 'N');
+    const msgs = useStore.getState().channels['S/N'].messages;
+    expect(msgs.length).toBe(100);
+    expect(msgs[0].text).toBe('201');
+    expect(useStore.getState().channels['S/N'].reachedStart).toBe(false);
+  });
 });
 
 describe('답장·보내기 신호', () => {

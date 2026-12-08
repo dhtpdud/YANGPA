@@ -1342,6 +1342,37 @@ async fn notes_over_four_mib_reach_new_device() {
     }
 }
 
+/// 받는 기기가 잠깐 메모를 받지 못하고 거절해도(여기서는 A1의 `Auth` 답을 아직 처리하지 못한 `Unauthenticated`, CI에서는
+/// 과부하로 처리 마감을 넘긴 `Internal`) 보내는 쪽이 다시 보내 닿습니다. 한 번에 포기하면 다음 인증 때까지 가지 않습니다.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn note_resent_after_transient_refusal() {
+    common::init_tracing();
+    let cl = Cluster::new();
+    let a1 = cl.node("a1").await;
+    let a2 = common::linked(&cl, &a1, "a2", |_| {}).await;
+    wait_own_device(&a1, dev(&a2)).await;
+    eventually("두 기기가 서로 인증", || async {
+        (testkit::is_authed(&a1.node, a2.peer()) && testkit::is_authed(&a2.node, a1.peer()))
+            .then_some(())
+    })
+    .await;
+    let id = testkit::forget_auth(&a2.node, a1.peer()).expect("A2가 A1을 인증");
+    let user = UserId::random();
+    a1.ok::<m::NoteSet>(NoteSetParams {
+        user,
+        text: "다시 보낸 메모".into(),
+    })
+    .await;
+    // A1의 첫 전달이 거절될 틈.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    testkit::restore_auth(&a2.node, a1.peer(), id);
+    eventually("거절된 메모를 다시 보내 받음", || async {
+        let got = a2.ok::<m::NoteGet>(UserParams { user }).await.text;
+        (got == "다시 보낸 메모").then_some(())
+    })
+    .await;
+}
+
 // ───────────── 9. 새 기기와 폐기된 기기 ─────────────
 
 /// 훔친 기기 A2를 폐기한 뒤 A3를 들입니다. A2의 키를 가진 쪽은 신원 키로 무엇이든 서명할 수 있지만, 그 기기가 공동 서명한

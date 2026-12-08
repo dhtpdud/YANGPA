@@ -3,8 +3,8 @@
 //!
 //! 경로: 직접 연결로 쓰던 기기를 Tor로 다시 띄운 뒤의 재연결·메시지 전파, 부트스트랩 주소(시작 설정), 평문 주소가
 //! 든 친구 링크, 위치 기록 조회와 기록에 든 평문 주소로의 연결(DHT 로컬 저장소에 미끼 주소가 든 기록을 심어 둠),
-//! 링크 미리보기, 블롭 내려받기, 일반 채널 통화(Tor 통화). 같은 미끼가 직접 연결 노드에서는 실제로 잡힌다는 것(양성
-//! 대조)을 먼저 확인합니다.
+//! `.onion` 링크 미리보기, 블롭 내려받기, 일반 채널 통화(Tor 통화). 같은 미끼가 직접 연결 노드에서는 실제로 잡힌다는
+//! 것(양성 대조)을 먼저 확인합니다. 일반 링크 미리보기는 Tor 기기도 일반 망으로 조회합니다(decisions.md).
 //!
 //! 고정 대기 없이: 각 동작의 결과와 Arti 경유 시도 수(`tor_activity`)로 'Tor 경로를 탔다'를 확인한 뒤 미끼에
 //! 표지 연결·데이터그램을 보내 그보다 앞서 들어온 것을 셉니다(수락 대기열·UDP 수신은 도착 순서대로).
@@ -228,7 +228,6 @@ async fn tor_mode_daemon_paths_never_touch_clearnet() {
     let voice = tnet::create_voice_channel(&b.node, crew, "음성")
         .await
         .expect("통화 채널");
-    let link = format!("http://127.0.0.1:{}/page", pot.port);
 
     // Tor로 다시 띄움.
     b.restart_with(leak_tweak_tor).await;
@@ -284,9 +283,10 @@ async fn tor_mode_daemon_paths_never_touch_clearnet() {
         "위치 기록 주소로의 연결이 Arti를 거치지 않음"
     );
 
-    // 4) 링크 미리보기는 Arti로만: 미끼(로컬 주소)는 Arti가 거절해 미리보기가 없다.
+    // 4) `.onion` 링크 미리보기는 Arti로만(이름이 시스템 DNS로 새지 않음). 망이 없어 미리보기는 없다.
     let before = tnet::tor_activity(&b.node).streams;
-    let hidden = b.send(crew, text_channel, &format!("Tor {link}")).await;
+    let onion = format!("http://{}.onion/", "a".repeat(56));
+    let hidden = b.send(crew, text_channel, &format!("Tor {onion}")).await;
     let embeds = b
         .ok::<m::MessageList>(MessageListParams {
             space: crew,
@@ -342,6 +342,17 @@ async fn tor_mode_daemon_paths_never_touch_clearnet() {
     })
     .await;
     assert_eq!(pot.flush().await, Hits::default(), "Tor 모드가 미끼에 닿음");
+
+    // 일반 링크 미리보기는 Tor 기기도 일반 망으로 조회합니다(따로 둔 미끼라 위 판정과 섞이지 않음).
+    let mut pot2 = Honeypot::bind().await;
+    b.send(
+        crew,
+        text_channel,
+        &format!("http://127.0.0.1:{}/page", pot2.port),
+    )
+    .await;
+    pot2.wait_tcp("Tor 기기의 일반 링크 미리보기는 일반 망으로")
+        .await;
 
     // A·C는 B의 Tor 노드를 본 적이 없다(직접 연결이 없었음).
     for n in [&a, &c] {
@@ -450,35 +461,4 @@ async fn attachment_of(
         .find(|v| v.id == id)
         .and_then(|v| v.attachments.first().map(|a| a.blob))
         .expect("첨부")
-}
-
-fn tor_with_slow_preview(c: &mut NodeConfig) {
-    c.net.direct = false;
-    // Tor 첫 회로는 느릴 수 있어 이 시험에서만 넉넉히 둡니다.
-    c.sharing.link_preview.timeout = Duration::from_secs(120);
-}
-
-/// 실제 Tor 망이 필요합니다: `cargo test -p yangpa-daemon --test tor_leak -- --ignored real_tor_link_preview`.
-/// Tor로 도는 노드의 링크 미리보기가 Arti(출구 노드)로 https 페이지를 받아 만들어진다.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "실제 Tor 망 접속이 필요함"]
-async fn real_tor_link_preview() {
-    let cl = Cluster::new();
-    let t = cl.node_with("t", tor_with_slow_preview).await;
-    eventually("Tor 부트스트랩", || async {
-        let s = t.ok::<m::NetStatusGet>(Empty).await;
-        (s.bootstrap_progress == Some(100)).then_some(())
-    })
-    .await;
-    let crew = tnet::create_crew(&t.node, &[]).await.expect("크루");
-    let ch = t.first_channel(crew).await;
-    let id = t.send(crew, ch, "https://example.com/").await;
-    let v = t
-        .messages(crew, ch)
-        .await
-        .into_iter()
-        .find(|v| v.id == id)
-        .expect("보낸 메시지");
-    assert_eq!(v.embeds.len(), 1, "Tor 경유 미리보기가 만들어져야 함");
-    assert!(tnet::tor_activity(&t.node).streams >= 1);
 }

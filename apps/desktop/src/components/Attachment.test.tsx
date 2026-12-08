@@ -9,7 +9,7 @@ import { resetPinsForTest } from '../hooks/pins';
 import type { AttachmentView, EmbedView, NetStatus } from '../api/types';
 import { useStore } from '../store/store';
 import { cleanup, click, render } from '../test/dom';
-import { Attachment, Embed, VOLATILE_SAVE_WARNING, onWebviewSave, resetRequestedForTest } from './Attachment';
+import { Attachment, Embed, VOLATILE_SAVE_WARNING, onWebviewSave, resetRequestedForTest, saveAttachment } from './Attachment';
 
 const att: AttachmentView = { blob: 'B'.repeat(64), name: '자료.zip', mime: 'application/zip', size: 50 * 1024 * 1024, downloaded: false };
 
@@ -198,6 +198,37 @@ describe('휘발성 첨부 저장', () => {
   });
 });
 
+// Android 저장 창은 고르는 순간 빈 파일을 만들어 둡니다. 데몬이 쓰지 못하면 그 파일을 지워야 0바이트 파일이 남지 않습니다.
+describe('저장 실패 뒤 빈 파일', () => {
+  function setupFinish(fail: boolean) {
+    const call = vi.fn(async () => {
+      if (fail) throw new RpcError(1004, '남은 로그가 없습니다');
+      return {};
+    });
+    const transport = {
+      saveDialog: vi.fn(async (name: string) => `/임시/${name}`),
+      finishSave: vi.fn(async () => undefined),
+      discardSave: vi.fn(async () => undefined),
+    };
+    useStore.setState({ client: { call, transport } as unknown as ApiClient, toasts: [], modal: null });
+    return transport;
+  }
+
+  it('데몬이 쓰지 못하면 지우고 옮기지 않는다', async () => {
+    const tr = setupFinish(true);
+    await saveAttachment('S', att.blob, 'm1', '자료.zip', false);
+    expect(tr.discardSave).toHaveBeenCalledWith('/임시/자료.zip');
+    expect(tr.finishSave).not.toHaveBeenCalled();
+  });
+
+  it('다 쓰면 옮기고 지우지 않는다', async () => {
+    const tr = setupFinish(false);
+    await saveAttachment('S', att.blob, 'm1', '자료.zip', false);
+    expect(tr.finishSave).toHaveBeenCalledWith('/임시/자료.zip');
+    expect(tr.discardSave).not.toHaveBeenCalled();
+  });
+});
+
 describe('파일 다시 잇기', () => {
   const view = (security: 'normal' | 'volatile') =>
     ({ space: 'S', kind: 'crew', settings: { name: '크루' }, members: [], channels: [{ channel: 'C', settings: { name: '잡담', security } }] }) as never;
@@ -355,35 +386,41 @@ describe('웹뷰 자체 저장', () => {
   });
 });
 
-// 플레이어 iframe은 웹뷰가 Tor 없이 불러오므로, 직접 연결임을 알 때만, 데몬이 만드는 주소만 엽니다.
+// 플레이어 iframe은 웹뷰가 일반 망으로 불러오므로(Tor 기기도), 누를 때만, 데몬이 만드는 주소만 엽니다.
 describe('링크 미리보기 플레이어', () => {
   const yt = 'https://www.youtube-nocookie.com/embed/abcdefghijk';
   const embed = (player_url: string): EmbedView => ({ url: 'https://example.com/v', title: '영상', description: '', site_name: 'YouTube', player_url });
   const playButton = (el: HTMLElement) => el.querySelector<HTMLButtonElement>('button.embed-thumb.player');
-  const direct = () => useStore.setState({ net: { mode: 'normal' } as NetStatus });
 
   it('제목은 보낸 사람이 정하므로 실제로 열 주소를 툴팁으로 보인다', async () => {
     const { el } = await render(<Embed embed={embed(yt)} volatile={false} />);
     expect(el.querySelector<HTMLButtonElement>('button.embed-title')?.title).toBe('https://example.com/v');
   });
 
-  it('연결 방식을 아직 모르면 Tor로 보고 플레이어를 끈다', async () => {
-    const { el } = await render(<Embed embed={embed(yt)} volatile={false} />);
-    expect(playButton(el)?.disabled).toBe(true);
-  });
-
-  it('직접 연결이어도 데몬이 만들지 않는 주소는 플레이어로 그리지 않는다', async () => {
-    direct();
-    const { el } = await render(<Embed embed={embed('https://track.example/v/1')} volatile={false} />);
-    expect(playButton(el)).toBeNull();
-    expect(el.querySelector('iframe')).toBeNull();
+  it('데몬이 만들지 않는 주소는 플레이어로 그리지 않는다', async () => {
+    for (const bad of [
+      'https://track.example/v/1',
+      'https://www.youtube-nocookie.com/embed/abcdefghijk?autoplay=1',
+      'https://www.instagram.com/p/abc/embed/x',
+      'https://platform.twitter.com/embed/Tweet.html?id=1&x=y',
+    ]) {
+      const { el } = await render(<Embed embed={embed(bad)} volatile={false} />);
+      expect(playButton(el)).toBeNull();
+      expect(el.querySelector('iframe')).toBeNull();
+    }
   });
 
   // 누르면 시험 환경이 iframe 주소로 실제 접속하므로 버튼이 켜졌는지만 봅니다.
-  it('직접 연결이면 플레이어를 누를 수 있다', async () => {
-    direct();
-    const { el } = await render(<Embed embed={embed(yt)} volatile={false} />);
-    expect(playButton(el)?.disabled).toBe(false);
-    expect(playButton(el)?.title).toContain('www.youtube-nocookie.com');
+  it('Tor 모드여도 YouTube·Instagram·X 플레이어를 누를 수 있다', async () => {
+    useStore.setState({ net: { mode: 'tor' } as NetStatus });
+    for (const [url, host] of [
+      [yt, 'www.youtube-nocookie.com'],
+      ['https://www.instagram.com/p/DgdXP7MBPFz/embed/', 'www.instagram.com'],
+      ['https://platform.twitter.com/embed/Tweet.html?id=1519480761749016577', 'platform.twitter.com'],
+    ]) {
+      const { el } = await render(<Embed embed={embed(url)} volatile={false} />);
+      expect(playButton(el)?.disabled).toBe(false);
+      expect(playButton(el)?.title).toContain(host);
+    }
   });
 });

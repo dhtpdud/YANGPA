@@ -10,6 +10,7 @@ import {
   canHaveAttachLimit,
   channelCreateParams,
   channelUpdatePatch,
+  isLocked,
   isP2pLocked,
   leaveEffectText,
   parseVolatileCap,
@@ -161,6 +162,13 @@ describe('channel.create 인자', () => {
     expect(isP2pLocked({ p2p: true, p2p_joined: true })).toBe(false);
     expect(isP2pLocked({ p2p: false, p2p_joined: false })).toBe(false);
     expect(isP2pLocked(undefined)).toBe(false);
+  });
+
+  it('열람 권한 없이 표시만 되는 채널도 내용을 열지 않는다', () => {
+    expect(isLocked({ p2p: false, p2p_joined: false, locked: true })).toBe(true);
+    expect(isLocked({ p2p: true, p2p_joined: false })).toBe(true);
+    expect(isLocked({ p2p: true, p2p_joined: true, locked: false })).toBe(false);
+    expect(isLocked(undefined)).toBe(false);
   });
 });
 

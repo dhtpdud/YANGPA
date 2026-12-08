@@ -24,8 +24,8 @@
 #       scripts/tor-leak-check.sh --no-tor [--bin-dir target/debug] [--keep]
 #         Tor·root·캡처 없이 같은 시나리오를 127.0.0.1에서만 돌려 스크립트·API 흐름을 점검합니다(판정 없음,
 #         직접 연결이라 통화는 참가되고 서로 보여야 함).
-# 환경 변수: YP_WAIT_SECS(단계별 최대 대기, 기본 1200·--no-tor 120), YP_PREVIEW_URL(기본 https://example.com/,
-#           --no-tor는 기본 없음), YP_DIRCOMMON(tor-dircommon 소스 경로, 없으면 cargo metadata로 찾음).
+# 환경 변수: YP_WAIT_SECS(단계별 최대 대기, 기본 1200·--no-tor 120), YP_PREVIEW_URL(기본 없음: 링크 미리보기는
+#           Tor 기기도 일반 망으로 조회하므로 넣으면 누출로 잡힘, decisions.md), YP_DIRCOMMON(tor-dircommon 소스 경로, 없으면 cargo metadata로 찾음).
 #
 # 검사 함수 여럿은 wait_for를 거쳐서만 불립니다.
 # shellcheck disable=SC2329
@@ -68,7 +68,7 @@ YANGPA="$BIN_DIR/yangpa"
 
 if [[ $TOR -eq 1 ]]; then
   WAIT_SECS="${YP_WAIT_SECS:-1200}"
-  PREVIEW_URL="${YP_PREVIEW_URL-https://example.com/}"
+  PREVIEW_URL="${YP_PREVIEW_URL:-}"
   POLL=5
 else
   WAIT_SECS="${YP_WAIT_SECS:-120}"

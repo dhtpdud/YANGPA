@@ -125,6 +125,11 @@ export function isP2pLocked(c: Pick<ChannelView, 'p2p' | 'p2p_joined'> | undefin
   return !!c?.p2p && !c.p2p_joined;
 }
 
+/** 내용을 열지 않는 채널: 열람 권한 없이 표시만 되거나(`locked`), 참가하지 않은 P2P 전용 채널. */
+export function isLocked(c: Pick<ChannelView, 'p2p' | 'p2p_joined' | 'locked'> | undefined): boolean {
+  return !!c?.locked || isP2pLocked(c);
+}
+
 /** 수명 → API 필드. 만들 때 '없음'은 보내지 않고, 바꿀 때는 지우는 값을 보냅니다. */
 export function ttlParams(ttl: ChatTtl, forUpdate: boolean): Pick<ChannelCreateParams, 'ttl_secs' | 'ttl_on_leave'> {
   switch (ttl.mode) {

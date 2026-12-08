@@ -6,6 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use yangpa_net::PeerIdShort;
 
 use parking_lot::{Mutex, RwLock};
 use serde_json::Value;
@@ -266,7 +267,7 @@ impl Node {
         friends::spawn_cut_sweep(&node);
         crate::identity::spawn_own_share(&node);
         crate::identity::spawn_tidy_own_list(&node);
-        info!(peer = %node.net.local_peer_id(), "노드 시작");
+        info!(peer = %node.net.local_peer_id().short(), "노드 시작");
         Ok(node)
     }
 

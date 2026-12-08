@@ -1,23 +1,22 @@
 //! 보내는 쪽 링크 미리보기: 본문의 http(s) 링크마다 OpenGraph 제목·설명·사이트 이름·이미지를 조회합니다.
 //! 받는 쪽은 외부 사이트에 접속하지 않습니다(미리보기는 메시지와 함께 암호화돼 갑니다).
 //!
-//! 한도(`LinkPreviewOptions`, decisions.md): 링크 3개, 링크마다 전체 5초, HTML은 512KiB까지만 읽음, 이미지는
-//! png·jpeg·gif·webp 2MiB까지 받아 64KiB를 넘으면 긴 변 320px 이하 JPEG로 줄여 실음(풀 때 크기·메모리 한도),
-//! 넘겨주기 3번, 쿠키·인증 정보 없음, `Accept-Encoding: identity`.
+//! 한도(`LinkPreviewOptions`, decisions.md): 링크 3개, 링크마다 전체 5초(썸네일이 늦으면 글만 실음), HTML은
+//! `<body` 앞까지 최대 512KiB, 이미지는 png·jpeg·gif·webp 2MiB까지 받아 64KiB를 넘으면 긴 변 320px 이하 JPEG로 줄여
+//! 실음(풀 때 크기·메모리 한도), 넘겨주기 3번, 쿠키·인증 정보 없음, `Accept-Encoding: identity`.
 //! 포트는 80·443·8080·8443만. `<https://…>`처럼 꺾쇠로 감싼 링크는 미리보기를 만들지 않습니다.
+//! YouTube 영상 링크는 페이지 대신 `www.youtube.com/oembed`(JSON 64KiB까지)로 제목·채널·썸네일을 받고, 못 받으면
+//! 영상 ID로 `i.ytimg.com` 썸네일과 사이트 이름만 싣습니다. YouTube·Instagram·X 링크에는 앱이 눌러서 불러오는
+//! 공식 플레이어 주소(`player_url`)를 붙입니다.
 //!
-//! 직접 조회(직접 연결 노드)의 SSRF 방어: 이름을 직접 풀어 공인 주소가 아니면(사설·루프백·링크 로컬·CGNAT·문서용·
+//! 경로: Tor로 도는 기기도 일반 망으로 직접 조회합니다(2026-12-08 결정, decisions.md "링크 미리보기 경로"). 보내는
+//! 기기의 IP와 DNS 조회가 링크 사이트·DNS 서버에 보입니다. `.onion`만 Tor가 있을 때 Arti로 조회하고(HTTP/1.1을
+//! Arti 스트림 위에, 링크마다 회로를 따로), Tor가 없으면 이름이 DNS로 새지 않게 거절합니다.
+//!
+//! 직접 조회의 SSRF 방어: 이름을 직접 풀어 공인 주소가 아니면(사설·루프백·링크 로컬·CGNAT·문서용·
 //! 멀티캐스트·예약 등) 거절하고, 검사한 그 주소로 연결합니다(이름을 다시 풀게 해 우회하는 것을 막음). 넘겨주기마다
-//! 다시 검사합니다.
+//! 다시 검사합니다. Arti 조회는 이름을 풀 수 없으므로 IP 리터럴은 공인 주소만, 이름은 특수 용도 이름을 거절합니다.
 //! 시험용 설정 `allow_private_addrs`는 주소 검사만, `allow_any_port`는 포트 제한만 끕니다.
-//!
-//! Tor로 도는 기기(`tor::tor_active`, 앱 사용자 기기 모두)는 모든 조회를 Arti로만 합니다(HTTP/1.1을 Arti 스트림
-//! 위에, https는 그 위에 rustls). 이름은 출구 노드가 풀어 로컬 DNS 조회가 없고, 링크마다 회로를 따로 써(넘겨주기·
-//! 이미지는 같은 회로) 출구가 링크끼리, 또 노드 연결과 묶어 보지 못하게 합니다. 한도·포트·인증 정보 규칙은 같고,
-//! SSRF 검사는 이름을 풀 수 없으므로 IP 리터럴은 공인 주소만, 이름은 특수 용도 이름(`localhost`·`.local`·한 단어
-//! 이름 등)을 거절합니다. `.onion`은 Tor로 돌 때만 조회하고, 직접 조회하는 직접 연결 노드(`--direct`)는 이름이
-//! DNS로 새지 않게 거절합니다.
-//! Arti가 없으면(빌드·설정) 직접 조회로 물러나지 않고 미리보기를 만들지 않습니다.
 //! 로그에는 주소를 남기지 않습니다(메시지 내용).
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -52,16 +51,16 @@ const USER_AGENT: &str = "Mozilla/5.0 (compatible; yangpa-link-preview/1)";
 /// 메시지 본문에서 미리보기를 만듭니다. 실패한 링크는 조용히 건너뜁니다.
 pub(crate) async fn link_previews(node: &Arc<Node>, text: &str) -> Vec<LinkEmbed> {
     let opts = node.cfg.sharing.link_preview.clone();
-    if !opts.enabled {
+    // 오프라인 모드(망 없이 다시 띄운 데몬)에서는 일반 망으로도 어떤 사이트에 접속하지 않습니다.
+    if !opts.enabled || crate::presence::offline(node) {
         return Vec::new();
     }
-    // Tor로 도는 노드는 Arti로만 조회합니다(직접 연결 스웜인 시더·시험만 직접 조회).
+    // 일반 망으로 조회합니다. `.onion`만 Tor로(링크마다 회로를 따로).
     let tor = crate::tor::tor_active(node);
     let urls = extract_urls(text, opts.max_links);
     let jobs = urls.into_iter().map(|u| {
         let opts = opts.clone();
-        // 링크마다 회로를 따로 씁니다.
-        let route = if tor {
+        let route = if tor && u.host_str().is_some_and(is_onion_name) {
             Route::Tor {
                 net: node.net.clone(),
                 isolation: TorIsolation::new(),
@@ -69,15 +68,7 @@ pub(crate) async fn link_previews(node: &Arc<Node>, text: &str) -> Vec<LinkEmbed
         } else {
             Route::Direct
         };
-        async move {
-            match tokio::time::timeout(opts.timeout, preview(&opts, &route, u)).await {
-                Ok(e) => e,
-                Err(_) => {
-                    debug!("링크 미리보기 시간 초과");
-                    None
-                }
-            }
-        }
+        async move { preview(&opts, &route, u).await }
     });
     futures::future::join_all(jobs)
         .await
@@ -99,9 +90,15 @@ pub(crate) fn extract_urls(text: &str, max: usize) -> Vec<Url> {
         if raw[..start].ends_with('<') {
             continue;
         }
-        let s = raw[start..]
-            .trim_end_matches(|c: char| ".,;:!?\"')]}>".contains(c))
-            .trim_end_matches('*');
+        let mut s = &raw[start..];
+        // 끝의 문장 부호는 뗍니다. `)`는 짝이 없을 때만(위키백과 `Tor_(network)` 같은 주소를 자르지 않게).
+        while let Some(c) = s.chars().last() {
+            let unpaired = c == ')' && s.matches('(').count() < s.matches(')').count();
+            if !(unpaired || ".,;:!?\"']}>*".contains(c)) {
+                break;
+            }
+            s = &s[..s.len() - c.len_utf8()];
+        }
         if s.chars().count() > MAX_URL_CHARS {
             continue;
         }
@@ -124,9 +121,9 @@ pub(crate) fn extract_urls(text: &str, max: usize) -> Vec<Url> {
 
 /// 조회 경로.
 pub(crate) enum Route {
-    /// 이름을 직접 풀고 검사한 주소로 연결(직접 연결 노드).
+    /// 이름을 직접 풀고 검사한 주소로 연결(일반 망).
     Direct,
-    /// Arti로만 연결(Tor로 도는 기기). 같은 링크의 넘겨주기·이미지는 같은 격리 단위를 씁니다.
+    /// Arti로만 연결(`.onion` 미리보기, 후원 확인·업데이트). 같은 링크의 넘겨주기·이미지는 같은 격리 단위를 씁니다.
     Tor {
         net: NetHandle,
         isolation: TorIsolation,
@@ -134,9 +131,44 @@ pub(crate) enum Route {
 }
 
 async fn preview(opts: &LinkPreviewOptions, route: &Route, url: Url) -> Option<LinkEmbed> {
-    let page = http_get(opts, route, url.clone(), Accept::Html, opts.max_page_bytes).await?;
-    let html = String::from_utf8_lossy(&page.body);
-    let meta = parse_meta(&html);
+    // 페이지와 썸네일을 합친 시간 한도. 썸네일이 늦으면 글만 싣습니다(느린 망에서 미리보기를 통째로 잃지 않게).
+    let deadline = tokio::time::Instant::now() + opts.timeout;
+    let youtube = youtube_id(&url);
+    let page = async {
+        Some(match &youtube {
+            // YouTube 영상 페이지는 1.7MB쯤이고 OpenGraph 태그가 870KB 뒤에 있어 HTML 한도 안에 들지 않습니다.
+            // 1KB 남짓한 oEmbed로 받되 시간의 절반만 기다리고, 못 받으면 영상 ID로 썸네일·사이트 이름만 싣습니다.
+            Some(id) => {
+                let mut api = Url::parse("https://www.youtube.com/oembed?format=json").ok()?;
+                api.query_pairs_mut()
+                    .append_pair("url", &format!("https://www.youtube.com/watch?v={id}"));
+                let oembed = async {
+                    let page = http_get(opts, route, api, Accept::Json, MAX_JSON_BYTES).await?;
+                    parse_oembed(&page.body)
+                };
+                let half = tokio::time::Instant::now() + opts.timeout / 2;
+                let mut meta = tokio::time::timeout_at(half, oembed)
+                    .await
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                meta.site_name.get_or_insert_with(|| "YouTube".to_owned());
+                meta.image
+                    .get_or_insert_with(|| format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"));
+                (meta, url.clone())
+            }
+            None => {
+                let page =
+                    http_get(opts, route, url.clone(), Accept::Html, opts.max_page_bytes).await?;
+                (parse_meta(&String::from_utf8_lossy(&page.body)), page.url)
+            }
+        })
+    };
+    let Ok(found) = tokio::time::timeout_at(deadline, page).await else {
+        debug!("링크 미리보기 시간 초과");
+        return None;
+    };
+    let (meta, page_url) = found?;
     let title = clean_text(
         meta.og_title
             .as_deref()
@@ -151,19 +183,30 @@ async fn preview(opts: &LinkPreviewOptions, route: &Route, url: Url) -> Option<L
             .unwrap_or(""),
         DESCRIPTION_CHARS.min(MAX_EMBED_TEXT_CHARS),
     );
-    if title.is_empty() && description.is_empty() {
+    if title.is_empty() && description.is_empty() && youtube.is_none() {
         return None;
     }
     let site_name = clean_text(
         meta.site_name
             .as_deref()
-            .or(page.url.host_str())
+            .or(page_url.host_str())
             .unwrap_or(""),
         MAX_NAME_CHARS,
     );
+    let image = match meta.image.as_deref().and_then(|i| page_url.join(i).ok()) {
+        Some(img) => {
+            let get = http_get(opts, route, img, Accept::Image, MAX_IMAGE_BYTES);
+            tokio::time::timeout_at(deadline, get)
+                .await
+                .unwrap_or_else(|_| {
+                    debug!("링크 미리보기: 썸네일 시간 초과, 글만 실음");
+                    None
+                })
+        }
+        None => None,
+    };
     let mut thumbnail = Vec::new();
-    if let Some(img) = meta.image.as_deref().and_then(|i| page.url.join(i).ok())
-        && let Some(f) = http_get(opts, route, img, Accept::Image, MAX_IMAGE_BYTES).await
+    if let Some(f) = image
         && let Some(mime) = media::sniff_magic(&f.body)
         && media::THUMBNAIL_MIMES.contains(&mime)
     {
@@ -186,18 +229,68 @@ async fn preview(opts: &LinkPreviewOptions, route: &Route, url: Url) -> Option<L
             .unwrap_or_default()
         };
     }
+    // 지운·비공개 영상(oEmbed·썸네일 모두 404)이면 빈 카드 대신 미리보기를 싣지 않습니다.
+    if youtube.is_some() && title.is_empty() && thumbnail.is_empty() {
+        return None;
+    }
     Some(LinkEmbed {
         url: url.to_string(),
         title,
         description,
         site_name,
         thumbnail,
-        player_url: youtube_player(&url),
+        player_url: player_url(&url),
     })
 }
 
-/// 유튜브 링크면 쿠키 없는 임베드 주소('눌러서 불러오기'용).
-pub(crate) fn youtube_player(url: &Url) -> Option<String> {
+/// 앱이 눌러서 불러오는 공식 플레이어 주소(YouTube는 쿠키 없는 주소). 앱은 이 모양의 주소만 그립니다
+/// (`Attachment.tsx`의 `PLAYERS`).
+pub(crate) fn player_url(url: &Url) -> Option<String> {
+    if let Some(id) = youtube_id(url) {
+        return Some(format!("https://www.youtube-nocookie.com/embed/{id}"));
+    }
+    let host = url.host_str()?;
+    let host = host
+        .trim_start_matches("www.")
+        .trim_start_matches("mobile.");
+    let seg: Vec<&str> = url.path_segments()?.filter(|s| !s.is_empty()).collect();
+    let word = |s: &str| {
+        (1..=64).contains(&s.len())
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    };
+    match host {
+        "instagram.com" => match seg.as_slice() {
+            [kind, code, ..] if matches!(*kind, "p" | "reel" | "reels" | "tv") && word(code) => {
+                Some(format!("https://www.instagram.com/p/{code}/embed/"))
+            }
+            _ => None,
+        },
+        // `/{사용자}/status/{번호}`, `/i/web/status/{번호}` 등.
+        "x.com" | "twitter.com" => {
+            let id = seg.get(seg.iter().position(|s| *s == "status")? + 1)?;
+            ((1..=20).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| format!("https://platform.twitter.com/embed/Tweet.html?id={id}"))
+        }
+        _ => None,
+    }
+}
+
+/// YouTube oEmbed JSON을 미리보기 칸에 옮깁니다. 영상 설명은 없어 설명 자리에 채널 이름을 싣습니다.
+pub(crate) fn parse_oembed(body: &[u8]) -> Option<Meta> {
+    let v: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let field = |k: &str| v.get(k)?.as_str().map(str::to_owned);
+    Some(Meta {
+        og_title: field("title"),
+        og_description: field("author_name"),
+        site_name: field("provider_name"),
+        image: field("thumbnail_url"),
+        ..Meta::default()
+    })
+}
+
+/// 유튜브 영상 링크면 영상 ID(11자).
+pub(crate) fn youtube_id(url: &Url) -> Option<String> {
     let host = url
         .host_str()?
         .trim_start_matches("www.")
@@ -221,7 +314,7 @@ pub(crate) fn youtube_player(url: &Url) -> Option<String> {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-    valid.then(|| format!("https://www.youtube-nocookie.com/embed/{id}"))
+    valid.then_some(id)
 }
 
 // ───────────── HTML ─────────────
@@ -454,9 +547,13 @@ fn is_public_v6(a: Ipv6Addr) -> bool {
 
 // ───────────── HTTP/1.1 GET ─────────────
 
+/// oEmbed 응답 최대 크기(YouTube는 1KB 남짓).
+const MAX_JSON_BYTES: usize = 64 * 1024;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Accept {
     Html,
+    Json,
     Image,
 }
 
@@ -464,6 +561,7 @@ impl Accept {
     fn header(self) -> &'static str {
         match self {
             Accept::Html => "text/html,application/xhtml+xml;q=0.9",
+            Accept::Json => "application/json",
             Accept::Image => "image/png,image/jpeg,image/gif,image/webp",
         }
     }
@@ -477,6 +575,7 @@ impl Accept {
             .to_ascii_lowercase();
         match self {
             Accept::Html => ct == "text/html" || ct == "application/xhtml+xml",
+            Accept::Json => ct == "application/json",
             Accept::Image => media::THUMBNAIL_MIMES.contains(&ct.as_str()),
         }
     }
@@ -621,11 +720,17 @@ where
         Host::Ipv4(ip) => ServerName::IpAddress(IpAddr::V4(ip).into()),
         Host::Ipv6(ip) => ServerName::IpAddress(IpAddr::V6(ip).into()),
     };
-    let tls = tokio_rustls::TlsConnector::from(tls_config()?)
+    match tokio_rustls::TlsConnector::from(tls_config()?)
         .connect(name, io)
         .await
-        .ok()?;
-    Some(Box::new(tls))
+    {
+        Ok(tls) => Some(Box::new(tls)),
+        // 오류 문구에 서버 이름이 들어갈 수 있어(인증서 이름 불일치) 남기지 않습니다.
+        Err(_) => {
+            debug!("TLS 연결 실패");
+            None
+        }
+    }
 }
 
 /// GET 한 번(넘겨주기를 따라감). 상태 200, 허용한 형식일 때만 본문(최대 `max`바이트).
@@ -661,6 +766,7 @@ async fn http_get(
             continue;
         }
         if head.status != 200 || !accept.allows(head.header("content-type").unwrap_or("")) {
+            debug!(status = head.status, "링크 미리보기: 받을 수 없는 응답");
             return None;
         }
         let body = read_body(&mut io, head, max, accept == Accept::Html).await?;
@@ -891,10 +997,20 @@ async fn read_body(
     } else {
         length.unwrap_or(usize::MAX).min(max + 1)
     };
+    let mut scanned = 0;
     loop {
         if !chunked && length.is_some_and(|l| raw.len() >= l) {
             break;
         }
+        // HTML(`truncate`)은 `parse_meta`가 보는 `<body` 앞까지만 받습니다(Tor에서 큰 페이지를 끝까지 받지 않게).
+        if truncate
+            && raw[scanned..]
+                .windows(5)
+                .any(|w| w.eq_ignore_ascii_case(b"<body"))
+        {
+            break;
+        }
+        scanned = raw.len().saturating_sub(4);
         if chunked && chunked_done(&raw) {
             break;
         }
@@ -983,6 +1099,19 @@ mod tests {
         let v: Vec<String> = extract_urls(t, 5).iter().map(|u| u.to_string()).collect();
         assert_eq!(v, ["https://example.com/a?b=1", "http://x.org/p"]);
         assert_eq!(extract_urls(t, 1).len(), 1);
+        // 주소 안의 짝 맞은 괄호는 남깁니다.
+        let wiki = "https://en.wikipedia.org/wiki/Tor_(network) (https://w.org/A_(b)).";
+        let v: Vec<String> = extract_urls(wiki, 5)
+            .iter()
+            .map(|u| u.to_string())
+            .collect();
+        assert_eq!(
+            v,
+            [
+                "https://en.wikipedia.org/wiki/Tor_(network)",
+                "https://w.org/A_(b)"
+            ]
+        );
         let invite = format!(
             "들어와 {}#invite/3yZe7d https://x.org/#top",
             yangpa_core::links::WEB_BASE
@@ -1099,6 +1228,25 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn html_stops_reading_at_body() {
+        let (mut server, client) = tokio::io::duplex(64 * 1024);
+        let mut io: Box<dyn Io> = Box::new(client);
+        // `<body`가 두 번에 나뉘어 오고 연결은 열린 채: 나머지를 기다리면 시간 초과입니다.
+        server
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 999999\r\n\r\n<head><title>t</title></head><BO")
+            .await
+            .unwrap();
+        let head = read_head(&mut io).await.unwrap();
+        server.write_all(b"DY>").await.unwrap();
+        let read = read_body(&mut io, head, 512 * 1024, true);
+        let body = tokio::time::timeout(std::time::Duration::from_secs(5), read)
+            .await
+            .expect("`<body`에서 멈춰야 함")
+            .unwrap();
+        assert!(body.starts_with(b"<head><title>t</title></head><BO"));
+    }
+
     #[test]
     fn parses_open_graph() {
         let html = r#"<html><head><title>예비 &amp; 제목</title>
@@ -1116,13 +1264,54 @@ mod tests {
 
     #[test]
     fn youtube_links() {
-        let p = |s: &str| youtube_player(&Url::parse(s).unwrap());
-        let want = Some("https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ".to_owned());
+        let p = |s: &str| youtube_id(&Url::parse(s).unwrap());
+        let want = Some("dQw4w9WgXcQ".to_owned());
         assert_eq!(p("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=1"), want);
         assert_eq!(p("https://youtu.be/dQw4w9WgXcQ"), want);
         assert_eq!(p("https://youtube.com/shorts/dQw4w9WgXcQ"), want);
         assert_eq!(p("https://example.com/watch?v=dQw4w9WgXcQ"), None);
         assert_eq!(p("https://youtu.be/bad"), None);
+    }
+
+    #[test]
+    fn players() {
+        let p = |s: &str| player_url(&Url::parse(s).unwrap());
+        let yt = Some("https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ".to_owned());
+        assert_eq!(p("https://youtu.be/dQw4w9WgXcQ"), yt);
+        let ig = Some("https://www.instagram.com/p/DgdXP7MBPFz/embed/".to_owned());
+        assert_eq!(
+            p("https://www.instagram.com/p/DgdXP7MBPFz/?img_index=1"),
+            ig
+        );
+        assert_eq!(p("https://instagram.com/reel/DgdXP7MBPFz/"), ig);
+        assert_eq!(p("https://www.instagram.com/instagram/"), None);
+        assert_eq!(p("https://www.instagram.com/p/bad%22code/"), None);
+        let x =
+            Some("https://platform.twitter.com/embed/Tweet.html?id=1519480761749016577".to_owned());
+        assert_eq!(p("https://x.com/elonmusk/status/1519480761749016577"), x);
+        assert_eq!(
+            p("https://mobile.twitter.com/a/status/1519480761749016577/photo/1"),
+            x
+        );
+        assert_eq!(p("https://x.com/i/web/status/1519480761749016577"), x);
+        assert_eq!(p("https://x.com/elonmusk"), None);
+        assert_eq!(p("https://x.com/a/status/12ab"), None);
+        assert_eq!(p("https://example.com/a/status/1"), None);
+    }
+
+    #[test]
+    fn parses_youtube_oembed() {
+        let body = br#"{"title":"Free Lumine 2 AI","author_name":"Panda","provider_name":"YouTube",
+            "thumbnail_url":"https://i.ytimg.com/vi/LL6-vEviUuA/hqdefault.jpg","width":200}"#;
+        let m = parse_oembed(body).unwrap();
+        assert_eq!(m.og_title.as_deref(), Some("Free Lumine 2 AI"));
+        assert_eq!(m.og_description.as_deref(), Some("Panda"));
+        assert_eq!(m.site_name.as_deref(), Some("YouTube"));
+        assert_eq!(
+            m.image.as_deref(),
+            Some("https://i.ytimg.com/vi/LL6-vEviUuA/hqdefault.jpg")
+        );
+        assert!(parse_oembed(b"<html>").is_none());
     }
 
     #[test]

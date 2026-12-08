@@ -15,6 +15,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use yangpa_net::PeerIdShort;
 
 use base64::Engine;
 use parking_lot::{Mutex, RwLock};
@@ -1731,7 +1732,7 @@ pub(crate) async fn confirm(node: &Arc<Node>, space: SpaceId) {
             Ok((_, d)) if d != me.device_id() => {}
             Ok(_) => continue,
             Err(e) => {
-                debug!(space = %space.short(), %peer, error = %e, "머리를 견줄 피어와 인증하지 못함");
+                debug!(space = %space.short(), peer = %peer.short(), error = %e, "머리를 견줄 피어와 인증하지 못함");
                 continue;
             }
         }
@@ -1743,18 +1744,18 @@ pub(crate) async fn confirm(node: &Arc<Node>, space: SpaceId) {
         let r = match crate::p2p::request(node, peer, req).await {
             Ok(YpResponse::Checkpoint(r)) => r,
             Ok(YpResponse::Error { code, .. }) => {
-                debug!(space = %space.short(), %peer, ?code, "머리를 견줄 답 대신 오류");
+                debug!(space = %space.short(), peer = %peer.short(), ?code, "머리를 견줄 답 대신 오류");
                 continue;
             }
             Ok(_) => continue,
             Err(e) => {
-                debug!(space = %space.short(), %peer, error = %e, "머리를 묻지 못함");
+                debug!(space = %space.short(), peer = %peer.short(), error = %e, "머리를 묻지 못함");
                 continue;
             }
         };
         let Some(head) = r.head else { continue };
         let agreement = compare_heads(&mine.pin, &space, &head, &r.chain);
-        debug!(space = %space.short(), %peer, mine = mine.pin.seq, theirs = head.seq, ?agreement, "체크포인트 머리 견줌");
+        debug!(space = %space.short(), peer = %peer.short(), mine = mine.pin.seq, theirs = head.seq, ?agreement, "체크포인트 머리 견줌");
         match agreement {
             HeadAgreement::Same | HeadAgreement::Extends => agreed += 1,
             HeadAgreement::Conflict => {

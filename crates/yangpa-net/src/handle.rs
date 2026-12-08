@@ -3,6 +3,7 @@
 //! 핸들은 명령을 채널로 스웜 작업에 넘기기만 하므로 복제해서 어디서든 써도 됩니다. 스웜 작업이 끝나면
 //! 비동기 호출은 [`NetError::Shutdown`]을 돌려줍니다.
 
+use crate::PeerIdShort;
 use std::collections::VecDeque;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -565,7 +566,7 @@ impl NetHandle {
     /// 위반한 피어를 끊고 일정 시간(`NetConfig::ban_duration`) 차단합니다. `reason`은 로그용 짧은 설명이며
     /// 메시지 내용을 넣지 마세요.
     pub fn penalize(&self, peer: PeerId, reason: &str) {
-        info!(%peer, reason, "피어 차단");
+        info!(peer = %peer.short(), reason, "피어 차단");
         self.send(Command::Penalize { peer });
     }
 

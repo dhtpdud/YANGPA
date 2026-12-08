@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { SpaceView } from '../api/types';
-import { byLevelDesc, canEditRole, canUseExternalEmoji, linkLacksAddress, rankOf, rememberRecent, roleLevel } from './misc';
+import { byLevelDesc, canEditRole, canUseExternalEmoji, linkLacksAddress, rankOf, rememberRecent, reorderRanks, roleLevel } from './misc';
 
 function space(allow: boolean, perms: string[]): SpaceView {
   return {
@@ -83,5 +83,55 @@ describe('역할 순위(관리자 역할은 일반 역할보다 위)', () => {
     expect(canEditRole(view, 'u2', reg)).toBe(true);
     expect(canEditRole(view, 'u2', head)).toBe(false);
     expect(canEditRole(view, 'u2', adm)).toBe(false);
+  });
+});
+
+describe('역할 끌어 옮기기 rank', () => {
+  const ADMIN = 2 ** 31;
+  const r = (id: string, rank: number, permissions = 0) => ({ id, name: id, color: 0, rank, permissions, automation: false });
+  /** 내 역할(`mine`)을 가진 멤버로 본 크루. 없으면 소유자(u1)로 봅니다. */
+  const as = (mine?: ReturnType<typeof r>) => {
+    const v: SpaceView = { ...space(true, ['manage_roles']), roles: mine ? [mine] : [], members: [{ user: 'me', roles: ['mine'] } as unknown as SpaceView['members'][number]] };
+    return { v, me: mine ? 'me' : 'u1' };
+  };
+  /** 보낸 rank를 반영한 뒤 위부터의 순서. */
+  const after = (block: ReturnType<typeof r>[], ups: { id: string; rank: number }[] | null) =>
+    block
+      .map((x) => ({ id: x.id, rank: ups?.find((u) => u.id === x.id)?.rank ?? x.rank }))
+      .sort((a, b) => b.rank - a.rank)
+      .map((x) => x.id);
+  const dense = () => [r('a', 5), r('b', 4), r('c', 3), r('d', 2), r('e', 1)];
+
+  it('맨 아래 역할을 맨 위로 올리면 그 역할 하나만 바꿉니다', () => {
+    const { v, me } = as();
+    const ups = reorderRanks(v, me, dense(), 'e', 'a', 'before');
+    expect(ups).toEqual([{ id: 'e', rank: 6 }]);
+  });
+
+  it('rank가 같은 역할 위로도 놓은 순서가 섭니다', () => {
+    const { v, me } = as();
+    const block = [r('a', 3), r('b', 3), r('c', 1)];
+    const ups = reorderRanks(v, me, block, 'b', 'a', 'before');
+    expect(ups).toEqual([{ id: 'b', rank: 4 }]);
+    expect(after(block, ups)).toEqual(['b', 'a', 'c']);
+  });
+
+  it('내 순위에 닿으면 위에서부터 내리고, 자리가 없으면 n..1로 다시 매깁니다', () => {
+    const { v, me } = as(r('mine', 6));
+    expect(reorderRanks(v, me, [r('a', 5), r('b', 4), r('c', 3)], 'a', 'c', 'after')).toEqual([{ id: 'a', rank: 2 }]);
+    const block = dense();
+    const ups = reorderRanks(v, me, block, 'a', 'e', 'after');
+    expect(after(block, ups)).toEqual(['b', 'c', 'd', 'e', 'a']);
+    expect(Math.max(...ups!.map((u) => u.rank))).toBeLessThan(6);
+  });
+
+  it('관리자 역할끼리는 내 관리자 순위 아래에서 매기고, 자리가 모자라면 null', () => {
+    const adm = as(r('mine', 4, ADMIN));
+    const block = [r('x', 3, ADMIN), r('y', 1, ADMIN)];
+    const ups = reorderRanks(adm.v, adm.me, block, 'y', 'x', 'before');
+    expect(after(block, ups)).toEqual(['y', 'x']);
+    expect(Math.max(...ups!.map((u) => u.rank))).toBeLessThan(4);
+    const low = as(r('mine', 3));
+    expect(reorderRanks(low.v, low.me, [r('a', 2), r('b', 2), r('c', 1), r('d', 1)], 'd', 'a', 'before')).toBeNull();
   });
 });

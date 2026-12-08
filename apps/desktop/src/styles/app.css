@@ -759,7 +759,9 @@ textarea.input {
 .rail-item.muted .rail-btn {
   opacity: 0.45;
 }
-.ch-row.muted .ch-btn {
+.ch-row.muted .ch-btn,
+.ch-row.locked .ch-btn,
+.cat-head.locked .cat-btn {
   opacity: 0.5;
 }
 .rail-item.unread .rail-pill {
@@ -973,11 +975,13 @@ textarea.input {
   opacity: 0.5;
 }
 .ch-row.drop-before,
-.sb-cat.drop-before {
+.sb-cat.drop-before,
+.role-item.drop-before {
   box-shadow: 0 -2px 0 var(--accent);
 }
 .ch-row.drop-after,
-.sb-cat.drop-after {
+.sb-cat.drop-after,
+.role-item.drop-after {
   box-shadow: 0 2px 0 var(--accent);
 }
 .sb-cat.drop-into > .cat-head {
@@ -1931,6 +1935,8 @@ textarea.input {
   flex-shrink: 0;
   display: flex;
   justify-content: center;
+  /* 늘어난 버튼 안에서 프사가 세로 가운데로 내려가지 않게 이름 줄 옆에 붙입니다. */
+  align-items: flex-start;
 }
 .msg-hover-time {
   font-size: 10.5px;
@@ -2479,6 +2485,12 @@ button.att-peer:hover {
   border-radius: 6px;
   margin-top: 6px;
   background: #000;
+}
+/* Instagram·X 게시물: 높이를 알려 주지 않는 페이지라 넉넉히 두고 넘치면 안에서 스크롤. */
+.embed-player.post {
+  aspect-ratio: auto;
+  height: 560px;
+  background: #fff;
 }
 
 /* 입력창 */
@@ -4353,6 +4365,9 @@ button.att-peer:hover {
   gap: 8px;
   padding: 8px 10px;
   text-align: left;
+}
+.role-item.draggable .role-pick {
+  cursor: grab;
 }
 .role-move {
   display: flex;

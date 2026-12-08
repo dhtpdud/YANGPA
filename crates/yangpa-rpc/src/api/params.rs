@@ -292,6 +292,12 @@ pub struct LogExportParams {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogVerboseParams {
+    /// 켜면 한 시간 동안 이 저장소 크레이트를 debug로 남깁니다.
+    pub on: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeakcheckResult {
     pub clean: bool,
     #[serde(default)]

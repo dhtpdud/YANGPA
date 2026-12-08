@@ -16,6 +16,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
+use yangpa_net::PeerIdShort;
 
 use rand::seq::SliceRandom;
 use tracing::debug;
@@ -131,7 +132,7 @@ pub(crate) fn tick(node: &Arc<Node>) {
                 }
             // 연결되면 `peers::on_connected`가 인증·따라잡기를 하고, 크루 토픽 허용 목록에도 들어갑니다.
             } else if let Err(e) = crate::peers::connect(&node, c.peer, c.addrs).await {
-                debug!(peer = %c.peer, error = %e, "gossip 이웃 연결 실패");
+                debug!(peer = %c.peer.short(), error = %e, "gossip 이웃 연결 실패");
             }
         });
     }

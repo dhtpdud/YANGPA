@@ -45,6 +45,7 @@
     "allow-update-install",
     "allow-file-import",
     "allow-file-export",
+    "allow-file-discard",
     "allow-file-release",
     "allow-call-active",
     "allow-app-minimize",

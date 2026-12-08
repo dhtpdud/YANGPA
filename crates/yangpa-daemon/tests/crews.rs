@@ -39,7 +39,7 @@ use yangpa_rpc::api::{
 use yangpa_rpc::api::{ConnectionMode, TrustSetSpaceParams, TrustSetUserParams, UserParams};
 use yangpa_rpc::api::{CrewDoorParams, CrewServersParams, CrewUseServersParams};
 use yangpa_rpc::api::{CrewOnboardingLangParams, CrewOnboardingParams, CrewOnboardingPickParams};
-use yangpa_rpc::api::{Empty, FileCircuitsParams, MessageListParams};
+use yangpa_rpc::api::{Empty, FileCircuitsParams, MessageListParams, ReactParams};
 use yangpa_rpc::api::{Method, Notification, Scope};
 use yangpa_rpc::jsonrpc::{
     ERR_CONFIRMATION_REQUIRED, ERR_CONFLICT, ERR_FORBIDDEN, ERR_INVALID_INPUT, ERR_NETWORK,
@@ -810,6 +810,62 @@ async fn private_channel_follows_role_add_and_remove() {
     wait_roles(&b, space, b.user(), &[]).await;
     let chans = b.ok::<m::ChannelList>(SpaceParams { space }).await;
     assert!(chans.iter().all(|ch| ch.channel != secret));
+}
+
+/// 열람은 막고 표시(`show_channel`)만 남긴 채널은 목록에 잠긴 채로 나오고(내용 흔적 없음) 읽기는 여전히 막힙니다.
+/// 열람 역할을 받으면 잠금이 풀립니다.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn shown_channel_is_listed_locked() {
+    let cl = Cluster::new();
+    let (a, b, _c, space, _) = three_member_crew(&cl).await;
+    let role = create_role(&a, space, "비밀", &[], 5).await;
+    let mut p = channel_params(space, "비밀방", ChannelKind::Text);
+    p.overwrites = Some(vec![
+        overwrite(
+            OverwriteTarget::Role(RoleId::EVERYONE),
+            Permissions::SHOW_CHANNEL,
+            Permissions::VIEW_CHANNEL,
+        ),
+        overwrite(
+            OverwriteTarget::Role(role),
+            Permissions::VIEW_CHANNEL,
+            Permissions::NONE,
+        ),
+    ]);
+    let secret = a.ok::<m::ChannelCreate>(p).await.channel;
+    eventually("A가 비공개 채널 그룹을 만듦", || async {
+        testkit::channel_key_seq(&a.node, &space, secret)
+    })
+    .await;
+    a.send(space, secret, "잠긴 비밀").await;
+    wait_channel(&b, space, secret).await;
+    let chans = b.ok::<m::ChannelList>(SpaceParams { space }).await;
+    let ch = chans
+        .iter()
+        .find(|ch| ch.channel == secret)
+        .expect("표시 권한이 있는 채널이 목록에 없음");
+    assert!(ch.locked);
+    assert_eq!(ch.unread, 0);
+    let r = b
+        .call::<m::MessageList>(yangpa_rpc::api::MessageListParams {
+            space,
+            channel: secret,
+            before: None,
+            limit: None,
+            thread: None,
+        })
+        .await;
+    assert_eq!(code(r), ERR_FORBIDDEN);
+
+    set_roles(&a, space, b.user(), vec![role]).await;
+    eventually("역할을 받으면 잠금이 풀림", || async {
+        let chans = b.ok::<m::ChannelList>(SpaceParams { space }).await;
+        chans
+            .iter()
+            .any(|ch| ch.channel == secret && !ch.locked)
+            .then_some(())
+    })
+    .await;
 }
 
 /// 따라잡기를 한 바퀴 더 돌린 뒤까지 기다립니다(받지 않아야 할 것을 정말 받지 않는지 보려고).
@@ -4308,9 +4364,30 @@ async fn anonymous_channel_hides_authors_and_keeps_anonymous_posts() {
             .kind,
         EventKind::Message
     );
+    // 반응한 사람(message.reactors): 익명 글은 익명을 끈 뒤에도 가리고, 이름으로 쓴 글은 알려 줍니다.
+    let react = |id| ReactParams {
+        space,
+        channel,
+        id,
+        emoji: "✅".into(),
+    };
+    a.ok::<m::MessageReact>(react(secret)).await;
+    a.ok::<m::MessageReact>(react(named)).await;
+    assert_eq!(
+        code(a.call::<m::MessageReactors>(react(secret)).await),
+        ERR_FORBIDDEN
+    );
+    assert_eq!(
+        a.ok::<m::MessageReactors>(react(named)).await,
+        vec![a.user()]
+    );
     // 다시 켜면 켜져 있는 동안은 지난 글도 가려집니다.
     set_anonymous(&a, space, channel, true).await;
     wait_message(&a, space, channel, named, |m| m.anonymous).await;
+    assert_eq!(
+        code(a.call::<m::MessageReactors>(react(named)).await),
+        ERR_FORBIDDEN
+    );
     let view = a.ok::<m::SpaceGet>(SpaceParams { space }).await;
     assert!(
         view.channels

@@ -5,7 +5,7 @@
 import { isRenderableMime } from '../api/client';
 import type { AttachmentView, ChannelView, MessageView } from '../api/types';
 import { isAnonymousMessage } from '../lib/anon';
-import { isP2pLocked } from '../lib/channel';
+import { isLocked } from '../lib/channel';
 import { clamp } from '../lib/misc';
 
 /** 웹뷰가 그릴 수 없는 형식의 이미지·영상·오디오는 'file'(첨부 카드로 받기·저장만). */
@@ -185,7 +185,7 @@ export function imageFit(v: ViewerPrefs, w?: number, h?: number): '' | 'height' 
 
 /** 채널 화면에 메시지 목록이 그려지는 경우만(Pane.tsx의 MessageList 갈래와 같음): 텍스트 채널, 잠기지 않음, 들어와 있음. */
 export function viewerAvailable(c: ChannelView | undefined): boolean {
-  if (!c || c.settings.kind !== 'text' || isP2pLocked(c)) return false;
+  if (!c || c.settings.kind !== 'text' || isLocked(c)) return false;
   if (c.settings.security === 'volatile' && c.volatile_full) return false;
   return c.settings.join_mode !== 'join_leave' || !!c.joined;
 }

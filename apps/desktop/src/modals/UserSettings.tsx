@@ -3,7 +3,7 @@
 
 import { AlertTriangle, Check, Copy, KeyRound, Languages, Laptop, Moon, Pencil, RefreshCw, Shield, Smartphone, Sun, Trash2, X } from 'lucide-react';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import type { PickedFile } from '../api/client';
+import { finishSaving, type PickedFile } from '../api/client';
 import {
   DATA_TYPES,
   SCOPES,
@@ -23,7 +23,7 @@ import { BadgePicker } from '../components/Badges';
 import { Avatar, Spinner, StillImg, Toggle, copyText, liveFlair, useImageBlobSrc } from '../components/common';
 import { currentLang, LANGS, t, type Lang } from '../i18n';
 import { hasEmoji } from '../lib/emoji';
-import { formatBytes, formatFull, formatLimit, formatRelative } from '../lib/format';
+import { formatBytes, formatFull, formatLimit, formatRelative, formatTime } from '../lib/format';
 import { colorHex, cx, hexToInt, roleColor } from '../lib/misc';
 import { isAndroid } from '../lib/platform';
 import { RELEASES_URL, useStore, type NotifyCrew, type UserTab } from '../store/store';
@@ -1185,6 +1185,11 @@ function DiagTab() {
       clearInterval(timer);
     };
   }, [client]);
+  // 켜고 끈 뒤 다음 2초 갱신을 기다리지 않고 바로 상태를 보입니다.
+  const setVerbose = async (on: boolean) => {
+    if (!client || (await call(client.call('diag.log_verbose', { on }))) === undefined) return;
+    await client.call('diag.metrics', {}).then(setM, () => undefined);
+  };
   return (
     <div className="stack">
       <h3>{t('진단')}</h3>
@@ -1248,6 +1253,19 @@ function DiagTab() {
       <p className="muted small">
         {t('데몬의 경고·오류 기록을 파일로 저장합니다. 메시지 내용·키·주소는 없지만 암호화하지 않은 글이라 기기 짧은 ID·오류 종류 같은 정보가 들어 있습니다.')}
       </p>
+      {m?.log_verbose_available && (
+        <div className="card row between">
+          <div>
+            <strong>{t('자세한 로그')}</strong>
+            <div className="muted small">
+              {m.log_verbose_until !== undefined
+                ? t('{time}에 저절로 꺼집니다.', { time: formatTime(m.log_verbose_until) })
+                : t('문제를 다시 겪기 전에 켜면 동기화·연결 과정까지 남깁니다. 한 시간이 지나거나 다시 시작하면 꺼지고, 켜 둔 동안에는 짧은 ID가 더 많이 들어갑니다.')}
+            </div>
+          </div>
+          <Toggle checked={m.log_verbose_until !== undefined} label={t('자세한 로그')} onChange={(on) => void setVerbose(on)} />
+        </div>
+      )}
       <button
         type="button"
         className="btn"
@@ -1256,10 +1274,7 @@ function DiagTab() {
           // 첨부 저장과 같은 흐름: Android는 임시 파일에 쓴 뒤 finishSave가 저장 창이 준 content://로 옮깁니다.
           const path = await client.transport.saveDialog(`yangpad-${new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '')}.log`);
           if (!path) return;
-          await call(
-            client.call('diag.log_export', { path }).then(() => client.transport.finishSave?.(path)),
-            { ok: t('저장했습니다') },
-          );
+          await call(finishSaving(client.transport, path, client.call('diag.log_export', { path })), { ok: t('저장했습니다') });
         }}
       >
         {t('로그 내보내기')}

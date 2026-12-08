@@ -236,7 +236,12 @@ fn walk(
         let entry = entry?;
         let path = entry.path();
         // 심볼릭 링크는 따라가지 않습니다(데이터 디렉터리 밖을 훑거나 순환하지 않게).
-        let meta = std::fs::symlink_metadata(&path)?;
+        let meta = match std::fs::symlink_metadata(&path) {
+            Ok(m) => m,
+            // 목록을 읽은 뒤 지워진 항목(폐기된 기기의 자기 지우기 등)에는 표식이 남지 않습니다.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
         let rel = || {
             path.strip_prefix(root)
                 .unwrap_or(&path)

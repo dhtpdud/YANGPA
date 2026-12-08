@@ -139,6 +139,7 @@ export class MockBackend {
   friendLinks: FriendLinkView[] = [];
   /** 만든 링크의 주소(토큰 ID·해시별, 다시 복사). */
   private madeUrls = new Map<string, string>();
+  private logVerboseUntil: number | undefined;
   spaces = new Map<string, MockSpace>();
   notes = new Map<string, string>();
   safety = new Map<string, { digits: string; verified: boolean }>();
@@ -611,10 +612,21 @@ export class MockBackend {
     {
       const spaceId = this.rng.id(16);
       const general = this.rng.id(16);
+      const staff = this.rng.id(16);
+      const lead = this.rng.id(16);
       const members = ['me', 'jiho', 'seoyeon'].map((k) => this.memberOf(k, {}, []));
+      // 운영 채널: 모두에게 목록에는 보이고(show_channel) 스터디장만 열람(view_channel). 나는 들어가면 잠김 안내를 봅니다.
+      const staffOnly = [
+        { target: { type: 'role' as const, id: EVERYONE_ROLE }, allow: 2 ** 15, deny: 1 },
+        { target: { type: 'role' as const, id: lead }, allow: 1, deny: 0 },
+      ];
       const sp = this.makeSpace(spaceId, 'crew', sample('러스트 스터디'), u.jiho, members, [
         { id: EVERYONE_ROLE, name: '@everyone', color: 0, rank: 0, permissions: 1983, automation: false },
-      ], [[general, channel(sample('일반'), 'text', { topic: sample('매주 수요일 21시') })]], []);
+        { id: lead, name: sample('스터디장'), color: 0xe8541e, rank: 1, permissions: 0, automation: false },
+      ], [
+        [general, channel(sample('일반'), 'text', { topic: sample('매주 수요일 21시') })],
+        [staff, channel(sample('운영'), 'text', { position: 1, overwrites: staffOnly }), { locked: true }],
+      ], []);
       sp.view.my_permissions = ['view_channel', 'send_messages', 'read_history', 'add_reactions', 'attach_files', 'use_crew_stun', 'use_ai_translate'];
       sp.servers = { stun: ['stun.rust-study.example:3478'] };
       sp.messages.set(
@@ -1687,10 +1699,15 @@ export class MockBackend {
           cpu_percent: 0.4 + this.rng.float() * 0.5,
           queues: { sync: this.rng.int(0, 3), gossip: this.rng.int(0, 5), blobs: this.rng.int(0, 2), events: 0 },
           events_per_sec: 3 + this.rng.float() * 6,
+          log_verbose_available: true,
+          log_verbose_until: this.logVerboseUntil,
         };
       case 'diag.leakcheck':
         return { clean: true, findings: [] };
       case 'diag.log_export':
+        return {};
+      case 'diag.log_verbose':
+        this.logVerboseUntil = p.on ? Date.now() + 60 * 60 * 1000 : undefined;
         return {};
 
       // 신원

@@ -16,7 +16,7 @@ import {
   Trash2,
   UserX,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import type { PickedFile } from '../api/client';
 import type { ChannelCoverage, InviteView, Role, RoleId, SeederPolicy } from '../api/types';
 import { EVERYONE_ROLE } from '../api/types';
@@ -26,7 +26,7 @@ import { EmojiNameInput } from '../components/EmojiPicker';
 import { t, tc, tn } from '../i18n';
 import { MAX_EMOJIS, emojiPlain, hasEmoji, parseEmojiLimits, validEmojiName } from '../lib/emoji';
 import { formatBytes, formatFull } from '../lib/format';
-import { PERMISSION_LABELS, byLevelDesc, canEditRole, canGrant, cx, displayName, hasPerm, hexToInt, isAdminRole, linkLacksAddress, outranks, permissionBits, permissionNames, rankOf, roleColor, roleLevel } from '../lib/misc';
+import { PERMISSION_LABELS, byLevelDesc, canEditRole, canGrant, cx, displayName, hasPerm, hexToInt, isAdminRole, linkLacksAddress, outranks, permissionBits, permissionNames, rankOf, reorderRanks, roleColor, roleLevel } from '../lib/misc';
 import { PERM_GROUPS, applyTemplate, roleDisplayOf, roleDisplayPatch } from '../lib/perms';
 import { useStore, type CrewTab } from '../store/store';
 import { Field, Modal } from './Modal';
@@ -241,6 +241,11 @@ function Overview({ space }: { space: string }) {
   );
 }
 
+type RoleDrag = { id: RoleId; drop: { target: RoleId; where: 'before' | 'after' } | null };
+
+/** 이만큼(px) 움직이기 전에는 끌기가 아니라 평소 클릭입니다(사이드바 채널 끌기와 같음). */
+const DRAG_SLOP = 5;
+
 function Roles({ space }: { space: string }) {
   const view = useStore((s) => s.views[space])!;
   const client = useStore((s) => s.client);
@@ -252,20 +257,72 @@ function Roles({ space }: { space: string }) {
   const me = useStore((s) => s.me);
   const canManage = hasPerm(view, 'manage_roles');
   const myRank = rankOf(view, me);
-  const canSwap = (a: Role, b: Role) => isAdminRole(a) === isAdminRole(b) && canEditRole(view, me, b);
+  // 내 순위 이상인 역할 곁으로는 옮길 수 없고, 관리자 역할과 일반 역할은 rank를 바꿔도 위아래가 그대로라 서로 섞지 않습니다.
+  const canSwap = (a: Role, b: Role) => b.id !== EVERYONE_ROLE && isAdminRole(a) === isAdminRole(b) && canEditRole(view, me, b);
+  const [drag, setDrag] = useState<RoleDrag | null>(null);
 
-  const move = async (r: Role, dir: -1 | 1) => {
-    if (!client) return;
-    // 이웃 역할과 순위를 맞바꿉니다(@everyone은 항상 맨 아래).
+  // 옮기기는 role.update 여러 번이라, 다 보내기 전에 다음 옮기기를 지난 순위로 계산하지 않게 막습니다.
+  const busy = useRef(false);
+  const reorder = async (r: Role, target: RoleId, where: 'before' | 'after') => {
+    if (!client || busy.current) return;
+    const block = roles.filter((x) => x.id === r.id || canSwap(r, x));
+    busy.current = true;
+    try {
+      // shortcut: rank가 같은 역할이 많아 내 순위 아래에 자리가 모자라면(null) 조용히 그대로 둡니다. 실제로 겪으면 안내 문구를 붙입니다.
+      for (const u of reorderRanks(view, me, block, r.id, target, where) ?? []) {
+        if ((await call(client.call('role.update', { space, role: u.id, rank: u.rank }))) === undefined) return;
+      }
+    } finally {
+      busy.current = false;
+    }
+  };
+
+  const move = (r: Role, dir: -1 | 1) => {
+    // 이웃 역할 위·아래로 옮깁니다(@everyone은 항상 맨 아래).
     const list = roles.filter((x) => x.id !== EVERYONE_ROLE);
-    const i = list.findIndex((x) => x.id === r.id);
-    const other = list[i + dir];
-    // 내 순위 이상인 역할과는 맞바꿀 수 없고, 관리자 역할과 일반 역할은 순위를 바꿔도 위아래가 그대로라 맞바꾸지 않습니다.
-    if (!other || !canSwap(r, other)) return;
-    const a = r.rank;
-    const b = other.rank === a ? a + dir * -1 : other.rank;
-    await call(client.call('role.update', { space, role: r.id, rank: b }));
-    await call(client.call('role.update', { space, role: other.id, rank: a }));
+    const other = list[list.findIndex((x) => x.id === r.id) + dir];
+    if (other && canSwap(r, other)) void reorder(r, other.id, dir < 0 ? 'before' : 'after');
+  };
+
+  /**
+   * 역할 줄을 끌어 옮깁니다. Tauri 파일 놓기가 Windows 웹뷰의 HTML5 끌어 놓기를 가로채므로 사이드바 채널 끌기처럼 포인터
+   * 이벤트로 처리합니다.
+   */
+  const startDrag = (r: Role) => (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || busy.current) return;
+    const el = e.currentTarget;
+    const { clientX: x0, clientY: y0, pointerId } = e;
+    let cur: RoleDrag | null = null;
+    const onMove = (ev: PointerEvent) => {
+      if (!cur) {
+        if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < DRAG_SLOP) return;
+        // 누르자마자 잡으면 클릭이 역할 고르기 단추 대신 줄로 가서, 끌기가 시작된 뒤에 잡습니다.
+        el.setPointerCapture?.(pointerId);
+      }
+      const row = document.elementFromPoint(ev.clientX, ev.clientY)?.closest<HTMLElement>('[data-role]');
+      const target = roles.find((x) => x.id === row?.dataset.role);
+      const box = row?.getBoundingClientRect();
+      const drop: RoleDrag['drop'] =
+        row && box && target && target.id !== r.id && canSwap(r, target) ? { target: target.id, where: ev.clientY < box.top + box.height / 2 ? 'before' : 'after' } : null;
+      if (cur && cur.drop?.target === drop?.target && cur.drop?.where === drop?.where) return;
+      cur = { id: r.id, drop };
+      setDrag(cur);
+    };
+    const onEnd = (ev: PointerEvent) => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onEnd);
+      window.removeEventListener('pointercancel', onEnd);
+      if (!cur) return;
+      setDrag(null);
+      // 끌기를 마친 자리의 클릭(역할 고르기)은 먹습니다. 클릭이 오지 않을 때를 위해 곧바로 뗍니다.
+      const eat = (ce: MouseEvent) => ce.stopPropagation();
+      window.addEventListener('click', eat, { capture: true, once: true });
+      setTimeout(() => window.removeEventListener('click', eat, true));
+      if (ev.type === 'pointerup' && cur.drop) void reorder(r, cur.drop.target, cur.drop.where);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onEnd);
+    window.addEventListener('pointercancel', onEnd);
   };
 
   return (
@@ -297,8 +354,14 @@ function Roles({ space }: { space: string }) {
         </p>
         {roles.map((r, i) => {
           const editable = canEditRole(view, me, r);
+          const draggable = editable && r.id !== EVERYONE_ROLE;
           return (
-          <div key={r.id} className={cx('role-item', sel === r.id && 'active')}>
+          <div
+            key={r.id}
+            data-role={r.id}
+            className={cx('role-item', sel === r.id && 'active', draggable && 'draggable', drag?.id === r.id && 'drag-src', drag?.drop?.target === r.id && `drop-${drag.drop.where}`)}
+            onPointerDown={draggable ? startDrag(r) : undefined}
+          >
             <button type="button" className="role-pick" onClick={() => setSel(r.id)}>
               <span className="role-dot" style={{ background: roleColor(r.color) ?? 'var(--text-muted)' }} />
               <span className="grow"><EmojiText text={r.name} /></span>

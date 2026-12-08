@@ -15,6 +15,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use yangpa_net::PeerIdShort;
 
 use parking_lot::Mutex;
 use tracing::debug;
@@ -664,7 +665,7 @@ fn push_to(
                     locator::note_reroute(&node);
                     return;
                 }
-                debug!(peer = %peer, error = %e, "이벤트 직접 전송 실패(따라잡기로 받음)");
+                debug!(peer = %peer.short(), error = %e, "이벤트 직접 전송 실패(따라잡기로 받음)");
             }
         });
     }
@@ -1101,7 +1102,7 @@ pub(crate) fn spawn_pull(node: &Arc<Node>, space: SpaceId, peer: PeerId, pull: P
         let mut pull = pull;
         loop {
             if let Err(e) = catch_up(&node, space, peer, pull).await {
-                debug!(space = %space.short(), peer = %peer, error = %e, "따라잡기 실패");
+                debug!(space = %space.short(), peer = %peer.short(), error = %e, "따라잡기 실패");
             }
             let again = {
                 let mut running = node.sync.running.lock();

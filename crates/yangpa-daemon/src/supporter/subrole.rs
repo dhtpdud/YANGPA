@@ -22,6 +22,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
+use yangpa_net::PeerIdShort;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -1770,7 +1771,9 @@ async fn ask_holders(
             match crate::ai::reach_holder(node, space, holder).await {
                 Some(peer) => crate::p2p::request(node, peer, YpRequest::SubRole(Box::new(ask)))
                     .await
-                    .inspect_err(|e| debug!(%peer, error = %e, "구독자 증명 보내기 실패"))
+                    .inspect_err(
+                        |e| debug!(peer = %peer.short(), error = %e, "구독자 증명 보내기 실패"),
+                    )
                     .ok(),
                 None => None,
             }

@@ -18,6 +18,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
+use yangpa_net::PeerIdShort;
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -1331,7 +1332,7 @@ pub(crate) fn tell_removed(
         let ev = ev.clone();
         node.spawn_detached(move |node| async move {
             if let Err(e) = send_removal(&node, peer, space, user, device, ev).await {
-                debug!(peer = %peer, error = %e, "쫓겨난 기기에 추방을 알리지 못함");
+                debug!(peer = %peer.short(), error = %e, "쫓겨난 기기에 추방을 알리지 못함");
             }
         });
     }
@@ -1386,7 +1387,7 @@ pub(crate) fn notice_removed(
                 continue;
             };
             if let Err(e) = send_removal(&node, peer, space, user, device, ev).await {
-                debug!(peer = %peer, error = %e, "쫓겨난 기기에 추방을 알리지 못함");
+                debug!(peer = %peer.short(), error = %e, "쫓겨난 기기에 추방을 알리지 못함");
             }
         }
     });

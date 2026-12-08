@@ -17,6 +17,7 @@
 
 use std::sync::Arc;
 use std::time::Duration;
+use yangpa_net::PeerIdShort;
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -655,7 +656,7 @@ async fn ask_one(node: &Arc<Node>, peer: PeerId, req: YpRequest, n: usize) -> As
         }
         Ok(_) => Asked::Next,
         Err(e) => {
-            debug!(%peer, error = %e, "크루 AI 번역 부탁 실패");
+            debug!(peer = %peer.short(), error = %e, "크루 AI 번역 부탁 실패");
             Asked::Next
         }
     }

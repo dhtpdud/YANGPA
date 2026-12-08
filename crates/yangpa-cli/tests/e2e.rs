@@ -107,6 +107,7 @@ impl RpcHandler for Daemon {
                 volatile_full: false,
                 has_new: false,
                 history_syncing: false,
+                locked: false,
             }])
             .map_err(|e| RpcError::internal(e.to_string()))?,
             "role.list" => serde_json::to_value(vec![

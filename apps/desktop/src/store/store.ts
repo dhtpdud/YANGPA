@@ -38,7 +38,7 @@ import {
 } from '../api/types';
 import { appLinkKind, channelLink } from '../lib/links';
 import { ANON_CALL_ENDED, ANON_VOICE_OFF_WARNING, anonCallEnded } from '../lib/anon';
-import { isP2pLocked, planChannelMove, type DropWhere } from '../lib/channel';
+import { isLocked, isP2pLocked, planChannelMove, type DropWhere } from '../lib/channel';
 import { DEFAULT_LIBRARY, sanitizeLibrary, type LibraryPrefs } from '../supporter/library';
 import { DEFAULT_AI_TR, sanitizeAiTr, type AiTrPrefs } from '../lib/aiTr';
 import { rememberRecent } from '../lib/misc';
@@ -362,10 +362,14 @@ export const RELEASES_URL = 'https://github.com/dhtpdud/YANGPA/releases';
 /** 시작 뒤 첫 확인(Tor가 준비될 시간)과 그 뒤 간격. */
 const UPDATE_FIRST_MS = 2 * 60_000;
 const UPDATE_EVERY_MS = 6 * 60 * 60_000;
+/** 창이 이만큼 가려졌다 돌아오면 알림을 놓쳤다고 보고 다시 맞춥니다(잠깐 다른 앱을 보고 온 것까지는 아님). */
+const RESYNC_HIDDEN_MS = 60_000;
 
 export interface Actions {
   boot(): Promise<void>;
   loadAll(): Promise<void>;
+  /** 알림을 놓쳤을 수 있을 때(버린 알림·데몬 재연결·오래 가려졌다 돌아옴) 공간과 보는 채널을 다시 읽고, 열어 두었던 다른 채널 내용은 버립니다. */
+  resync(): void;
   call<T>(p: Promise<T>, opts?: { ok?: string; quiet?: boolean }): Promise<T | undefined>;
   toast(kind: ToastKind, text: string): void;
   dismissToast(id: number): void;
@@ -575,9 +579,9 @@ export function findChannel(views: Record<SpaceId, SpaceView>, space: SpaceId, c
   return views[space]?.channels.find((c) => c.channel === channel);
 }
 
-/** 공간을 열 때 처음 보여 줄 채널: 기억한 채널 → 첫 일반 텍스트 채널 → 아무 텍스트 채널. */
+/** 공간을 열 때 처음 보여 줄 채널: 기억한 채널 → 첫 일반 텍스트 채널 → 아무 텍스트 채널(열람할 수 없는 채널은 건너뜀). */
 export function defaultChannel(view: SpaceView, remembered?: ChannelId): ChannelId | null {
-  const ok = (c: ChannelView) => c.settings.kind !== 'category';
+  const ok = (c: ChannelView) => c.settings.kind !== 'category' && !c.locked;
   if (remembered && view.channels.some((c) => c.channel === remembered && ok(c))) return remembered;
   const sorted = sortChannels(view.channels).filter(ok);
   // 사이드바 맨 위의 글·포럼 채널(음성은 들어가는 곳이 아니라 건너뜀).
@@ -648,7 +652,7 @@ export const useStore = create<Store>()((set, get) => {
   const enqueue = (batch: Notification[]) => {
     // 상한: 한 프레임에 너무 많이 쌓이면 오래된 것을 버리고 다시 맞춥니다.
     queue.push(...batch.slice(0, 5000));
-    if (queue.length > 20000) {
+    if (batch.length > 5000 || queue.length > 20000) {
       queue = [];
       runEffect({ type: 'resync' });
       return;
@@ -739,15 +743,9 @@ export const useStore = create<Store>()((set, get) => {
           });
         }
         break;
-      case 'resync': {
-        void s.refreshSpaces();
-        const sel = s.selected;
-        if (sel.space !== 'home' && sel.channel) {
-          s.refreshSpace(sel.space);
-          void s.loadLatest(sel.space, sel.channel);
-        }
+      case 'resync':
+        s.resync();
         break;
-      }
     }
   };
 
@@ -855,12 +853,19 @@ export const useStore = create<Store>()((set, get) => {
 
   /** 다른 곳으로 이동할 때 휘발성 채널 내용은 UI 메모리에서 바로 버립니다. */
   const dropVolatile = (exceptKey: string | null) => {
-    const { channels, views } = get();
+    const { views } = get();
+    dropChannels(exceptKey, (key) => {
+      const [space, channel] = key.split('/');
+      return isVolatile(findChannel(views, space, channel));
+    });
+  };
+
+  /** `exceptKey` 말고 `pick`이 고른 채널 내용을 UI 메모리에서 버립니다(다시 열면 데몬에서 읽음). */
+  const dropChannels = (exceptKey: string | null, pick: (key: string) => boolean) => {
+    const { channels } = get();
     let copy: Record<string, ChannelMsgs> | null = null;
     for (const key of Object.keys(channels)) {
-      if (key === exceptKey) continue;
-      const [space, channel] = key.split('/');
-      if (!isVolatile(findChannel(views, space, channel))) continue;
+      if (key === exceptKey || !pick(key)) continue;
       copy ??= { ...channels };
       delete copy[key];
       const i = loadedOrder.indexOf(key);
@@ -913,11 +918,12 @@ export const useStore = create<Store>()((set, get) => {
   };
 
   /**
-   * 공간 보기가 바뀐 뒤 P2P 잠금을 맞춥니다. 이 기기에서 잠긴 채널(P2P로 바뀌었거나 참가를 그만둠)은 읽어 둔 내용을
-   * 화면 메모리에서 버리고 통화도 끊습니다. 보고 있던 채널이 풀렸으면(다른 경로로 참가) 내용을 읽습니다.
+   * 공간 보기가 바뀐 뒤 잠금을 맞춥니다. 이 기기에서 잠긴 채널(P2P로 바뀌었거나 참가를 그만둠, 열람 권한을 잃고 표시만
+   * 남음)은 읽어 둔 내용을 화면 메모리에서 버리고 통화도 끊습니다. 보고 있던 채널이 풀렸으면(다른 경로로 참가, 열람
+   * 권한을 받음) 내용을 읽습니다.
    */
   const syncP2pLocks = (space: SpaceId, view: SpaceView) => {
-    const locked = new Set(view.channels.filter(isP2pLocked).map((c) => c.channel));
+    const locked = new Set(view.channels.filter(isLocked).map((c) => c.channel));
     const { channels, voice, selected } = get();
     let copy: Record<string, ChannelMsgs> | null = null;
     for (const key of Object.keys(channels)) {
@@ -934,12 +940,18 @@ export const useStore = create<Store>()((set, get) => {
     }
     if (voice && voice.space === space && locked.has(voice.channel)) {
       void get().leaveVoice();
-      get().toast('warn', t('P2P 전용으로 바뀐 채널이라 통화를 끊었습니다. 경고를 확인하고 참가하면 다시 들어갈 수 있습니다.'));
+      const lost = view.channels.find((x) => x.channel === voice.channel)?.locked;
+      get().toast(
+        'warn',
+        lost
+          ? t('채널 열람 권한이 없어져 통화를 끊었습니다.')
+          : t('P2P 전용으로 바뀐 채널이라 통화를 끊었습니다. 경고를 확인하고 참가하면 다시 들어갈 수 있습니다.'),
+      );
     }
     if (selected.space === space && selected.channel && !locked.has(selected.channel)) {
       const c = view.channels.find((x) => x.channel === selected.channel);
       const key = chKey(space, selected.channel);
-      if (c?.p2p && c.settings.kind === 'text' && !get().channels[key]?.loaded) void get().loadLatest(space, selected.channel);
+      if (c?.settings.kind === 'text' && !get().channels[key]?.loaded) void get().loadLatest(space, selected.channel);
     }
   };
 
@@ -1031,7 +1043,11 @@ export const useStore = create<Store>()((set, get) => {
         const prev = get().daemon.state;
         set({ daemon: d });
         // 데몬이 (다시) 붙으면 전부 새로 읽습니다. 연결 전에 실패해 로딩 화면에 머문 경우도 여기서 풀립니다.
-        if (d.state === 'connected' && prev !== 'connected') void get().loadAll();
+        if (d.state === 'connected' && prev !== 'connected') {
+          void get().loadAll();
+          // 끊긴 동안의 알림은 오지 않습니다.
+          get().resync();
+        }
       });
       client.subscribe(enqueue);
       try {
@@ -1055,6 +1071,22 @@ export const useStore = create<Store>()((set, get) => {
         });
       }
       return loadingAll;
+    },
+
+    resync() {
+      // 놓친 알림의 새 글은 열어 둔 목록에 붙지 않았습니다. 남겨 두면 채널을 다시 열어도 그 목록을 그대로 보여
+      // 앱을 다시 켤 때까지 새 글이 안 보이므로, 보는 채널(`active`)과 그 안의 게시글 말고는 버려 다시 열 때 데몬에서 읽게 합니다.
+      const { active } = get();
+      const open = (key: string) => active !== null && (key === active || key.startsWith(`${active}/`));
+      dropChannels(null, (key) => !open(key));
+      void get().refreshSpaces();
+      refreshAllViews();
+      // 열려 있는 게시글은 화면이 다시 읽지 않습니다.
+      for (const key of Object.keys(get().channels)) {
+        if (key === active || !open(key)) continue;
+        const [space, channel, thread] = key.split('/');
+        void get().loadLatest(space, channel, thread);
+      }
     },
 
     async call(p, opts) {
@@ -1685,13 +1717,13 @@ export const useStore = create<Store>()((set, get) => {
           savePrefs();
         }
       }
-      // 잠긴 P2P 전용 채널은 참가하기 전까지 내용을 읽지 않습니다(읽음 표시도 그대로).
-      if (c && c.settings.kind === 'text' && !isP2pLocked(c)) {
+      // 잠긴 채널(P2P 전용인데 참가 전, 열람 권한 없음)은 내용을 읽지 않습니다(읽음 표시도 그대로).
+      if (c && c.settings.kind === 'text' && !isLocked(c)) {
         const cur = get().channels[key];
         if (!cur?.loaded) await get().loadLatest(space, channel);
         else touchLoaded(key);
         markChannelRead(space, channel);
-      } else if (c && c.settings.kind === 'forum' && !isP2pLocked(c)) {
+      } else if (c && c.settings.kind === 'forum' && !isLocked(c)) {
         markChannelRead(space, channel);
       }
     },
@@ -1708,7 +1740,7 @@ export const useStore = create<Store>()((set, get) => {
       if (!focused || selected.space === 'home' || !selected.channel) return;
       // 창이 뒤에 있는 동안 온 메시지는 읽음 처리하지 않았으므로 돌아오면 데몬에도 알립니다(다시 켜도 숫자가 남지 않게).
       const c = get().views[selected.space]?.channels.find((x) => x.channel === selected.channel);
-      if (c && (c.settings.kind === 'text' || c.settings.kind === 'forum') && !isP2pLocked(c)) {
+      if (c && (c.settings.kind === 'text' || c.settings.kind === 'forum') && !isLocked(c)) {
         markChannelRead(selected.space, selected.channel);
       } else {
         clearUnread(selected.space, selected.channel);
@@ -1722,15 +1754,20 @@ export const useStore = create<Store>()((set, get) => {
       try {
         const r = await client.call('message.list', { space, channel, limit: PAGE, thread });
         const msgs = inViewOrder(r.messages);
-        patchChannel(key, (cur) => ({
-          ...cur,
-          // 읽는 동안 도착한 알림과 합칩니다.
-          messages: cur.loaded ? prependOlder(cur.messages, msgs) : msgs,
-          gaps: mergeGaps(cur.loaded ? cur.gaps : [], r.gaps),
-          reachedStart: r.messages.length < PAGE,
-          loaded: true,
-          error: undefined,
-        }));
+        patchChannel(key, (cur) => {
+          // 놓친 새 글이 한 쪽보다 많으면 받은 쪽이 옛 목록과 이어지지 않아, 합치면 그 사이가 빈 채로 보입니다.
+          const last = cur.messages[cur.messages.length - 1];
+          const merge = cur.loaded && !(msgs.length === PAGE && last && compareMsg(msgs[0], last) > 0);
+          return {
+            ...cur,
+            // 읽는 동안 도착한 알림과 합칩니다.
+            messages: merge ? prependOlder(cur.messages, msgs) : msgs,
+            gaps: mergeGaps(merge ? cur.gaps : [], r.gaps),
+            reachedStart: r.messages.length < PAGE,
+            loaded: true,
+            error: undefined,
+          };
+        });
         touchLoaded(key);
       } catch (e) {
         patchChannel(key, (cur) => ({ ...cur, loaded: true, error: (e as Error).message }));
@@ -1975,6 +2012,10 @@ export const useStore = create<Store>()((set, get) => {
       if (!client || !identity) return;
       // 화면 버튼과 별개로 여기서도 막습니다(Tor에서 WebRTC가 실제 IP를 드러내지 않게, 잠긴 P2P 채널에 들어가지 않게).
       const view = findChannel(get().views, space, channel);
+      if (view?.locked) {
+        get().toast('warn', t('채널 열람 권한이 없습니다.'));
+        return;
+      }
       if (isP2pLocked(view)) {
         get().toast('warn', t('P2P 전용 채널입니다. 경고를 확인하고 참가한 뒤에 통화할 수 있습니다.'));
         return;
@@ -2151,5 +2192,14 @@ useStore.subscribe((s, p) => {
 if (typeof window !== 'undefined') {
   window.addEventListener('focus', () => useStore.getState().setFocused(true));
   window.addEventListener('blur', () => useStore.getState().setFocused(false));
+  // Android는 화면이 꺼지거나 앱이 뒤로 가면 웹뷰가 멈춥니다. 그동안의 알림을 놓쳐도 웹뷰는 알 길이 없을 수 있어,
+  // 한동안 가려졌다 돌아오면 새로 맞춥니다.
+  let hiddenAt = 0;
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) hiddenAt = Date.now();
+    else if (hiddenAt && Date.now() - hiddenAt >= RESYNC_HIDDEN_MS && useStore.getState().daemon.state === 'connected') {
+      useStore.getState().resync();
+    }
+  });
   window.addEventListener('beforeunload', () => void useStore.getState().leaveVoice());
 }

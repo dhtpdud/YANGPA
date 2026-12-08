@@ -27,6 +27,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
+use yangpa_net::PeerIdShort;
 
 use serde_bytes::ByteBuf;
 use tracing::{debug, info, warn};
@@ -603,7 +604,7 @@ fn on_event(node: &Arc<Node>, side: Side, h: &NetHandle, ev: NetEvent) {
             if learned_device(node, &peer).is_some() {
                 node.spawn_detached(move |node| async move {
                     if let Err(e) = ensure_auth(&node, side, peer).await {
-                        debug!(peer = %peer, error = %e, "P2P 연결 후 인증 실패");
+                        debug!(peer = %peer.short(), error = %e, "P2P 연결 후 인증 실패");
                     }
                 });
             }
@@ -896,7 +897,7 @@ async fn send_hello(
         // 안내를 모르는 예전 빌드도 답은 했으니 다시 보내지 않습니다.
         Ok(_) => true,
         Err(e) => {
-            debug!(peer = %peer, error = %e, "P2P 안내를 보내지 못함");
+            debug!(peer = %peer.short(), error = %e, "P2P 안내를 보내지 못함");
             false
         }
     };
@@ -1013,7 +1014,7 @@ fn learn(node: &Arc<Node>, user: UserId, device: DeviceId, hello: &P2pHello) {
     {
         node.spawn_detached(move |node| async move {
             if let Err(e) = ensure_auth(&node, Side::Direct, x).await {
-                debug!(peer = %x, error = %e, "출구 노드 인증 실패(아직 걸어 오지 않음)");
+                debug!(peer = %x.short(), error = %e, "출구 노드 인증 실패(아직 걸어 오지 않음)");
             }
         });
     }
@@ -1162,7 +1163,7 @@ fn connect_one(node: &Arc<Node>, device: DeviceId, retry: bool) {
     }
     node.spawn_detached(move |node| async move {
         if let Err(e) = h.dial(peer, addrs).await {
-            debug!(peer = %peer, side = ?side, error = %e, "P2P 노드에 걸지 못함");
+            debug!(peer = %peer.short(), side = ?side, error = %e, "P2P 노드에 걸지 못함");
             // 둘 다 공유기 뒤면 바로 걸리지 않습니다. Tor로 맞춰 홀펀칭합니다.
             if side == Side::Direct && starts_punch(&node, &device) {
                 punch(&node, user, device).await;
@@ -1174,7 +1175,7 @@ fn connect_one(node: &Arc<Node>, device: DeviceId, retry: bool) {
             match ensure_auth(&node, side, peer).await {
                 Ok(_) => return,
                 Err(e) if i + 1 == AUTH_TRIES => {
-                    debug!(peer = %peer, side = ?side, error = %e, "P2P 인증 실패");
+                    debug!(peer = %peer.short(), side = ?side, error = %e, "P2P 인증 실패");
                 }
                 Err(_) => tokio::time::sleep(AUTH_RETRY).await,
             }
@@ -1372,7 +1373,7 @@ pub(crate) async fn dial_link(
     match h.dial(peer, addrs).await {
         Ok(()) => Some(h),
         Err(e) => {
-            debug!(peer = %peer, error = %e, "쓰던 기기에 직접 걸지 못함");
+            debug!(peer = %peer.short(), error = %e, "쓰던 기기에 직접 걸지 못함");
             None
         }
     }
@@ -1400,11 +1401,11 @@ async fn punch(node: &Arc<Node>, user: UserId, device: DeviceId) {
     let theirs = match node.net.request(tor, req).await {
         Ok(YpResponse::P2pPunch(h)) => h,
         Ok(r) => {
-            debug!(peer = %tor, response = ?std::mem::discriminant(&r), "홀펀칭 거절");
+            debug!(peer = %tor.short(), response = ?std::mem::discriminant(&r), "홀펀칭 거절");
             return;
         }
         Err(e) => {
-            debug!(peer = %tor, error = %e, "홀펀칭을 맞추지 못함");
+            debug!(peer = %tor.short(), error = %e, "홀펀칭을 맞추지 못함");
             return;
         }
     };
@@ -1415,10 +1416,10 @@ async fn punch(node: &Arc<Node>, user: UserId, device: DeviceId) {
     match h.dial(peer, addrs).await {
         Ok(()) => {
             if let Err(e) = ensure_auth(node, Side::Direct, peer).await {
-                debug!(peer = %peer, error = %e, "홀펀칭 뒤 인증 실패");
+                debug!(peer = %peer.short(), error = %e, "홀펀칭 뒤 인증 실패");
             }
         }
-        Err(e) => debug!(peer = %peer, error = %e, "홀펀칭 실패(Tor로 이어 씀)"),
+        Err(e) => debug!(peer = %peer.short(), error = %e, "홀펀칭 실패(Tor로 이어 씀)"),
     }
 }
 
@@ -1468,11 +1469,11 @@ pub(crate) async fn handle_punch(node: &Arc<Node>, peer: PeerId, hello: P2pHello
                     match h.dial_as_listener(their, udp.clone()).await {
                         Ok(()) => {
                             if let Err(e) = ensure_auth(&node, Side::Direct, their).await {
-                                debug!(peer = %their, error = %e, "홀펀칭 뒤 인증 실패");
+                                debug!(peer = %their.short(), error = %e, "홀펀칭 뒤 인증 실패");
                             }
                             return;
                         }
-                        Err(e) => debug!(peer = %their, error = %e, "홀펀칭(받는 쪽) 실패"),
+                        Err(e) => debug!(peer = %their.short(), error = %e, "홀펀칭(받는 쪽) 실패"),
                     }
                     if node.peers.p2p_identity(&their).is_some() {
                         return;
@@ -1858,14 +1859,14 @@ pub(crate) async fn request(
             Ok(YpResponse::Error {
                 code: WireErrorCode::Unauthenticated,
                 ..
-            }) => debug!(peer = %fast, "빠른 연결 인증이 풀려 Tor로 보냄"),
+            }) => debug!(peer = %fast.short(), "빠른 연결 인증이 풀려 Tor로 보냄"),
             Ok(r) => return Ok(r),
             // 파일 조각이 빠른 연결의 피어당 요청 상한에 걸림(빠른 연결을 꽉 채워 쓰는 중): Tor로 돌리면 회로만 막으므로
             // 받는 쪽이 잠깐 쉬게 그대로 알립니다. 글·동기화 요청은 Tor로 넘겨 늦지 않게 합니다.
             Err(NetError::Busy) if matches!(req, YpRequest::BlobChunk { .. }) => {
                 return Err(NetError::Busy);
             }
-            Err(e) => debug!(peer = %fast, error = %e, "빠른 연결로 못 보내 Tor로 보냄"),
+            Err(e) => debug!(peer = %fast.short(), error = %e, "빠른 연결로 못 보내 Tor로 보냄"),
         }
     }
     node.net.request(peer, req).await
@@ -1987,11 +1988,11 @@ pub(crate) async fn request_call_signal(
     match request(node, peer, req.clone()).await {
         Ok(r @ YpResponse::Ok) => Some(r),
         Ok(r) => {
-            debug!(peer = %peer, response = ?r, "직접 연결이 통화 신호를 받지 않아 Tor로 보냄");
+            debug!(peer = %peer.short(), response = ?r, "직접 연결이 통화 신호를 받지 않아 Tor로 보냄");
             None
         }
         Err(e) => {
-            debug!(peer = %peer, error = %e, "직접 연결로 통화 신호를 못 보내 Tor로 보냄");
+            debug!(peer = %peer.short(), error = %e, "직접 연결로 통화 신호를 못 보내 Tor로 보냄");
             None
         }
     }
@@ -2116,11 +2117,11 @@ pub(crate) fn push(node: &Arc<Node>, space: SpaceId, events: Vec<SignedEvent>) {
                     match request(&node, peer, req).await {
                         Ok(YpResponse::Ok) => {}
                         Ok(r) => {
-                            debug!(peer = %peer, response = ?std::mem::discriminant(&r), "P2P 전송 거절(따라잡기로 받음)");
+                            debug!(peer = %peer.short(), response = ?std::mem::discriminant(&r), "P2P 전송 거절(따라잡기로 받음)");
                             return;
                         }
                         Err(e) => {
-                            debug!(peer = %peer, error = %e, "P2P 전송 실패(따라잡기로 받음)");
+                            debug!(peer = %peer.short(), error = %e, "P2P 전송 실패(따라잡기로 받음)");
                             return;
                         }
                     }

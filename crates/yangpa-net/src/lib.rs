@@ -62,6 +62,19 @@ pub use transport::{
 /// 데몬에 이벤트를 넘기는 채널 크기. 넘치면 스웜 작업이 내부 대기열에 잠시 둡니다.
 pub const EVENT_CHANNEL_CAPACITY: usize = 1024;
 
+/// 로그용 짧은 PeerId. 로그 파일을 남에게 건네도 연결한 노드의 전체 식별자가 드러나지 않게 합니다.
+pub trait PeerIdShort {
+    /// base58 끝 8글자. 앞부분(`12D3KooW`)은 Ed25519 키마다 같아 끝을 씁니다.
+    fn short(&self) -> String;
+}
+
+impl PeerIdShort for PeerId {
+    fn short(&self) -> String {
+        let s = self.to_base58();
+        s[s.len().saturating_sub(8)..].to_owned()
+    }
+}
+
 /// 스웜 작업을 띄웁니다. tokio 런타임 안에서 불러야 합니다.
 ///
 /// 수신 주소를 열지 못하면(포트 사용 중 등) 오류입니다. Tor 스웜의 onion 서비스는 백그라운드에서 뜨고, 진행 상황은

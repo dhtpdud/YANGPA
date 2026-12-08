@@ -8,6 +8,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
+use yangpa_net::PeerIdShort;
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -249,7 +250,7 @@ async fn ask(node: &Arc<Node>, space: SpaceId, peer: PeerId, want: &[UserId]) ->
             Ok(YpResponse::MemberCards(items)) => accept(node, page, items),
             Ok(_) => return true,
             Err(e) => {
-                debug!(space = %space.short(), %peer, error = %e, "멤버 프로필을 묻지 못함");
+                debug!(space = %space.short(), peer = %peer.short(), error = %e, "멤버 프로필을 묻지 못함");
                 return false;
             }
         }

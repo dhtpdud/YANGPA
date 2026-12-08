@@ -2,7 +2,7 @@
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "YANGPA",
   "mainBinaryName": "yangpa-desktop",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "identifier": "app.yangpa.desktop",
   "build": {
     "frontendDist": "../dist",
@@ -30,8 +30,8 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: yangpa-blob: http://yangpa-blob.localhost; media-src 'self' blob: yangpa-blob: http://yangpa-blob.localhost; connect-src 'self' ipc: http://ipc.localhost yangpa-blob: http://yangpa-blob.localhost; font-src 'self' data:; worker-src 'self' blob:; frame-src https://www.youtube-nocookie.com; object-src 'none'; base-uri 'none'; form-action 'none'",
-      "devCsp": "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: yangpa-blob: http://yangpa-blob.localhost; media-src 'self' blob: yangpa-blob: http://yangpa-blob.localhost; connect-src 'self' ipc: http://ipc.localhost yangpa-blob: http://yangpa-blob.localhost ws://localhost:1420 ws://localhost:1421; font-src 'self' data:; worker-src 'self' blob:; frame-src https://www.youtube-nocookie.com; object-src 'none'; base-uri 'none'; form-action 'none'",
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: yangpa-blob: http://yangpa-blob.localhost; media-src 'self' blob: yangpa-blob: http://yangpa-blob.localhost; connect-src 'self' ipc: http://ipc.localhost yangpa-blob: http://yangpa-blob.localhost; font-src 'self' data:; worker-src 'self' blob:; frame-src https://www.youtube-nocookie.com https://www.instagram.com https://platform.twitter.com; object-src 'none'; base-uri 'none'; form-action 'none'",
+      "devCsp": "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: yangpa-blob: http://yangpa-blob.localhost; media-src 'self' blob: yangpa-blob: http://yangpa-blob.localhost; connect-src 'self' ipc: http://ipc.localhost yangpa-blob: http://yangpa-blob.localhost ws://localhost:1420 ws://localhost:1421; font-src 'self' data:; worker-src 'self' blob:; frame-src https://www.youtube-nocookie.com https://www.instagram.com https://platform.twitter.com; object-src 'none'; base-uri 'none'; form-action 'none'",
       "dangerousDisableAssetCspModification": ["style-src"],
       "freezePrototype": true,
       "capabilities": ["default"]

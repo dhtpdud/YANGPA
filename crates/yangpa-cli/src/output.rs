@@ -1738,6 +1738,7 @@ mod tests {
             volatile_full: false,
             has_new: false,
             history_syncing: false,
+            locked: false,
         };
         // 중첩 카테고리(4)는 공지 뒤에 한 단계 들여, 그 안의 채널(5)은 두 단계 들여 나옵니다. 카테고리 안은 채널과 하위
         // 카테고리를 위치 순으로 섞으므로(같으면 채널 먼저) 위치가 더 큰 채널(6)은 하위 카테고리 뒤에 옵니다.

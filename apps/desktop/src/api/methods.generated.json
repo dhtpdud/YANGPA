@@ -52,6 +52,13 @@
     },
     {
       "destructive": "no",
+      "human_only": true,
+      "name": "diag.log_verbose",
+      "scope": "owner",
+      "space": "global"
+    },
+    {
+      "destructive": "no",
       "human_only": false,
       "name": "identity.create",
       "scope": "owner",
@@ -879,6 +886,13 @@
     {
       "destructive": "no",
       "human_only": false,
+      "name": "message.reactors",
+      "scope": "read",
+      "space": "required"
+    },
+    {
+      "destructive": "no",
+      "human_only": false,
       "name": "message.search",
       "scope": "read",
       "space": "optional_filtered"
@@ -1493,6 +1507,10 @@
     {
       "bit": 14,
       "name": "use_ai_translate"
+    },
+    {
+      "bit": 15,
+      "name": "show_channel"
     },
     {
       "bit": 16,

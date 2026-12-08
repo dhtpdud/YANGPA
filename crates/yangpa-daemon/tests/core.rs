@@ -345,6 +345,11 @@ async fn messages_both_ways_with_edit_delete_react() {
         v.reactions.len() == 1 && v.reactions[0].me
     })
     .await;
+    // 누가 눌렀는지(봇의 ✅ 승인용).
+    assert_eq!(
+        a.ok::<m::MessageReactors>(react.clone()).await,
+        vec![b.user()]
+    );
     b.ok::<m::MessageUnreact>(react).await;
     wait_message(&a, space, ch, m1, "A에게 반응 취소", |v| {
         v.reactions.iter().all(|r| r.count == 0)

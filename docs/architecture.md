@@ -160,7 +160,8 @@ yangpa-mcp (AI 연동, MCP stdio) ─┘                                        
   색인(바뀐 멤버만)이 씁니다: `SpaceState::changed_members(newer) -> Vec<UserId>`, `active_devices() -> impl Iterator<Item =
   (&UserId, &DeviceRecord)>`(빌려 보는 반복자, 복사 없음), `member_active_devices(user)`, `members_with_devices() -> impl
   Iterator<Item = (&UserId, &Member, Option<&MemberDevices>)>`(두 표를 나란히 걸음, 사용자마다 찾지 않음),
-  `permissions_in(user, Option<&Member>, Option<&ChannelSettings>)`(이미 쥔 항목으로 `channel_permissions`).
+  `permissions_in(user, Option<&Member>, Option<&ChannelSettings>)`(이미 쥔 항목으로 `channel_permissions`),
+  `channel_shown(user, channel) -> bool`(채널 목록용: 열람 또는 표시 `SHOW_CHANNEL`, 해소기 판정에는 쓰지 않음).
 - 글 쓰는 중: 노드 간 일회성 요청 `YpRequest::Typing{space, channel}`(답 `Ok`, 저장하지 않음, protocol.md "글 쓰는 중").
 - 키 그룹 형식(`keyupdate`, 본문 `EventBody::KeyUpdate`, protocol.md "키 그룹(`KeyUpdate`)"): `KeyGroupId::{crew, private}`
   (`ids::KeyGroupId`를 다시 내보냄: 비공개 그룹 갱신이 실릴 `StreamId::KeyGroup`과 같은 ID, 페이로드에는 길이 접두 없이
@@ -469,7 +470,7 @@ impl NetHandle {
     async fn inspect(&self) -> Option<NetInspection>; // 지금 스웜의 실제 구성(조립한 전송 `TRANSPORT_*`·켜진 동작·DHT 역할·수신·알리는 주소). 누출 시험용
     fn tor_activity(&self) -> TorActivity;            // Arti 다이얼·스트림 시도 수(누출 시험의 동기화용)
     async fn tor_connect(&self, host: &str, port: u16, isolation: TorIsolation) -> Result<TorStream, NetError>;
-        // libp2p 밖의 Arti TCP 스트림(Tor로 도는 기기의 링크 미리보기). 이름은 출구가 풂, 같은 `TorIsolation`끼리만 회로 공유
+        // libp2p 밖의 Arti TCP 스트림(`.onion` 링크 미리보기, 후원 확인·업데이트). 이름은 출구가 풂, 같은 `TorIsolation`끼리만 회로 공유
     fn host_door(&self, nickname: String, secret: Zeroizing<[u8; 64]>, port: u16, tx: mpsc::Sender<TorStream>) -> Option<AbortHandle>;
         // 밖에서 준 확장 키로 onion을 띄워 들어온 스트림을 넘김(크루 문). 키는 forget_doors_except(keep)로 지움
 }

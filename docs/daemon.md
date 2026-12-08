@@ -78,7 +78,8 @@ struct SpaceRuntime { state: Option<Arc<SpaceState>>, genesis, genesis_lamport, 
   표준 오류 대신 파일에, Unix 0600·이어 쓰기. `diag.leakcheck`가 이 파일도 훑음. 정하지 않았고 `--parent-pid`가 있으면(앱이
   띄운 데몬) 데이터 폴더의 `logs/yangpad.log`에 이 저장소 크레이트의 `warn` 이상만 씀(`logfile::DEFAULT_FILTER`, libp2p·Arti 등의
   경고는 주소가 실릴 수 있어 뺌). 4MiB를 넘으면 `yangpad.log.1`로 돌림, `logfile.rs`. Android는
-  앱 안의 데몬이 같은 파일에 씀. 앱은 설정 › 진단의 로그 내보내기(`diag.log_export`)로 꺼냄), `--parent-pid`/`YANGPA_PARENT_PID`(이
+  앱 안의 데몬이 같은 파일에 씀. 앱은 설정 › 진단의 로그 내보내기(`diag.log_export`)로 꺼냄. 같은 화면의 자세한 로그
+  (`diag.log_verbose`)는 한 시간 동안 이 저장소 크레이트를 `debug`로 올림(`logfile::LEVEL`, `VERBOSE_FILTER`)), `--parent-pid`/`YANGPA_PARENT_PID`(이
   프로세스가 끝나면 데몬도 끝남. 데스크톱 앱이 띄울 때 자기 PID를 넘김, `parent.rs`) → 앱 프로세스 지켜보기 시작(Windows는
   여기서 프로세스 핸들을 열어 잠금을 기다리는 사이 PID가 다시 쓰여도 헷갈리지 않음. Unix는 그 PID가 부모면 부모가 바뀌는지,
   아니면 `kill(pid, 0)`을 1초마다 봄) → 데이터 경로 잠금(`yangpad.lock`. 다른
@@ -776,10 +777,11 @@ publish_locked = author_event → ingest_locked(Source::Local) (받는 것과 �
 - **프로필 이미지**: 공간에 속하지 않으므로 가상의 공간 `PROFILE_SPACE`(0)에 등록하고 키는 비밀값 `blob.image.<블롭>`과 서명된
   프로필의 `avatar_key`·`banner_key`(이진 형식에만 실림, JSON에는 늘 `null`). 친구·같은 공간 멤버가 공간을 정해 요청합니다.
 - **링크 미리보기**(`blobs/preview.rs`): 보내는 쪽만 조회합니다. rustls(webpki 루트), 이름을 직접 풀어 공인 주소만 연결(사설·루프백·
-  링크 로컬·CGNAT·문서용 등 거절, 검사한 주소로 연결, 넘겨주기마다 다시 검사), 포트 80·443·8080·8443, 링크 3개·5초·HTML 512KiB·
-  넘겨주기 3번. 이미지는 2MiB까지 받아 64KiB를 넘으면 긴 변 320px 이하 JPEG로 줄임(별도 스레드, 한 변 8192px·할당 64MiB 한도).
-  시험용 `allow_private_addrs`는 주소 검사만, `allow_any_port`는 포트 제한만 끔. Tor로 도는 기기에서는 만들지 않음
-  (`tor::tor_active`: `--direct`가 아니면 늘 참, 시험은 `simulate_tor`로 직접 연결 스웜도 Tor처럼 봄). 시더·피어 기본값의 Tor 여부도 망의 실제 상태를 봄.
+  링크 로컬·CGNAT·문서용 등 거절, 검사한 주소로 연결, 넘겨주기마다 다시 검사), 포트 80·443·8080·8443, 링크 3개·5초(썸네일이 늦으면 글만)·HTML은 `<body` 앞까지 512KiB·
+  넘겨주기 3번. YouTube 영상 링크는 페이지 대신 oEmbed JSON(64KiB)으로 받고, 못 받으면 영상 ID로 썸네일만. 이미지는 2MiB까지 받아 64KiB를 넘으면 긴 변 320px 이하 JPEG로 줄임(별도 스레드, 한 변 8192px·할당 64MiB 한도).
+  YouTube·Instagram·X 링크에는 공식 플레이어 주소(`player_url`)를 붙임. 시험용 `allow_private_addrs`는 주소 검사만,
+  `allow_any_port`는 포트 제한만 끔. Tor로 도는 기기도 일반 망으로 조회하고, `.onion`만 Arti로(`tor::tor_active`: `--direct`가
+  아니면 늘 참, 시험은 `simulate_tor`로 직접 연결 스웜도 Tor처럼 봄). 시더·피어 기본값의 Tor 여부도 망의 실제 상태를 봄.
 - **정책**(`policy.rs`): 설정 표의 `seed.policy[.<공간>]`, `peer.policy[.<공간>]`, `seed.excluded.<공간>`, `policy.opened.<공간>`,
   `policy.active.<공간>`(한 시간에 한 번만 씀), `policy.own_posts_v1`(이미 받아 둔 내 글의 채널을 열어 본 채널로 한 번 옮겼는지). 공간 값이 있으면 전역 값을 대신합니다.
 - **휴면**: 열기·보내기·직접 받은 전파가 `dormant_after`(기본 14일) 동안 없으면 주기 따라잡기에서 휴면으로 표시합니다. 휴면 공간은
@@ -1047,7 +1049,8 @@ publish_locked = author_event → ingest_locked(Source::Local) (받는 것과 �
   `push_profile` 뒤 내 사용자로 `profile.updated`를 알려(상태 이벤트를 내지 않는 1대1·작은 공간에서도) 내 화면의 이름이 바로 바뀝니다. 크루 별명은 `profile.set_crew` → `MemberProfile{nickname}`(역할을 싣지 않음).
 - 메모(`notes.rs`): 저장소 `notes` 표 + 메모마다 `note.meta.<사용자>` 설정(`{updated_at}`, 지움도 남김). 쓰기는 내 인증된 기기에
   하나씩, 내 기기와 인증되면 전부를 4MiB·4096개 이하의 묶음 여러 개로 나눠 차례로 봉인해 보내고(마지막 묶음에 `full`), 받은 쪽은
-  자기 것 전부를 같은 방식으로 따로 보냅니다(잘라 버리는 메모 없음, protocol.md "개인 메모").
+  자기 것 전부를 같은 방식으로 따로 보냅니다(잘라 버리는 메모 없음, protocol.md "개인 메모"). 일시 거절된 묶음은 `notes::send`가
+  다시 보냅니다.
 - 친구 삭제(`friends.rs` "친구 삭제"): `friend.leaving.<사용자>`에 `{공간}`을 남기고 `friends::cut`(묘비 `friend.cut.<공간>`, 연락처·요청·신뢰
   삭제, `discard_space_locked`, `identity::forget_stranger`, `friend.updated`·`space.updated`) 뒤 지금 인증된 상대에게 `Social(Cut)`. 상대가 받거나(`Ok`)
   이미 공간을 모르거나 나를 멤버로 보지 않으면(`NotMember`·`NotFound`) 지웁니다. 남은 것은 다음 인증 때 건 쪽(`on_authenticated`)이든 받은
@@ -1269,7 +1272,8 @@ publish_locked = author_event → ingest_locked(Source::Local) (받는 것과 �
     비트맵 대신 `NotFound`로 답함(둘 다 "없음"이라 시더 수는 맞음). 공간 이모지·아이콘을 바꾸거나 지워도 예전 블롭은 남음.
   - 미리 받기 보충은 한 번이라도 받으려 한 첨부(정리로 비웠거나 자리가 없어 그만둔 것, 저장소 행이 남음)를 다시 넣지 않으므로,
     한도를 늘린 뒤에도 그 첨부는 `blob.fetch`(앱에서는 첨부의 받기)로 받아야 함.
-  - Tor로 도는 기기의 링크 미리보기는 Arti로만, 링크마다 5초 안에 조회하므로 회로를 새로 만드는 동안 시간을 넘기면 미리보기 없이 보냄.
+  - 링크 미리보기는 Tor로 도는 기기도 일반 망으로 조회하므로 보내는 기기의 IP·DNS 조회가 링크 사이트에 보임(2026-12-08 결정).
+    링크마다 5초 안에 조회하고 썸네일만 늦으면 글만 실음.
 - 휘발성(B2): 갱신 키 직접 전송은 6번(최대 5초 간격)까지 다시 보내고 그 뒤에는 연결 끊김을 기다림(그동안 그 기기는 새 세대를
   못 읽음). 참가자끼리 일부만 연결된 경우 기기마다 참가자·갱신 담당이 달라 볼 수 있는 메시지가 갈릴 수 있음. 스냅숏은 511개·6MiB까지.
 - 휘발성 첨부(X1):
@@ -1286,11 +1290,11 @@ publish_locked = author_event → ingest_locked(Source::Local) (받는 것과 �
   - 디스크 블롭을 가리키는 휘발성 메시지(블롭 ID를 베낌)는 `key_from`이 맞을 때만 휘발성으로 봐 일반 첨부를 가리지 않지만,
     `blob.status`·`fetch`는 이 공간에서 디스크 쪽 쓰임이 없는 블롭만 휘발성으로 봄.
 - 통화·망(B5):
-  - 실제 Tor 망을 쓰는 시험은 `#[ignore]`(`net_features::real_tor_friends_over_onion`, `tor_leak::real_tor_link_preview`,
+  - 실제 Tor 망을 쓰는 시험은 `#[ignore]`(`net_features::real_tor_friends_over_onion`,
     `yangpa-net`의 `tor_mode_restart_in_process_relaunches_onion`: 같은 프로세스에서 다시 띄운 onion 서비스에 실제로 접속).
     "Tor 스웜에서 일반 IP로 나가는 연결 0건"은 CI에서 127.0.0.1 미끼 수신기로(`tests/tor_leak.rs`, `yangpa-net/tests/tor_leak.rs`,
     양성 대조 포함), 실제 망에서는 주간 `tor-leak.yml`이 네트워크 이름공간에서 패킷을 캡처해(`scripts/tor-leak-check.sh`) 봅니다.
-    실제 망 검사는 데몬 둘의 친구 맺기·DM·크루 만들기·초대·참여·크루 메시지(첨부·링크 미리보기)·통화(P2P 전용이 아닌
+    실제 망 검사는 데몬 둘의 친구 맺기·DM·크루 만들기·초대·참여·크루 메시지(첨부)·통화(P2P 전용이 아닌
     채널의 Tor 통화, 소리 패킷 포함)를 단계별로 캡처해 봅니다(UDP·DNS·IPv6 0건, 같은 시나리오를 `--no-tor`(데몬은 `--direct`, 통화는
     STUN 목록을 받음)로 루프백에서 먼저 돌림). 맨 뒤에 새 기기를 이어 내 기기 직접 연결을 돌리고, 그 단계부터 STUN 목록의 서버·UPnP 찾기·내
     공인 IP로 가는 UDP만 따로 세어 넘깁니다. 남은 것: 참여한 P2P 전용 채널의 통화·P2P 스웜은 IP를 드러내는 것이 정해진 동작이라 보지 않음.

@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
@@ -152,10 +153,30 @@ class YangpaPlugin(private val activity: Activity) : Plugin(activity) {
         }
         invoke.resolve()
       } catch (e: Exception) {
+        discard(args.uri)
         invoke.reject(e.message ?: "파일을 쓰지 못했습니다")
       } finally {
         temp.delete()
       }
     }
+  }
+
+  /** 저장 창은 고르는 순간 빈 파일을 만들어 둡니다. 데몬이 쓰지 못했으면 그 빈 파일을 지웁니다. */
+  @Command
+  fun fileDiscard(invoke: Invoke) {
+    discard(invoke.parseArgs(ImportArgs::class.java).uri)
+    invoke.resolve()
+  }
+
+  private fun discard(uri: String) {
+    val doc = Uri.parse(uri)
+    runCatching {
+      // 저장 창에서 덮어쓰기로 고른 원래 파일은 남기도록, 비어 있을 때만 지웁니다.
+      val size = activity.contentResolver.query(doc, arrayOf(OpenableColumns.SIZE), null, null, null)?.use {
+        // 크기를 모르는 제공자는 NULL을 주고, getLong은 그것을 0으로 읽습니다.
+        if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else null
+      }
+      if (size == 0L) DocumentsContract.deleteDocument(activity.contentResolver, doc)
+    }.onFailure { Logger.warn("저장 창이 만든 파일을 지우지 못했습니다: ${it.message}") }
   }
 }

@@ -40,31 +40,41 @@ fn channel_views(
     Ok(state
         .channels
         .iter()
-        .filter(|(c, _)| {
-            state
-                .channel_permissions(&me.user(), c)
-                .contains(Permissions::VIEW_CHANNEL)
-        })
+        .filter(|(c, _)| state.channel_shown(&me.user(), c))
         .map(|(c, s)| {
+            let locked = !state
+                .channel_permissions(&me.user(), c)
+                .contains(Permissions::VIEW_CHANNEL);
             let mut view = ChannelView {
                 channel: *c,
                 settings: s.clone(),
-                unread: unread.get(c).map(|u| u.0).unwrap_or(0),
+                unread: 0,
                 joined: None,
                 participants: None,
                 api_read_allowed: false,
                 p2p: false,
                 p2p_joined: false,
                 anonymous: state.is_anonymous(c),
-                featured_post: super::message::featured_post(node, space, c, state),
-                attach_limit: state.attach_limits.get(c).copied(),
-                no_edit: state.edit_rules(c).no_edit,
-                no_delete: state.edit_rules(c).no_delete,
+                featured_post: None,
+                attach_limit: None,
+                no_edit: false,
+                no_delete: false,
                 volatile_cap: None,
                 volatile_full: false,
                 has_new: false,
-                history_syncing: crate::history::syncing(node, space, c),
+                history_syncing: false,
+                locked,
             };
+            // 열람할 수 없는 채널은 이름·설정만 보이고 내용의 흔적(안 읽음·참가자·대문 글)은 싣지 않습니다.
+            if locked {
+                return view;
+            }
+            view.unread = unread.get(c).map(|u| u.0).unwrap_or(0);
+            view.featured_post = super::message::featured_post(node, space, c, state);
+            view.attach_limit = state.attach_limits.get(c).copied();
+            view.no_edit = state.edit_rules(c).no_edit;
+            view.no_delete = state.edit_rules(c).no_delete;
+            view.history_syncing = crate::history::syncing(node, space, c);
             // 입장 여부·참가자·API 읽기 허용은 휘발성·음성 영역이, P2P 전용 여부·참여는 `p2p`가 채웁니다.
             volatile::fill_channel_view(node, space, state, &mut view);
             voice::fill_channel_view(node, space, state, &mut view);

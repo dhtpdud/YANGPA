@@ -158,9 +158,10 @@ YANGPA를 쓰는 사람을 위한 설명입니다. 무엇을 할 수 있는지�
 - **수정·삭제의 한계.** 삭제하면 정상 클라이언트는 그 메시지의 키를 폐기하지만, 이미 받아 간 상대 기기에서 강제로
   지울 수는 없습니다(수정한 메시지도 마찬가지로 이전 판을 이미 받았을 수 있음).
 - **링크 미리보기**는 보내는 쪽이 사이트를 조회해 만들므로 받는 사람의 IP는 그 사이트에 드러나지 않습니다. 대신
-  보내는 사람의 IP가 드러납니다. 링크를 `<https://…>`처럼 꺾쇠로 감싸면 미리보기를 만들지 않습니다. 유튜브
-  플레이어는 누르기 전에는 불러오지 않고, 누르면 그 서버에 내 IP가 보이므로 직접 연결로 띄운 데몬에서만 열립니다(Tor로 돌거나
-  연결 방식을 아직 모르면 꺼짐). 플레이어는 유튜브(`youtube-nocookie.com`) 것만 엽니다.
+  보내는 사람의 실제 IP가 드러납니다: 미리보기는 Tor가 아니라 일반 인터넷으로 조회합니다(`.onion` 링크만 Tor로).
+  같은 망·통신사도 보낸 링크의 도메인을 볼 수 있습니다. 오프라인 모드에서는 조회하지 않습니다.
+  링크를 `<https://…>`처럼 꺾쇠로 감싸면 미리보기를 만들지 않습니다. 유튜브·인스타그램·X 링크에는 공식 플레이어가
+  붙습니다. 누르기 전에는 불러오지 않고, 누르면 일반 인터넷으로 그 플랫폼에 접속하므로 그곳에 내 IP가 보입니다.
 - **첨부**는 메시지당 10개까지이고, 하나의 크기는 기본 무제한입니다. 크루 관리자(채널 관리 권한)는 채널 설정 → **첨부 용량
   한도** 입력란에 채널마다 MiB로 적습니다: 비우면 무제한, **0**이면 첨부 금지, 그 밖에는 1MiB 이상(카테고리 제외). 한도를 넘는
   파일은 보내지 않고, 첨부 금지 채널에서는 첨부 단추가 꺼집니다. 보내는 쪽이 썸네일을 만들어 함께 보내고, 원본은 피어 설정의
@@ -378,8 +379,11 @@ yangpa channel create --crew "게임 모임" --name 운영 --private-roles 운�
 ```
 
 권한 이름: `view_channel`, `send_messages`, `read_history`, `add_reactions`, `attach_files`, `embed_links`,
-`use_external_emoji`, `connect_voice`, `speak`, `stream`, `create_posts`, `use_crew_stun`, `mention_many`, `use_ai_translate`, `manage_messages`, `manage_channels`,
+`use_external_emoji`, `connect_voice`, `speak`, `stream`, `create_posts`, `use_crew_stun`, `mention_many`, `use_ai_translate`, `show_channel`, `manage_messages`, `manage_channels`,
 `manage_roles`, `kick`, `ban`, `create_invite`, `manage_emoji`, `manage_voice`, `manage_space`, `administrator`.
+`view_channel`(앱의 '채널 열람')은 채널 내용을 보는 권한, `show_channel`('채널 표시')은 열람 권한이 없어도 채널을 왼쪽 목록에
+보이는 권한입니다. 비공개 채널은 원래 목록에서 숨지만, 채널 설정 › 권한에서 @everyone의 '채널 열람'을 거부하고 '채널 표시'를
+허용하면 모두에게 잠긴 채로 보이고, 눌러 들어가면 내용 대신 "채널 열람 권한이 없습니다"와 열람할 수 있는 역할이 나옵니다.
 `manage_voice`가 있는 시더 노드는 참가하지 않은 큰 통화의 중계(SFU 호스트)를 맡을 수 있습니다. 중계 노드는 소리·화면
 내용은 못 보지만 참가자의 IP와 누가 언제 말하는지는 알므로 믿는 노드에만 주세요([headless.md](headless.md) "통화 SFU 호스트").
 자기에게 없는 권한은 줄 수 없고, 자기보다 순위가 낮은 역할·멤버만 다룰 수 있습니다. `administrator` 권한이 있는 역할은
@@ -626,8 +630,7 @@ yangpa net status        # mode(tor), onion_addr, bootstrap_progress
 **하는 일:** 나가는 연결은 모두 Tor를 거치고, 들어오는 연결은 onion 서비스로 받습니다(NAT 뒤에서도 받을 수 있음). 네트워크
 ID(PeerId)는 Tor 전용 키라 예전 빌드에서 쓰던 일반 모드 노드와 이어지지 않습니다.
 
-**꺼져 있는 것:** 주소 광고(identify), DHT에 IP 등록, 같은 네트워크 탐색(mDNS), AutoNAT, 홀펀칭, 릴레이, 링크 미리보기
-직접 조회(Tor를 거쳐서만 조회하고, 그럴 수 없으면 만들지 않음), 참가한 P2P 전용 채널 밖의 WebRTC 통화·화면공유(9장, 그 밖의 통화는 Tor로 소리만).
+**꺼져 있는 것:** 주소 광고(identify), DHT에 IP 등록, 같은 네트워크 탐색(mDNS), AutoNAT, 홀펀칭, 릴레이, 참가한 P2P 전용 채널 밖의 WebRTC 통화·화면공유(9장, 그 밖의 통화는 Tor로 소리만).
 
 **대가와 한계:**
 

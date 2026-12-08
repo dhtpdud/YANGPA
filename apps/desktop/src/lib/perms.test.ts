@@ -26,6 +26,7 @@ import {
   triState,
   upsertTemplate,
   viewRoles,
+  viewableRoles,
 } from './perms';
 
 const ALL = PERMISSION_BITS.map(([n]) => n);
@@ -221,7 +222,7 @@ describe('채널 권한 덮어쓰기', () => {
 
   it('채널 종류마다 고칠 수 있는 권한, 카테고리는 전부', () => {
     const flat = (k: Parameters<typeof channelPermGroups>[0]) => channelPermGroups(k).flatMap(([, l]) => l);
-    expect(flat('voice').sort()).toEqual(['connect_voice', 'manage_channels', 'manage_voice', 'speak', 'stream', 'view_channel'].sort());
+    expect(flat('voice').sort()).toEqual(['connect_voice', 'manage_channels', 'manage_voice', 'show_channel', 'speak', 'stream', 'view_channel'].sort());
     expect(flat('text')).not.toContain('create_posts');
     expect(flat('forum')).toContain('create_posts');
     expect(flat('category').sort()).toEqual([...new Set([...flat('forum'), ...flat('voice')])].sort());
@@ -241,7 +242,7 @@ describe('채널 권한 덮어쓰기', () => {
     });
     // 관리자 비트는 채널에서 보이지 않아도 '관리자' 템플릿은 보이는 권한을 모두 허용합니다.
     const admin = applyTemplateToTarget([], role('r2'), channelPermGroups('voice').flatMap(([, l]) => l), BUILTIN_TEMPLATES[0], () => true);
-    expect(admin.overwrites).toEqual([{ target: role('r2'), allow: 1 + 2 ** 7 + 2 ** 8 + 2 ** 9 + 2 ** 17 + 2 ** 22, deny: 0 }]);
+    expect(admin.overwrites).toEqual([{ target: role('r2'), allow: 1 + 2 ** 7 + 2 ** 8 + 2 ** 9 + 2 ** 15 + 2 ** 17 + 2 ** 22, deny: 0 }]);
   });
 
   it('거부가 있는 템플릿은 나머지를 기본으로 두고, 내게 없는 권한은 지금 상태를 두며 달라진 수를 센다', () => {
@@ -331,5 +332,37 @@ describe('채널에서의 내 권한(데몬 channel_permissions와 같은 규칙
     expect(hasChannelPerm(t.v, t.c, ME, 'manage_channels')).toBe(false);
     expect(hasChannelPerm(t.v, t.c, null, 'manage_channels')).toBe(true);
     expect(hasChannelPerm(undefined, t.c, ME, 'manage_channels')).toBe(false);
+  });
+});
+
+describe('채널을 열람할 수 있는 역할(잠긴 채널 안내)', () => {
+  const view = bit('view_channel');
+  const names = (v: SpaceView, c: ChannelView) => viewableRoles(v, c).map((r) => r.name);
+  function bit(name: string) {
+    return 2 ** PERMISSION_BITS.find(([n]) => n === name)![1];
+  }
+  const roles = (everyone: number, r1: number, admin: number) => [
+    { id: EVERYONE_ROLE, name: '@everyone', color: 0, rank: 0, permissions: everyone, automation: false },
+    { id: 'r1', name: '운영진', color: 0, rank: 2, permissions: r1, automation: false },
+    { id: 'r2', name: '손님', color: 0, rank: 1, permissions: 0, automation: false },
+    { id: 'r3', name: '관리', color: 0, rank: 3, permissions: admin, automation: false },
+  ];
+
+  it('@everyone 열람 거부 뒤 역할 허용·관리자 역할만, 높은 순으로 고른다', () => {
+    const v = space({ roles: roles(view, 0, bit('administrator')) });
+    const c = chan('c', null, [
+      { target: role(EVERYONE_ROLE), allow: bit('show_channel'), deny: view },
+      { target: role('r2'), allow: view, deny: 0 },
+    ]);
+    expect(names(v, c)).toEqual(['관리', '손님']);
+  });
+
+  it('덮어쓰기가 없으면 역할의 기본 권한을 보고, 역할 거부는 막는다', () => {
+    const v = space({ roles: roles(0, view, 0) });
+    expect(names(v, chan('c', null, []))).toEqual(['운영진']);
+    const denied = chan('c', null, [{ target: role('r1'), allow: 0, deny: view }]);
+    expect(names(v, denied)).toEqual([]);
+    // 2^53을 넘는 권한 값(소유자 역할 등)은 모든 권한으로 봅니다.
+    expect(names(space({ roles: roles(0, 2 ** 64 - 1, 0) }), denied)).toEqual(['운영진']);
   });
 });

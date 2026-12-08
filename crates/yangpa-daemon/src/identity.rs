@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+use yangpa_net::PeerIdShort;
 
 use serde::{Deserialize, Serialize};
 use yangpa_core::body::{EventBody, Secret32};
@@ -1105,10 +1106,10 @@ async fn send_devices(node: &Arc<Node>, peer: PeerId, peer_user: UserId, list: S
     match request_after_auth(node, peer, req).await {
         Ok(YpResponse::Social(reply)) => on_devices_reply(node, peer, peer_user, reply).await,
         Ok(YpResponse::Error { code, .. }) => {
-            tracing::debug!(peer = %peer, ?code, "기기 목록 알림 거절")
+            tracing::debug!(peer = %peer.short(), ?code, "기기 목록 알림 거절")
         }
-        Ok(_) => tracing::debug!(peer = %peer, "기기 목록 알림에 다른 응답"),
-        Err(e) => tracing::debug!(peer = %peer, error = %e, "기기 목록 알림 실패"),
+        Ok(_) => tracing::debug!(peer = %peer.short(), "기기 목록 알림에 다른 응답"),
+        Err(e) => tracing::debug!(peer = %peer.short(), error = %e, "기기 목록 알림 실패"),
     }
 }
 
@@ -1566,8 +1567,8 @@ async fn exchange_profile(node: &Arc<Node>, peer: PeerId, user: UserId) {
                 let _ = accept_profile(node, &p);
             }
         }
-        Ok(_) => tracing::debug!(peer = %peer, "프로필 교환에 다른 응답"),
-        Err(e) => tracing::debug!(peer = %peer, error = %e, "프로필 교환 실패"),
+        Ok(_) => tracing::debug!(peer = %peer.short(), "프로필 교환에 다른 응답"),
+        Err(e) => tracing::debug!(peer = %peer.short(), error = %e, "프로필 교환 실패"),
     }
 }
 

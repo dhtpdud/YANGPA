@@ -17,6 +17,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use yangpa_net::PeerIdShort;
 
 use parking_lot::Mutex;
 use tracing::debug;
@@ -367,7 +368,7 @@ async fn ask_check_join(node: &Arc<Node>, peer: PeerId, user: &UserId, device: &
         auth: Box::new(auth),
     };
     if let Err(e) = node.net.request(peer, req).await {
-        debug!(peer = %peer, error = %e, "놓친 가입 확인 요청 실패");
+        debug!(peer = %peer.short(), error = %e, "놓친 가입 확인 요청 실패");
     }
 }
 
@@ -457,11 +458,11 @@ pub(crate) fn handle_check_join(
         }
         for space in crews {
             if let Err(e) = sync_service::pull_space_stream(&node, space, peer).await {
-                debug!(peer = %peer, error = %e, "가입 확인용 공간 따라잡기 실패");
+                debug!(peer = %peer.short(), error = %e, "가입 확인용 공간 따라잡기 실패");
             }
         }
         if ensure_auth(&node, peer).await.is_ok() {
-            debug!(peer = %peer, "놓친 가입을 확인하고 인증");
+            debug!(peer = %peer.short(), "놓친 가입을 확인하고 인증");
             sync_service::catch_up_peer(&node, peer);
         }
     });
@@ -761,7 +762,7 @@ fn auth_refused(node: &Arc<Node>, peers: Vec<PeerId>) {
         node.spawn_detached(move |node| async move {
             match ensure_auth(&node, peer).await {
                 Ok(_) => sync_service::catch_up_peer(&node, peer),
-                Err(e) => debug!(peer = %peer, error = %e, "거절했던 기기 인증 실패"),
+                Err(e) => debug!(peer = %peer.short(), error = %e, "거절했던 기기 인증 실패"),
             }
         });
     }
@@ -804,7 +805,7 @@ pub(crate) fn on_connected(node: &Arc<Node>, peer: PeerId) {
         friends::send_pending_accepts(&node, peer).await;
         match ensure_auth(&node, peer).await {
             Ok(_) => sync_service::catch_up_peer(&node, peer),
-            Err(e) => debug!(peer = %peer, error = %e, "연결 후 인증 실패"),
+            Err(e) => debug!(peer = %peer.short(), error = %e, "연결 후 인증 실패"),
         }
     });
 }
@@ -869,7 +870,7 @@ pub(crate) fn reconnect_known(node: &Arc<Node>) {
                     let _ = ensure_auth(&node, peer).await;
                 }
                 Ok(()) => {}
-                Err(e) => debug!(peer = %peer, error = %e, "다시 연결 실패"),
+                Err(e) => debug!(peer = %peer.short(), error = %e, "다시 연결 실패"),
             }
             if let Some(u) = close {
                 {
@@ -1051,8 +1052,8 @@ pub(crate) async fn exchange_contact(node: &Arc<Node>, peer: PeerId) {
                 record_node_contacts(node, &peer, user, device, &r.nodes);
             }
         }
-        Ok(_) => debug!(peer = %peer, "주소 교환에 다른 응답"),
-        Err(e) => debug!(peer = %peer, error = %e, "주소 교환 실패"),
+        Ok(_) => debug!(peer = %peer.short(), "주소 교환에 다른 응답"),
+        Err(e) => debug!(peer = %peer.short(), error = %e, "주소 교환 실패"),
     }
 }
 
@@ -1217,7 +1218,7 @@ async fn redial_device(node: &Arc<Node>, user: UserId, device: DeviceId) {
                     sync_service::catch_up_peer(node, peer);
                     return;
                 }
-                Err(e) => debug!(peer = %peer, error = %e, "다시 건 노드 인증 실패"),
+                Err(e) => debug!(peer = %peer.short(), error = %e, "다시 건 노드 인증 실패"),
             }
             continue;
         }
@@ -1234,7 +1235,7 @@ async fn redial_device(node: &Arc<Node>, user: UserId, device: DeviceId) {
         // 연결되면 `on_connected`가 인증·따라잡기를 합니다(예전 노드도 아는 노드로 봄).
         match connect(node, peer, addrs).await {
             Ok(()) => return,
-            Err(e) => debug!(peer = %peer, error = %e, "다시 걸기 실패"),
+            Err(e) => debug!(peer = %peer.short(), error = %e, "다시 걸기 실패"),
         }
     }
     if node.peers.authed_peer_of_device(&device).is_some() {
@@ -1268,18 +1269,18 @@ pub(crate) async fn reach(
     if !node.peers.is_connected(&peer)
         && let Err(e) = connect(node, peer, addrs).await
     {
-        debug!(peer = %peer, error = %e, "찾은 주소로 연결 실패");
+        debug!(peer = %peer.short(), error = %e, "찾은 주소로 연결 실패");
         return None;
     }
     match ensure_auth(node, peer).await {
         Ok((_, d)) if d == *device => Some(peer),
         Ok(_) => {
-            debug!(peer = %peer, "찾은 노드가 다른 기기");
+            debug!(peer = %peer.short(), "찾은 노드가 다른 기기");
             crate::locator::forget_intro(node, device);
             None
         }
         Err(e) => {
-            debug!(peer = %peer, error = %e, "찾은 노드 인증 실패");
+            debug!(peer = %peer.short(), error = %e, "찾은 노드 인증 실패");
             ask_check_join(node, peer, user, device).await;
             None
         }

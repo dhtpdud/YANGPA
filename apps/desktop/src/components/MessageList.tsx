@@ -221,7 +221,8 @@ export function MessageList({
       setFlash(jump.id);
       jumpTries.current = 0;
       useStore.setState({ jump: null });
-    } else if (reachedStart || jumpTries.current >= 20) {
+    } else if (reachedStart || jumpTries.current >= 20 || byId.get(jump.id)?.deleted) {
+      // 지운 메시지는 행이 없으니 이전 기록을 더 읽어도 찾지 못합니다.
       jumpTries.current = 0;
       useStore.setState({ jump: null });
       toast('info', t('이 기기에 그 메시지가 없습니다(지워졌거나 아직 받지 못함)'));
@@ -229,7 +230,7 @@ export function MessageList({
       jumpTries.current += 1;
       void loadOlder(space, channel, thread);
     }
-  }, [jump, rows, state?.loaded, reachedStart, loadingOlder, virtualizer, loadOlder, space, channel, thread, toast]);
+  }, [jump, rows, byId, state?.loaded, reachedStart, loadingOlder, virtualizer, loadOlder, space, channel, thread, toast]);
 
   // 이 앱에서 보낸 메시지는 보던 위치와 상관없이 맨 아래로 내립니다. followOnAppend는 이미 끝(48px 이내)일 때만 따라가서,
   // 위로 올려 둔 채 보내거나 입력창이 커져(답장 띠·여러 줄·첨부) 끝에서 밀려나 있으면 보낸 메시지가 아래에 가려졌습니다.

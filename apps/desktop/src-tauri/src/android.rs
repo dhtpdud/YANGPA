@@ -2,7 +2,7 @@
 //!
 //! - 데이터 경로: 앱 전용 폴더(`use_private_data_dir`). `allowBackup`을 꺼서 백업으로도 나가지 않습니다.
 //! - 포그라운드 서비스(`keep_alive`, `call_active`): 서버 푸시가 없어 프로세스가 살아 있어야 메시지를 받습니다.
-//! - `file_import`·`file_export`: 파일 고르기·저장 창이 주는 `content://`를 데몬이 쓰는 경로와 잇습니다.
+//! - `file_import`·`file_export`·`file_discard`: 파일 고르기·저장 창이 주는 `content://`를 데몬이 쓰는 경로와 잇습니다.
 //! - `set_secure`: 휘발성 채널의 FLAG_SECURE(캡처·최근 앱 미리보기 막기).
 //! - `notify`: 메시지 알림. 최근 앱에서 밀어 화면이 닫힌 뒤에도 돌므로 `call`(화면이 없으면 패닉)을 쓰지 않습니다.
 
@@ -203,6 +203,12 @@ pub async fn file_export(app: AppHandle, path: String, uri: String) -> Result<()
     })
     .await
     .map_err(|_| CmdError::internal("파일 저장이 멈췄습니다"))?
+}
+
+/// 데몬이 임시 파일을 쓰지 못했을 때, 저장 창이 미리 만든 빈 파일(`uri`)을 지웁니다.
+#[tauri::command]
+pub fn file_discard(app: AppHandle, uri: String) -> Result<(), CmdError> {
+    call::<_, serde_json::Value>(&app, "fileDiscard", json!({ "uri": uri })).map(|_| ())
 }
 
 /// 통화 중이면 서비스에 마이크 종류를 더합니다(앱을 내려도 통화가 끊기지 않게).

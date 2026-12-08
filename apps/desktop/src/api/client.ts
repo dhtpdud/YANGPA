@@ -155,6 +155,8 @@ export interface Transport {
   update?: UpdateTransport;
   /** `saveDialog`가 준 경로에 데몬이 다 쓴 뒤 부릅니다(Android: 임시 파일을 저장 창이 고른 곳으로 옮김). */
   finishSave?(path: string): Promise<void>;
+  /** 데몬이 `saveDialog`가 준 경로에 쓰지 못했을 때 부릅니다(Android: 저장 창이 미리 만든 빈 파일을 지움). */
+  discardSave?(path: string): Promise<void>;
   /** 통화 중인지(Android: 앱을 내려도 마이크가 끊기지 않게 서비스 종류를 바꿈). */
   setCallActive?(active: boolean): void;
   /** Android 뒤로 가기 단추. 해제 함수를 돌려줍니다. */
@@ -311,6 +313,20 @@ export async function callRaw(client: ApiClient, method: string, params: unknown
   } catch (e) {
     throw toRpcError(e);
   }
+}
+
+/**
+ * `saveDialog`가 준 `path`에 데몬이 `write`로 다 쓰면 저장을 마치고, 실패하면 저장 창이 미리 만든 빈 파일을 지운 뒤
+ * 그 오류를 그대로 던집니다(Android에서 빈 파일이 남지 않게).
+ */
+export async function finishSaving(transport: Transport, path: string, write: Promise<unknown>): Promise<void> {
+  try {
+    await write;
+  } catch (e) {
+    await transport.discardSave?.(path).catch(() => undefined);
+    throw e;
+  }
+  await transport.finishSave?.(path);
 }
 
 // ───────────── Tauri 전송 ─────────────
@@ -635,6 +651,12 @@ function androidTransport(base: Transport, core: typeof import('@tauri-apps/api/
       if (!uri) return;
       saving.delete(path);
       await core.invoke('file_export', { path, uri });
+    },
+    async discardSave(path) {
+      const uri = saving.get(path);
+      if (!uri) return;
+      saving.delete(path);
+      await core.invoke('file_discard', { uri });
     },
     setCallActive: (on) => void core.invoke('call_active', { on }).catch(() => undefined),
     onBackButton(handler) {

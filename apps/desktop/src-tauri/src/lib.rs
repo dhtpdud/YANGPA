@@ -422,16 +422,32 @@ fn init_tracing() {
         "{},yangpa_desktop_lib=warn",
         yangpa_daemon::logfile::DEFAULT_FILTER
     );
-    let filter = EnvFilter::try_from_env("YANGPA_LOG").unwrap_or_else(|_| EnvFilter::new(default));
+    let filter = EnvFilter::try_from_env("YANGPA_LOG").unwrap_or_else(|_| EnvFilter::new(&default));
     let fmt = tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_target(false);
     // Android는 데몬이 이 프로세스 안에서 돌고 표준 출력이 남지 않아 데이터 폴더의 로그 파일에 씁니다.
     #[cfg(target_os = "android")]
-    let _ = fmt
-        .with_ansi(false)
-        .with_writer(embedded::LOG.clone())
-        .try_init();
+    {
+        let builder = fmt
+            .with_ansi(false)
+            .with_writer(embedded::LOG.clone())
+            .with_filter_reloading();
+        // 설정 › 진단의 자세한 로그(`diag.log_verbose`)가 앱 안의 데몬을 거쳐 이 수준을 바꿉니다.
+        let handle = builder.reload_handle();
+        yangpa_daemon::logfile::LEVEL.install(move |verbose| {
+            let f = if verbose {
+                format!(
+                    "{},yangpa_desktop_lib=debug",
+                    yangpa_daemon::logfile::VERBOSE_FILTER
+                )
+            } else {
+                default.clone()
+            };
+            handle.reload(EnvFilter::new(f)).map_err(|e| e.to_string())
+        });
+        let _ = builder.try_init();
+    }
     #[cfg(not(target_os = "android"))]
     let _ = fmt.try_init();
 }
@@ -516,6 +532,8 @@ pub fn run() {
             android::file_import,
             #[cfg(target_os = "android")]
             android::file_export,
+            #[cfg(target_os = "android")]
+            android::file_discard,
             #[cfg(target_os = "android")]
             android::file_release,
             #[cfg(target_os = "android")]

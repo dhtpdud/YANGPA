@@ -8,6 +8,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
+use yangpa_net::PeerIdShort;
 
 use futures::StreamExt;
 use futures::future::BoxFuture;
@@ -407,7 +408,7 @@ pub(super) async fn download(node: &Arc<Node>, blob: BlobId, w: Want) -> Outcome
                         ChunkOutcome::BadChunk { excluded, .. } => {
                             super::record_bad(node, &blob);
                             super::penalize(node, peer, Penalty::BadData);
-                            debug!(blob = %blob.short(), %peer, index = i, excluded, "검증 실패 조각: 다른 피어에게 다시 받음");
+                            debug!(blob = %blob.short(), peer = %peer.short(), index = i, excluded, "검증 실패 조각: 다른 피어에게 다시 받음");
                         }
                         ChunkOutcome::Unexpected if verified && !sched.local_bitmap().get(i) => {
                             // 시간 초과로 버린 요청의 늦은 답: 검증됐으면 그대로 씁니다.

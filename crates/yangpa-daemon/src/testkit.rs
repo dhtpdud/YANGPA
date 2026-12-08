@@ -1653,6 +1653,15 @@ pub fn message_text(node: &Node, id: &EventId) -> Option<String> {
         .map(|c| c.body.text)
 }
 
+/// `diag.leakcheck`와 같은 검사를 API 관문 없이 돌립니다. 폐기를 알고 스스로 멈춘 기기는 API가 '종료 중'으로
+/// 거절하지만, 멈춘 뒤에도 저장소는 열려 있어 검사할 수 있습니다.
+pub async fn leakcheck(
+    node: &Arc<Node>,
+    marker: &str,
+) -> std::result::Result<yangpa_rpc::api::LeakcheckResult, yangpa_rpc::RpcError> {
+    crate::diag::leakcheck(node, marker.into()).await
+}
+
 // ───────────── 모더레이션(W2) ─────────────
 
 /// 이 노드의 서명된 기기 목록(위조 가입 이벤트를 만들 때).

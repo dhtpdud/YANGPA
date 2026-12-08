@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+use yangpa_net::PeerIdShort;
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -345,8 +346,8 @@ fn send(node: &Arc<Node>, peer: PeerId) {
             {
                 Ok(YpResponse::Ok) => {}
                 // 옛 빌드는 이 요청을 모릅니다.
-                Ok(_) => debug!(peer = %peer, "표시 상태를 받지 않음"),
-                Err(e) => debug!(peer = %peer, error = %e, "표시 상태 보내기 실패"),
+                Ok(_) => debug!(peer = %peer.short(), "표시 상태를 받지 않음"),
+                Err(e) => debug!(peer = %peer.short(), error = %e, "표시 상태 보내기 실패"),
             }
             let mut m = node.presence.sending.lock();
             if m.remove(&peer) != Some(true) {

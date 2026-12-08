@@ -403,6 +403,8 @@ export interface ChannelView {
   has_new?: boolean;
   /** 새로 볼 수 있게 된 채널에 들어가 미뤄 둔 지난 기록을 받는 중. 거짓이면 생략. */
   history_syncing?: boolean;
+  /** 열람 권한(`view_channel`)은 없고 표시 권한(`show_channel`)만 있어 목록에만 보이는 채널(내용·참가자·안 읽음 없음). 거짓이면 생략. */
+  locked?: boolean;
 }
 
 /** AI API 요청 형식. */
@@ -945,6 +947,10 @@ export interface DiagMetrics {
   cpu_percent: number;
   queues: Record<string, number>;
   events_per_sec: number;
+  /** 이 실행에서 자세한 로그(`diag.log_verbose`)를 켤 수 있는지. */
+  log_verbose_available?: boolean;
+  /** 자세한 로그가 켜져 있으면 저절로 꺼지는 시각(ms). */
+  log_verbose_until?: number;
 }
 
 export interface BlobStatusView {
@@ -1358,6 +1364,7 @@ export interface Methods {
   'diag.metrics': [Empty, DiagMetrics];
   'diag.leakcheck': [{ marker: string }, { clean: boolean; findings: string[] }];
   'diag.log_export': [{ path: string }, Empty];
+  'diag.log_verbose': [{ on: boolean }, Empty];
 
   'identity.create': [{ name: string }, IdentityRef];
   'identity.get': [Empty, IdentityView];
@@ -1506,6 +1513,7 @@ export interface Methods {
   'message.delete': [MessageRefParams, Empty];
   'message.react': [ReactParams, Empty];
   'message.unreact': [ReactParams, Empty];
+  'message.reactors': [ReactParams, UserId[]];
   /** `author`를 주면 그 사람이 쓴 글만(익명 글 제외, `query`는 비어도 됨). */
   'message.search': [MessageSearchParams, MessageSearchPage];
   /** 크루 운영진(추방·추방 금지·메시지 관리 권한)에게 신고합니다. `hide`면 내 화면에서 접습니다. */
@@ -1753,6 +1761,7 @@ export const PERMISSION_BITS: ReadonlyArray<readonly [string, number]> = [
   // 12는 예전 use_crew_turn(TURN 삭제): 옛 역할에 켜져 있을 수 있어 다른 뜻으로 다시 쓰지 않습니다.
   ['mention_many', 13],
   ['use_ai_translate', 14],
+  ['show_channel', 15],
   ['manage_messages', 16],
   ['manage_channels', 17],
   ['manage_roles', 18],

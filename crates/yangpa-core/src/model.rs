@@ -304,6 +304,10 @@ impl Permissions {
     /// AI 번역을 씀(내 프로필이든 크루가 내준 프로필이든). 채널 덮어쓰기로 채널마다 바꿀 수 있습니다. 이 비트가 생기기
     /// 전에 만든 크루의 @everyone에는 없으므로 관리자가 켜 줘야 합니다.
     pub const USE_AI_TRANSLATE: Permissions = Permissions(1 << 14);
+    /// 채널 열람(VIEW_CHANNEL) 없이도 채널을 목록에 보입니다(들어가면 잠김 안내). 열람이 있으면 늘 보이므로 열람이
+    /// 막힌 채널에서만 뜻이 있고, 권한 판정([`SpaceState::channel_permissions`])에는 쓰지 않습니다. 기존 크루의 비공개
+    /// 채널이 그대로 숨게 기본 권한에 넣지 않습니다.
+    pub const SHOW_CHANNEL: Permissions = Permissions(1 << 15);
     pub const MANAGE_MESSAGES: Permissions = Permissions(1 << 16);
     pub const MANAGE_CHANNELS: Permissions = Permissions(1 << 17);
     pub const MANAGE_ROLES: Permissions = Permissions(1 << 18);
@@ -350,6 +354,7 @@ impl Permissions {
         ("use_crew_stun", Self::USE_CREW_STUN),
         ("mention_many", Self::MENTION_MANY),
         ("use_ai_translate", Self::USE_AI_TRANSLATE),
+        ("show_channel", Self::SHOW_CHANNEL),
         ("manage_messages", Self::MANAGE_MESSAGES),
         ("manage_channels", Self::MANAGE_CHANNELS),
         ("manage_roles", Self::MANAGE_ROLES),
@@ -1096,6 +1101,31 @@ impl SpaceState {
         member: Option<&Member>,
         ch: Option<&ChannelSettings>,
     ) -> Permissions {
+        let p = self.overwritten_in(user, member, ch);
+        if !p.contains(Permissions::VIEW_CHANNEL) {
+            return Permissions::NONE;
+        }
+        p
+    }
+
+    /// 채널 `channel`을 이 사용자의 채널 목록에 보이는지: 열람(VIEW_CHANNEL)이 있거나, 열람이 막혀도 표시
+    /// (SHOW_CHANNEL)가 남으면(들어가면 잠김 안내). 화면 전용이라 해소기 판정에는 쓰지 않습니다.
+    pub fn channel_shown(&self, user: &UserId, channel: &ChannelId) -> bool {
+        let p = self.overwritten_in(
+            user,
+            self.members.get(user).map(|m| &**m),
+            self.channels.get(channel),
+        );
+        p.contains(Permissions::VIEW_CHANNEL) || p.contains(Permissions::SHOW_CHANNEL)
+    }
+
+    /// 기본 권한에 채널 덮어쓰기를 적용한 값(열람이 막혀도 자르지 않음).
+    fn overwritten_in(
+        &self,
+        user: &UserId,
+        member: Option<&Member>,
+        ch: Option<&ChannelSettings>,
+    ) -> Permissions {
         let base = self.member_base_permissions(user, member);
         if base == Permissions::ALL {
             return base;
@@ -1131,9 +1161,6 @@ impl SpaceState {
             .find(|o| o.target == OverwriteTarget::Member(*user))
         {
             p = p.remove(o.deny).union(o.allow);
-        }
-        if !p.contains(Permissions::VIEW_CHANNEL) {
-            return Permissions::NONE;
         }
         p
     }
@@ -1481,6 +1508,33 @@ mod tests {
                 .contains(Permissions::VIEW_CHANNEL | Permissions::SEND_MESSAGES)
         );
         assert_eq!(s.rank_of(&bob), 10);
+    }
+
+    /// 표시(SHOW_CHANNEL)는 목록에만 쓰고 권한 판정은 그대로: 열람이 막히면 표시가 있어도 권한이 하나도 없습니다.
+    #[test]
+    fn show_channel_lists_without_reading() {
+        let (mut s, owner, bob, ch, mods) = state();
+        assert!(s.channel_shown(&owner, &ch));
+        assert!(!s.channel_shown(&bob, &ch));
+        let mut settings = s.channels[&ch].clone();
+        settings.overwrites[0].allow = Permissions::SHOW_CHANNEL;
+        s.channels.insert(ch, settings);
+        assert!(s.channel_shown(&bob, &ch));
+        assert_eq!(s.channel_permissions(&bob, &ch), Permissions::NONE);
+        Arc::make_mut(s.members.get_mut(&bob).unwrap())
+            .roles
+            .push(mods);
+        assert!(s.channel_shown(&bob, &ch));
+        assert!(
+            s.channel_permissions(&bob, &ch)
+                .contains(Permissions::VIEW_CHANNEL | Permissions::SHOW_CHANNEL)
+        );
+        // 표시 없이 열람만 있어도 보입니다.
+        let mut settings = s.channels[&ch].clone();
+        settings.overwrites[0].allow = Permissions::NONE;
+        s.channels.insert(ch, settings);
+        assert!(s.channel_shown(&bob, &ch));
+        assert!(!s.channel_shown(&bob, &ChannelId::random()));
     }
 
     #[test]

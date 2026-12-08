@@ -51,7 +51,8 @@ GUI·CLI·MCP 서버가 모두 이 API를 씁니다. 원격 접근은 기본 비
 - `system.version() → {version, protocol}`
 - `system.status() → {identity?: UserId, device?: DeviceId, net: NetStatus, spaces: number, tor: TorStatus}`
 - `system.shutdown() → {}` (owner)
-- `diag.metrics() → {delivery_ms_p50, delivery_ms_p95, memory_bytes, cpu_percent, queues: {...}, events_per_sec}`
+- `diag.metrics() → {delivery_ms_p50, delivery_ms_p95, memory_bytes, cpu_percent, queues: {...}, events_per_sec, log_verbose_available, log_verbose_until?}`
+  — 뒤의 둘은 자세한 로그(`diag.log_verbose`)를 이 실행에서 켤 수 있는지와, 켜져 있으면 저절로 꺼지는 시각(ms)입니다.
   — 지연은 피어가 보낸 메시지의 작성→적용 시간(최근 1024개), `events_per_sec`는 지난 10초 평균, `cpu_percent`는 지난 호출 뒤
   평균(첫 호출은 0). `queues`: `ingest_held`, `ingest_waiting`, `volatile_channels`, `volatile_events`, `volatile_event_bytes`, `volatile_keys`,
   `volatile_blobs`, `volatile_blob_bytes`(RAM에 있는 휘발성 첨부 암호문), `volatile_blob_reserved`(받는 중인 첨부는 크기만큼, 받기를 쉬는 첨부는 가진 만큼 잡아 둔 예산)
@@ -62,11 +63,17 @@ GUI·CLI·MCP 서버가 모두 이 API를 씁니다. 원격 접근은 기본 비
   `blob-store:<블롭 ID 앞부분>(휘발성 첨부)`(지금 RAM에 있는 휘발성 첨부가 디스크 블롭 저장소에도 있음)
 - `diag.log_export({path}) → {}` (owner, 사람만) — 데이터 폴더의 기본 로그 파일(`logs/yangpad.log`, 크기 상한을 넘어 돌린
   `yangpad.log.1`이 있으면 그것부터)을 시간 순서로 이어 `path` 한 파일에 씁니다. 경로 규칙은 `blob.save`와 같아 절대 경로가
-  아니면 `1005`, 이미 있는 파일이면 `1010`(덮어쓰지 않음)이고, 남은 로그가 없으면 파일을 만들지 않고 `1004`입니다. 로그는
+  아니면 `1005`, 이미 있는 파일이면 `1010`(덮어쓰지 않음)이고, 남은 로그가 없으면(데몬이 시작할 때 만든 빈 파일뿐이어도)
+  파일을 만들지 않고 `1004`입니다. Android 앱은 실패하면 저장 창이 미리 만든 빈 파일을 지웁니다(`discardSave`). 로그는
   이 저장소 크레이트의 경고 이상만 담고 메시지 내용·키·주소는 싣지 않지만, 평문이라 기기 짧은 ID·오류 종류 같은 메타데이터가
   있습니다. 앱은 설정 › 진단에서 저장 창으로 고른 곳에 씁니다(Android는 앱 임시 파일에 쓴 뒤 `content://`로 옮김)
 
 ### 신원·기기
+- `diag.log_verbose({on}) → {}` (owner, 사람만) — 켜면 기본 로그 파일에 이 저장소 크레이트를 `debug`까지 남깁니다
+  (`logfile::VERBOSE_FILTER`, libp2p·Arti 등 다른 라이브러리는 켜도 그대로 끔). 한 시간(`logfile::VERBOSE_FOR`)이 지나거나 데몬이
+  다시 뜨면 원래 수준으로 돌아갑니다. 다시 켜면 시간이 새로 시작합니다. 로그 구독자를 세운 쪽이 수준 바꾸는 방법을 알린 실행(앱이
+  띄운 yangpad, Android 앱)에서만 되고, 아니면(직접 띄운 yangpad는 `--log`로 정함) `1005`입니다. 로그의 PeerId는 끝 8글자만
+  씁니다(`yangpa_net::PeerIdShort`).
 - `identity.create({name}) → {user: UserId, device: DeviceId}` — 새 계정을 만듭니다. 계정은 내 기기에만 있어 기기를 모두
   잃으면 사라집니다. 쓸 기기를 더하려면 아래 `device.link.*`로 잇습니다
 - `identity.get() → {user, device, profile: Profile, devices: DeviceEntry[], first_syncing}` — `first_syncing`: 내 기기로 연결된 뒤
@@ -406,8 +413,11 @@ IP만 보임), 아무도 신뢰하지 않으면 Tor입니다. 크루 신뢰는 �
   `BanView = {user, profile: Profile | null, reason: string | null, banned_by, banned_at}` — `profile`은 받은 적 있는 프로필
 
 ### 채널
-- `channel.list({space}) → ChannelView[]` — `{channel, settings: ChannelSettings, unread, joined?, participants?, api_read_allowed, p2p, p2p_joined, anonymous?, featured_post?, attach_limit?, no_edit?, no_delete?, volatile_cap?, volatile_full?, has_new?, history_syncing?}`
-  (휘발성 채널: `joined`는 입장·퇴장 방식만, `participants`는 내가 참가 중일 때 지금 참가자 사용자, `unread`는 RAM 기준.
+- `channel.list({space}) → ChannelView[]` — `{channel, settings: ChannelSettings, unread, joined?, participants?, api_read_allowed, p2p, p2p_joined, anonymous?, featured_post?, attach_limit?, no_edit?, no_delete?, volatile_cap?, volatile_full?, has_new?, history_syncing?, locked?}`
+  (열람(`view_channel`)할 수 있는 채널과, 열람은 막혔지만 표시(`show_channel`)가 남은 채널. 뒤의 것은 `locked: true`(거짓이면
+  빠짐)이고 이름·설정만 실려 `unread`는 0, 참가자·대문 글·`has_new` 같은 내용 흔적은 비어 있습니다. 내용을 읽는 메서드는 그대로
+  `1003`입니다.
+  휘발성 채널: `joined`는 입장·퇴장 방식만, `participants`는 내가 참가 중일 때 지금 참가자 사용자, `unread`는 RAM 기준.
   `p2p`는 P2P 전용 채널, `p2p_joined`는 이 기기가 `channel.p2p_join`으로 참여 중인지. 옛 응답에 없으면 `false`.
   `anonymous`는 익명 채널(거짓이면 빠짐). 익명 채널의 `participants`는 수만 맞춰 모두 `ANONYMOUS_USER`.
   `featured_post`는 포럼 채널의 대문 게시글 ID: 이 기기에 그 채널의 지우지 않은 게시글로 있을 때만.
@@ -523,6 +533,8 @@ IP만 보임), 아무도 신뢰하지 않으면 Tor입니다. 크루 신뢰는 �
 - `message.delete({space, channel, id}) → {}` — 남의 메시지는 MANAGE_MESSAGES(AI면 사람 확인). 삭제 금지 채널에서는
   MANAGE_MESSAGES가 있어야 함(자기 메시지도, 아니면 `1003`)
 - `message.react({space, channel, id, emoji}) → {}` / `message.unreact({...}) → {}` — emoji는 유니코드 또는 `<:이름:ID>`
+- `message.reactors({space, channel, id, emoji}) → UserId[]` — 그 이모지로 반응한 사람(반응한 순서). 봇이 ✅·❌를 누른 사람의
+  권한을 확인할 때 씁니다. 지금 익명인 채널이나 익명 글이면 `forbidden`(화면처럼 반응도 수와 내 반응만), 휘발성 채널은 `invalid_input`
 - `message.search({space?, channel?, author?, query?, offset?, limit?}) → {messages: MessageView[], total, offset, took_ms}` (read) —
   일반 등급만(로컬 DB, 채팅·포럼 게시글·댓글). 결과 수에 상한이 없고 최신순(작성 시각, 같으면 ID 내림차순)으로 `offset`부터
   `limit`개(기본 50, 최대 500)씩 쪽을 나눔. `total`은 권한·숨김까지 거른 전체 수, `offset`은 실제 시작 위치(끝을 넘으면 마지막 쪽),
@@ -688,8 +700,10 @@ IP만 보임), 아무도 신뢰하지 않으면 Tor입니다. 크루 신뢰는 �
   역할·멤버를 다루는 모든 순위 비교(추방·밴·역할 부여·초대 역할 포함)가 이것을 씁니다
 - `role.create({space, name, color?, permissions: string[], rank?}) → {role}` (admin) — `manage_roles`. 권한 이름:
   `view_channel`, `send_messages`, `read_history`, `add_reactions`, `attach_files`, `embed_links`, `use_external_emoji`,
-  `connect_voice`, `speak`, `stream`, `create_posts`, `use_crew_stun`, `mention_many`, `use_ai_translate`, `manage_messages`,
+  `connect_voice`, `speak`, `stream`, `create_posts`, `use_crew_stun`, `mention_many`, `use_ai_translate`, `show_channel`, `manage_messages`,
   `manage_channels`, `manage_roles`, `kick`, `create_invite`, `manage_emoji`, `manage_voice`, `manage_space`, `ban`, `administrator`.
+  `view_channel`(화면 이름 '채널 열람')은 채널 내용을 보는 권한이고, `show_channel`('채널 표시', 비트 15)은 열람이 막혀도
+  채널을 목록에 잠긴 채로 보입니다(열람이 있으면 늘 보이고, 권한 판정에는 쓰지 않음, 새 크루 기본 권한에 없음).
   `mention_many`는 20명 넘는 멘션과 `@everyone`·`@here`. `use_ai_translate`는 AI 번역(새 크루의 @everyone에 있음). 자기에게 없는 권한은 못 줌,
   `rank`(기본 1)는 1 이상(`1005`)이고 만들 역할의 수준이 내 순위보다 낮아야 함(`1003`: 관리자 권한 역할을 만들면 관리자 역할
   사이의 순위로 봄). `color`는 `0xRRGGBB`
@@ -789,7 +803,7 @@ IP만 보임), 아무도 신뢰하지 않으면 Tor입니다. 크루 신뢰는 �
 - `net.status() → NetStatus` — `{peer_id, mode, listen_addrs, relay_addrs, nat, connections, bootstrap_progress?, external_addrs, onion_addr?, peers, connecting?}`. `bootstrap_progress`는 Tor 부트스트랩 진행률(0~100)로 100은 회로를 만들 수 있을 때만입니다(준비 전에는 99까지). `connecting`은 시작할 때 다시 거는 노드 연결(인증까지)이 아직 끝나지 않은 친구·나(내 다른 기기)의 사용자 ID 목록, 비면 빠짐(하나 끝날 때마다 `net.status` 알림. 앱은 그 친구를 '연결 중'으로 보임). `offline: true`는 오프라인 모드(망 없이 뜸, `presence.set`)
   - `mode`는 사용자 기기면 늘 `"tor"`입니다. `"normal"`은 직접 연결로 띄운 데몬(`yangpad --direct`/`YANGPA_DIRECT`, 시더·
     시험용, `--relay-server`도 이것)뿐입니다. Tor를 준비할 수 없으면 데몬이 시작하지 않습니다(직접 연결로 넘어가지 않음).
-  - 저장된 값이 없는 시더·피어 설정은 Tor 기본값이고, 링크 미리보기는 Arti로만 조회합니다(Arti를 쓸 수 없으면 만들지 않음).
+  - 저장된 값이 없는 시더·피어 설정은 Tor 기본값이고, 링크 미리보기는 일반 망으로 조회합니다(`.onion`만 Arti로).
   - 주소 필드(`listen_addrs`·`relay_addrs`·`external_addrs`)는 CLI·진단용입니다. 데스크톱 앱은 IP 주소를 화면에 보이지
     않습니다(onion 주소만).
 - `net.stun_servers() → StunServers` (read) — `{servers: string[], default: bool}`. 직접 연결로 나가는 경로(P2P 전용 채널·신뢰

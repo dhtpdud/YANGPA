@@ -22,6 +22,12 @@ describe('마크다운: 글 조각(예전 tokenize와 같음)', () => {
     expect(n[2]).toEqual({ t: 'url', href: 'https://example.com/a?b=1' });
   });
 
+  it('주소 안의 짝 맞은 괄호는 링크에 남고, 감싼 괄호는 뺀다', () => {
+    expect(inline('https://en.wikipedia.org/wiki/Tor_(network)')).toEqual([{ t: 'url', href: 'https://en.wikipedia.org/wiki/Tor_(network)' }]);
+    expect(inline('(https://w.org/A_(b)).')).toEqual([txt('('), { t: 'url', href: 'https://w.org/A_(b)' }, txt(').')]);
+    expect(inline('(https://x.org/p)')).toEqual([txt('('), { t: 'url', href: 'https://x.org/p' }, txt(')')]);
+  });
+
   it('@everyone·@here는 낱말 경계에서만 모두 멘션이 된다(데몬 broadcast_mention과 같음)', () => {
     expect(inline('@everyone 공지 (@here)')).toEqual([{ t: 'everyone', v: 'everyone' }, txt(' 공지 ('), { t: 'everyone', v: 'here' }, txt(')')]);
     for (const no of ['a@everyone', '@everyones', '@here_', '\\@here', '`@here`', '@Everyone']) {

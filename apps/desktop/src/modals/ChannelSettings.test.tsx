@@ -203,16 +203,16 @@ async function choose(select: HTMLSelectElement, value: string) {
 }
 
 describe('채널 권한 탭', () => {
-  it('비공개 스위치와 역할 칩은 @everyone 채널 보기 거부·역할 허용과 같은 목록이고, overwrites로 만든다', async () => {
+  it('비공개 스위치와 역할 칩은 @everyone 채널 열람 거부·역할 허용과 같은 목록이고, overwrites로 만든다', async () => {
     const call = permSetup();
     const { el } = await render(<ChannelSettingsModal space={SPACE} onClose={() => undefined} />);
     await typeName(el, '비밀');
     await tab(el, '권한');
     await click(el.querySelector<HTMLButtonElement>('button[aria-label="비공개"]')!);
-    expect(tri(el, '채널 보기 거부').getAttribute('aria-checked')).toBe('true');
+    expect(tri(el, '채널 열람 거부').getAttribute('aria-checked')).toBe('true');
     await click([...el.querySelectorAll<HTMLButtonElement>('.chip')].find((b) => b.textContent === '스태프')!);
     await target(el, '스태프');
-    expect(tri(el, '채널 보기 허용').getAttribute('aria-checked')).toBe('true');
+    expect(tri(el, '채널 열람 허용').getAttribute('aria-checked')).toBe('true');
     await click(button(el, '만들기'));
     const params = call.mock.calls.find(([m]) => m === 'channel.create')![1] as Record<string, unknown>;
     expect(params.overwrites).toEqual([DENY_VIEW, ALLOW_R1]);

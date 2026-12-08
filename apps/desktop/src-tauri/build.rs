@@ -91,6 +91,7 @@ fn main() {
         "update_install",
         "file_import",
         "file_export",
+        "file_discard",
         "file_release",
         "call_active",
         "app_minimize",

@@ -430,10 +430,14 @@ impl YangpaMcp {
         pick(input, "공간", &items).map_err(ToolError::Input)
     }
 
+    /// 열람할 수 있는 채널만(표시만 되는 잠긴 채널은 읽거나 쓸 수 없어 에이전트에게 내주지 않음).
     async fn channels_of(&self, space: SpaceId) -> Result<Vec<ChannelView>, ToolError> {
-        self.daemon
+        let mut list = self
+            .daemon
             .request::<m::ChannelList>(SpaceParams { space })
-            .await
+            .await?;
+        list.retain(|c| !c.locked);
+        Ok(list)
     }
 
     fn channel_items(list: &[ChannelView]) -> Vec<(ChannelId, Vec<String>)> {
@@ -1981,6 +1985,7 @@ mod tests {
                         volatile_full: false,
                         has_new: false,
                         history_syncing: false,
+                        locked: false,
                     };
                     to_v(vec![
                         view(NOTICE, ChannelSettings::text("공지")),

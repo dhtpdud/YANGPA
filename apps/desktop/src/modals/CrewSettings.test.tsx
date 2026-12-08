@@ -122,7 +122,7 @@ describe('역할 표시 설정', () => {
     await click(button(el, '모든 멤버'));
     await click(button(el, '되돌리기'));
     expect(button(el, '고른 역할만').className).toContain('active');
-    await click(sw(el, '채널 보기')!);
+    await click(sw(el, '채널 열람')!);
     await save(el);
     const params = call.mock.calls.find(([m]) => m === 'role.update')![1] as Record<string, unknown>;
     expect(params).not.toHaveProperty('visible_to');
@@ -206,8 +206,49 @@ describe('권한 템플릿', () => {
     await pick(el, '스태프');
     await click(sw(el, '템플릿 불러오기: 채널용')!);
     expect(sw(el, '말하기')!.getAttribute('aria-checked')).toBe('true');
-    expect(sw(el, '채널 보기')!.getAttribute('aria-checked')).toBe('false');
+    expect(sw(el, '채널 열람')!.getAttribute('aria-checked')).toBe('false');
     expect(sw(el, '화면공유')!.getAttribute('aria-checked')).toBe('false');
+  });
+});
+
+describe('역할 순위 옮기기', () => {
+  const rowOf = (el: HTMLElement, id: string) => el.querySelector<HTMLElement>(`[data-role="${id}"]`)!;
+  const pointer = (target: EventTarget, type: string, clientY: number) =>
+    act(async () => {
+      target.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, clientX: 0, clientY, pointerId: 1 }));
+    });
+
+  it('역할 줄을 끌어 다른 역할 위에 놓으면 바뀐 rank만 보낸다', async () => {
+    const { call } = setup();
+    const { el } = await render(<CrewSettingsModal space={SPACE} tab="roles" onClose={() => undefined} />);
+    // 내 역할(운영진장)과 @everyone은 끌 수 없습니다.
+    expect(rowOf(el, 'top').className).not.toContain('draggable');
+    expect(rowOf(el, EVERYONE_ROLE).className).not.toContain('draggable');
+    // happy-dom은 배치를 하지 않으므로 포인터 아래 줄을 정해 줍니다(줄 높이 0이라 위로 움직이면 '앞').
+    const from = vi.spyOn(document, 'elementFromPoint').mockReturnValue(rowOf(el, 'r1'));
+    await pointer(rowOf(el, 'r2'), 'pointerdown', 0);
+    await pointer(window, 'pointermove', -10);
+    expect(rowOf(el, 'r1').className).toContain('drop-before');
+    expect(rowOf(el, 'r2').className).toContain('drag-src');
+    await pointer(window, 'pointerup', -10);
+    from.mockRestore();
+    const updates = call.mock.calls.filter(([m]) => m === 'role.update').map(([, p]) => p);
+    expect(updates).toEqual([{ space: SPACE, role: 'r2', rank: 6 }]);
+  });
+
+  it('내 역할 곁에는 놓을 수 없고, 화살표도 같은 계산으로 옮긴다', async () => {
+    const { call } = setup();
+    const { el } = await render(<CrewSettingsModal space={SPACE} tab="roles" onClose={() => undefined} />);
+    const from = vi.spyOn(document, 'elementFromPoint').mockReturnValue(rowOf(el, 'top'));
+    await pointer(rowOf(el, 'r1'), 'pointerdown', 0);
+    await pointer(window, 'pointermove', -10);
+    expect(rowOf(el, 'top').className).not.toContain('drop-');
+    await pointer(window, 'pointerup', -10);
+    from.mockRestore();
+    expect(call).not.toHaveBeenCalledWith('role.update', expect.anything());
+    await click(rowOf(el, 'r1').querySelector<HTMLButtonElement>('button[title="아래로"]')!);
+    // 스태프(5)를 손님(1) 아래로: 손님이 6으로 올라갑니다.
+    expect(call.mock.calls.filter(([m]) => m === 'role.update').map(([, p]) => p)).toEqual([{ space: SPACE, role: 'r2', rank: 6 }]);
   });
 });
 

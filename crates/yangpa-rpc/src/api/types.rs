@@ -292,6 +292,10 @@ pub struct ChannelView {
     /// 새로 볼 수 있게 된 채널에 들어가 미뤄 둔 지난 기록을 받는 중(protocol.md "따라잡기").
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub history_syncing: bool,
+    /// 열람 권한(`view_channel`)은 없고 표시 권한(`show_channel`)만 있어 목록에만 보이는 채널. 내용·참가자·안 읽음은
+    /// 비어 있습니다.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
 }
 
 /// 내 AI API 프로필(`ai.profiles`). 키는 돌려주지 않고 저장했는지만 알립니다.
@@ -1149,6 +1153,12 @@ pub struct DiagMetrics {
     #[serde(default)]
     pub queues: BTreeMap<String, u64>,
     pub events_per_sec: f64,
+    /// 이 실행에서 자세한 로그(`diag.log_verbose`)를 켤 수 있는지.
+    #[serde(default)]
+    pub log_verbose_available: bool,
+    /// 자세한 로그가 켜져 있으면 저절로 꺼지는 시각.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_verbose_until: Option<Timestamp>,
 }
 
 /// 블롭 상태. 매니페스트를 아직 받지 못했으면 `total_chunks`가 0입니다.
@@ -1584,6 +1594,7 @@ mod tests {
             volatile_full: false,
             has_new: false,
             history_syncing: false,
+            locked: false,
         };
         let mut v = serde_json::to_value(&c).unwrap();
         assert_eq!(v["settings"]["kind"], "forum");

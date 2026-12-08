@@ -1,5 +1,5 @@
 // 채널·카테고리 권한(디스코드식): 대상(@everyone·역할·멤버)마다 권한을 거부·기본·허용으로 덮어씁니다.
-// 비공개 스위치와 역할 칩은 같은 덮어쓰기 목록을 보는 창입니다(@everyone 채널 보기 거부 + 역할 채널 보기 허용).
+// 비공개 스위치와 역할 칩은 같은 덮어쓰기 목록을 보는 창입니다(@everyone 채널 열람 거부 + 역할 채널 열람 허용).
 // 권한 템플릿은 고른 대상 하나에만 씁니다(허용·거부, 이 채널 종류에서 보이는 권한만).
 
 import { Check, Lock, Slash, Trash2, User, X } from 'lucide-react';
@@ -91,7 +91,7 @@ export function ChannelPermsEditor({
         }
         hint={
           priv && chosen.length === 0
-            ? t('역할을 고르지 않으면 관리자와 채널 보기를 허용한 멤버만 봅니다.')
+            ? t('역할을 고르지 않으면 관리자와 채널 열람을 허용한 멤버만 봅니다.')
             : (category
                 ? priv
                   ? t('고른 역할(과 관리자)만 이 카테고리를 봅니다.')
@@ -100,7 +100,7 @@ export function ChannelPermsEditor({
                   ? t('고른 역할(과 관리자)만 이 채널을 봅니다.')
                   : t('켜면 고른 역할(과 관리자)만 이 채널을 봅니다.')) +
               ' ' +
-              t('아래 @everyone의 ‘채널 보기’ 거부와 같은 설정입니다.')
+              t('아래 @everyone의 ‘채널 열람’ 거부와 같은 설정입니다.')
         }
       >
         <Toggle checked={priv} disabled={!canView} onChange={(v) => onChange(setPrivate(overwrites, v))} label={t('비공개')} />
@@ -229,7 +229,7 @@ export function ChannelPermsEditor({
       </div>
       <span className="field-hint">
         {t(
-          '거부(✕)·기본(／)·허용(✓). @everyone → 역할(역할끼리 겹치면 허용이 이김) → 멤버 순으로 적용합니다. 채널 보기를 거부하면 다른 권한도 없고, 관리자는 늘 모든 권한을 가집니다. 내게 없는 권한은 바꿀 수 없습니다.',
+          '거부(✕)·기본(／)·허용(✓). @everyone → 역할(역할끼리 겹치면 허용이 이김) → 멤버 순으로 적용합니다. 채널 열람을 거부하면 다른 권한도 없고(채널 표시가 있으면 목록에는 잠긴 채로 보임), 관리자는 늘 모든 권한을 가집니다. 내게 없는 권한은 바꿀 수 없습니다.',
         )}
       </span>
     </>

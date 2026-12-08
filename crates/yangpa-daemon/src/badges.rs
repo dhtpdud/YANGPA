@@ -15,6 +15,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
+use yangpa_net::PeerIdShort;
 
 use parking_lot::Mutex;
 use tracing::debug;
@@ -372,8 +373,8 @@ fn send(node: &Arc<Node>, peer: PeerId, msg: BadgeMsg) {
         match crate::identity::request_after_auth(&node, peer, req).await {
             Ok(YpResponse::Ok) => {}
             // 옛 빌드는 이 요청을 모릅니다.
-            Ok(_) => debug!(peer = %peer, "뱃지를 받지 않음"),
-            Err(e) => debug!(peer = %peer, error = %e, "뱃지 보내기 실패"),
+            Ok(_) => debug!(peer = %peer.short(), "뱃지를 받지 않음"),
+            Err(e) => debug!(peer = %peer.short(), error = %e, "뱃지 보내기 실패"),
         }
     });
 }

@@ -182,6 +182,8 @@ pub(crate) fn metrics(node: &Node) -> DiagMetrics {
         cpu_percent,
         queues,
         events_per_sec: eps,
+        log_verbose_available: crate::logfile::LEVEL.available(),
+        log_verbose_until: crate::logfile::LEVEL.until(),
     }
 }
 

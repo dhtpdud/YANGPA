@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
+use yangpa_net::PeerIdShort;
 
 use base64::Engine;
 use futures::StreamExt;
@@ -1226,7 +1227,7 @@ async fn swarm(node: &Arc<Node>, key: ChanKey, blob: BlobId, manifest: &BlobMani
                         ChunkOutcome::Accepted { .. } => true,
                         ChunkOutcome::BadChunk { .. } => {
                             blobs::penalize(node, peer, Penalty::BadData);
-                            debug!(blob = %blob.short(), %peer, index = i, "검증 실패 조각: 다른 참가자에게 다시 받음");
+                            debug!(blob = %blob.short(), peer = %peer.short(), index = i, "검증 실패 조각: 다른 참가자에게 다시 받음");
                             false
                         }
                         // 시간 초과로 버린 요청의 늦은 답: 검증됐으면 그대로 씁니다.

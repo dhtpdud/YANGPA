@@ -12,6 +12,7 @@ import {
   type MemberView,
   type OverwriteTarget,
   type PermissionOverwrite,
+  type Role,
   type RoleDisplay,
   type RoleId,
   type RoleUpdateParams,
@@ -22,7 +23,7 @@ import { t } from '../i18n';
 
 /** 권한 화면의 묶음(역할 편집·채널 권한이 같은 순서로 씁니다). */
 export const PERM_GROUPS: Array<[string, string[]]> = [
-  [t('일반'), ['view_channel', 'create_invite']],
+  [t('일반'), ['show_channel', 'view_channel', 'create_invite']],
   [t('텍스트'), ['send_messages', 'read_history', 'add_reactions', 'attach_files', 'embed_links', 'use_external_emoji', 'create_posts', 'mention_many', 'use_ai_translate']],
   [t('통화'), ['connect_voice', 'speak', 'stream']],
   // 크루 단위 권한이라 채널 덮어쓰기에는 나오지 않습니다(channelPermGroups가 거름).
@@ -208,7 +209,7 @@ export function targetKey(t: OverwriteTarget): string {
 
 /** 채널 종류별로 덮어쓸 권한을 묶음별로. 카테고리는 안의 채널에 맞출 수 있게 모든 종류의 권한을 보입니다. */
 export function channelPermGroups(kind: ChannelKind): Array<[string, string[]]> {
-  const set = new Set([VIEW, 'manage_channels']);
+  const set = new Set(['show_channel', VIEW, 'manage_channels']);
   const text = kind === 'text' || kind === 'forum' || kind === 'category';
   if (text) TEXT_PERMS.forEach((p) => set.add(p));
   if (kind === 'forum' || kind === 'category') set.add('create_posts');
@@ -318,6 +319,33 @@ export function hasChannelPerm(space: SpaceView | undefined, channel: ChannelVie
     return on;
   };
   return has(VIEW) && has(perm);
+}
+
+/**
+ * 이 채널을 열람할 수 있는 역할(@everyone 제외, 내게 보이는 역할만, 높은 순). 역할마다 '@everyone + 그 역할'만 가진
+ * 멤버로 hasChannelPerm과 같은 규칙을 셉니다(관리자 역할 포함, 멤버 덮어쓰기는 보지 않음).
+ */
+export function viewableRoles(view: SpaceView, channel: ChannelView): Role[] {
+  const bit = BIT.get(VIEW)!;
+  const admin = BIT.get('administrator')!;
+  const list = channel.settings.overwrites ?? [];
+  const everyoneRole = view.roles.find((r) => r.id === EVERYONE_ROLE);
+  const everyone = list.find((o) => sameTarget(o.target, EVERYONE_TARGET));
+  // 2^53을 넘는 권한 값(소유자 역할의 '전부' 등)은 정밀도를 잃으므로 모든 권한으로 봅니다.
+  const has = (v: number | undefined, b: number) => v !== undefined && (v > Number.MAX_SAFE_INTEGER || hasBit(v, b));
+  return view.roles
+    .filter((r) => {
+      if (r.id === EVERYONE_ROLE) return false;
+      if (has(r.permissions, admin)) return true;
+      let on = has(r.permissions, bit) || has(everyoneRole?.permissions, bit);
+      if (everyone && hasBit(everyone.deny, bit)) on = false;
+      if (everyone && hasBit(everyone.allow, bit)) on = true;
+      const mine = list.find((o) => sameTarget(o.target, { type: 'role', id: r.id }));
+      if (mine && hasBit(mine.deny, bit)) on = false;
+      if (mine && hasBit(mine.allow, bit)) on = true;
+      return on;
+    })
+    .sort((a, b) => b.rank - a.rank);
 }
 
 /** 비공개: @everyone의 채널 보기가 거부됨. */

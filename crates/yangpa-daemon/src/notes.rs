@@ -8,9 +8,11 @@
 //! - 내 다른 기기와 인증되면(`identity::on_authenticated`): 내 메모 전부를 묶음 상한(4MiB·4096개) 안의 여러 묶음으로
 //!   나눠 차례로 보내고(마지막 묶음에 `full`), 상대는 받은 뒤 자기 메모 전부를 같은 방식으로 보내 줍니다. 잘라 버리는
 //!   메모는 없습니다.
+//! - 묶음이 일시 거절되면(시간 초과·바쁨·처리 마감·인증 직후 경합) 상대가 인증된 그 기기인 동안 잠시 뒤 다시 보냅니다.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tracing::debug;
@@ -34,6 +36,9 @@ const MAX_PAYLOAD: usize = 4 * 1024 * 1024;
 const MAX_ITEMS: usize = 4096;
 /// 묶음 크기 어림에 메모마다 더하는 몫(사용자 ID·시각·직렬화).
 const ITEM_OVERHEAD: usize = 64;
+/// 일시 거절된 묶음을 다시 보내는 횟수와 첫 기다림(두 배씩 늘어 모두 31초).
+const RESEND_TRIES: u32 = 5;
+const RESEND_FIRST_WAIT: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 struct Meta {
@@ -252,7 +257,36 @@ fn open_payload(node: &Node, from: &DeviceId, sealed: &[u8]) -> Result<NotesPayl
     postcard::from_bytes(&plain).map_err(|_| Error::invalid("메모 묶음 형식"))
 }
 
+/// 묶음 하나를 보냅니다. 일시 거절(`Error::Network`)이면 상대가 아직 인증된 그 기기인 동안 다시 보냅니다: 묶음 하나가
+/// 빠지면 그 메모들은 다음 인증 때까지 가지 않습니다(받는 쪽이 과부하로 처리 마감을 넘기는 것처럼).
 async fn send(
+    node: &Arc<Node>,
+    peer: PeerId,
+    device: DeviceId,
+    payload: &NotesPayload,
+) -> Result<()> {
+    let mut wait = RESEND_FIRST_WAIT;
+    let mut tries = 0;
+    loop {
+        match send_once(node, peer, device, payload).await {
+            Err(Error::Network(e))
+                if tries < RESEND_TRIES
+                    && node
+                        .peers
+                        .identity_of(&peer)
+                        .is_some_and(|(_, d)| d == device) =>
+            {
+                debug!(error = %e, "메모 묶음 다시 보냄");
+                tokio::time::sleep(wait).await;
+                wait *= 2;
+                tries += 1;
+            }
+            r => return r,
+        }
+    }
+}
+
+async fn send_once(
     node: &Arc<Node>,
     peer: PeerId,
     device: DeviceId,
@@ -269,6 +303,12 @@ async fn send(
             }
             Ok(())
         }
+        // 처리 마감을 넘김·바쁨·내 `Auth` 답을 아직 처리하지 못함: 다시 보내면 됩니다.
+        YpResponse::Busy { .. } => Err(Error::Network("메모 받는 쪽이 바쁨".into())),
+        YpResponse::Error {
+            code: code @ (WireErrorCode::Internal | WireErrorCode::Unauthenticated),
+            ..
+        } => Err(Error::Network(format!("메모 일시 거절: {code:?}"))),
         YpResponse::Error { code, .. } => Err(Error::forbidden(format!("메모 거절: {code:?}"))),
         _ => Err(Error::internal("메모 응답이 아님")),
     }

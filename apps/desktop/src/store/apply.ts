@@ -30,7 +30,7 @@ import type {
 import { supporterErrorText } from '../supporter/supporter';
 import { subroleResultText, subroleToastKind } from '../supporter/subrole';
 import { isMine, participantUsers } from '../lib/anon';
-import { isP2pLocked } from '../lib/channel';
+import { isLocked } from '../lib/channel';
 import { t } from '../i18n';
 import { emojiPlain } from '../lib/emoji';
 import { compareMsg, upsertSorted } from '../lib/rows';
@@ -248,7 +248,7 @@ export function applyBatch(s: ApplyState, batch: Notification[]): { patch: Parti
         // 익명 글은 글쓴이가 가려져 있어 내 글인지는 `mine`으로만 압니다.
         if (!isMine(n.message, s.me)) {
           // 잠긴 P2P 전용 채널은 열어 두어도 내용을 보이지 않으므로 읽음으로 치지 않습니다.
-          const locked = isP2pLocked((views ?? s.views)[n.space]?.channels.find((c) => c.channel === n.channel));
+          const locked = isLocked((views ?? s.views)[n.space]?.channels.find((c) => c.channel === n.channel));
           // 글타래 답글·포럼 글도 그 채널을 보고 있으면 읽은 것으로 칩니다(안 읽음 수는 채널 단위).
           const viewing = s.active === chKey(n.space, n.channel) && s.focused && !locked;
           if (viewing) {

@@ -256,11 +256,23 @@ async fn daemon_main() -> ExitCode {
         if let Ok(dir) = dir {
             let _ = w.open(&yangpa_daemon::logfile::default_path(&dir));
         }
-        tracing_subscriber::fmt()
+        let builder = tracing_subscriber::fmt()
             .with_env_filter(filter)
             .with_ansi(false)
             .with_writer(w)
-            .init();
+            .with_filter_reloading();
+        // 설정 › 진단의 자세한 로그(`diag.log_verbose`)가 이 구독자의 수준을 바꿉니다. 끄면 처음 수준으로 돌아갑니다.
+        let handle = builder.reload_handle();
+        yangpa_daemon::logfile::LEVEL.install(move |verbose| {
+            let f = if verbose {
+                yangpa_daemon::logfile::VERBOSE_FILTER
+            } else {
+                &level
+            };
+            let f = EnvFilter::try_new(f).unwrap_or_else(|_| EnvFilter::new("info"));
+            handle.reload(f).map_err(|e| e.to_string())
+        });
+        builder.init();
     } else if !init_logging(&args, filter) {
         return ExitCode::FAILURE;
     }

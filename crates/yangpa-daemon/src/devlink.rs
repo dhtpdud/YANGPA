@@ -13,6 +13,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+use yangpa_net::PeerIdShort;
 
 use futures::future::Either;
 use parking_lot::Mutex;
@@ -622,11 +623,13 @@ async fn first_auth(node: &Arc<Node>, peer: PeerId, contact: &ContactInfo) {
                 Ok(Ok(found)) => match peers::ensure_auth(node, found).await {
                     Ok(_) => return sync_service::catch_up_peer(node, found),
                     Err(e) => {
-                        tracing::debug!(peer = %found, error = %e, "연결된 기기의 첫 인증 실패")
+                        tracing::debug!(peer = %found.short(), error = %e, "연결된 기기의 첫 인증 실패")
                     }
                 },
-                Ok(Err(e)) => tracing::debug!(peer = %peer, error = %e, "연결된 기기에 닿지 못함"),
-                Err(_) => tracing::debug!(peer = %peer, "연결된 기기에 닿는 시간 초과"),
+                Ok(Err(e)) => {
+                    tracing::debug!(peer = %peer.short(), error = %e, "연결된 기기에 닿지 못함")
+                }
+                Err(_) => tracing::debug!(peer = %peer.short(), "연결된 기기에 닿는 시간 초과"),
             }
             if tries >= FIRST_AUTH_QUICK {
                 tokio::time::sleep(FIRST_AUTH_EVERY.saturating_sub(started.elapsed())).await;

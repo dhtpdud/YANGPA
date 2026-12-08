@@ -80,7 +80,8 @@ export function CommitNote({ space }: { space: SpaceView }) {
 function ChannelMenu({ space, c, anchor, onClose }: { space: SpaceView; c: ChannelView; anchor: DOMRect; onClose: () => void }) {
   const openModal = useStore((s) => s.openModal);
   const markRead = useStore((s) => s.markRead);
-  const canManage = hasPerm(space, 'manage_channels');
+  // 열람할 수 없는 채널은 그 채널의 관리 권한도 없습니다(데몬 channel_permissions).
+  const canManage = hasPerm(space, 'manage_channels') && !c.locked;
   const crew = space.kind === 'crew';
   const volatile = c.settings.security === 'volatile';
   // 통화 채널은 통화 미디어를 세지 않고 카테고리는 내용이 없어 속도 제한을 걸 것이 없습니다.
@@ -159,7 +160,7 @@ export function ChannelRow({ space, c, active, drag }: { space: SpaceView; c: Ch
     <>
       <div
         data-ch={c.channel}
-        className={cx('ch-row', active && 'active', unread && 'unread', muted && 'muted', volatile && 'volatile', drag?.className)}
+        className={cx('ch-row', active && 'active', unread && 'unread', muted && 'muted', c.locked && 'locked', volatile && 'volatile', drag?.className)}
         onPointerDown={drag?.start}
         onContextMenu={(e) => {
           e.preventDefault();
@@ -446,7 +447,7 @@ export function ChannelSidebar({ space }: { space: SpaceView }) {
     const isCollapsed = !!collapsed[cat.channel];
     return (
       <div key={cat.channel} data-cat={cat.channel} className={cx('sb-cat', canManage && dnd.className(cat.channel))}>
-        <div className="cat-head" onPointerDown={canManage ? dnd.start(cat) : undefined}>
+        <div className={cx('cat-head', cat.locked && 'locked')} onPointerDown={canManage ? dnd.start(cat) : undefined}>
           <button type="button" className="cat-btn" onClick={() => setCollapsed({ ...collapsed, [cat.channel]: !isCollapsed })}>
             {isCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
             <span>
@@ -455,9 +456,11 @@ export function ChannelSidebar({ space }: { space: SpaceView }) {
           </button>
           {canManage && (
             <>
-              <button type="button" className="cat-add" title={t('카테고리 설정')} onClick={() => openModal({ kind: 'channelSettings', space: space.space, channel: cat.channel })}>
-                <Settings size={13} />
-              </button>
+              {!cat.locked && (
+                <button type="button" className="cat-add" title={t('카테고리 설정')} onClick={() => openModal({ kind: 'channelSettings', space: space.space, channel: cat.channel })}>
+                  <Settings size={13} />
+                </button>
+              )}
               <button type="button" className="cat-add" title={t('채널 만들기')} onClick={() => openModal({ kind: 'channelCreate', space: space.space, parent: cat.channel })}>
                 <Plus size={15} />
               </button>

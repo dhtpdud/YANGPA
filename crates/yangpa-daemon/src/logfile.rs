@@ -8,9 +8,11 @@
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use parking_lot::Mutex;
+use yangpa_core::Timestamp;
 
 /// 기본 로그 파일의 수준: 이 저장소의 크레이트만 경고 이상. 다른 라이브러리(libp2p·Arti 등)의 경고는 주소가 실릴 수
 /// 있어 파일에 남기지 않습니다.
@@ -19,8 +21,82 @@ pub const DEFAULT_FILTER: &str = concat!(
     "yangpa_rpc=warn,yangpa_sfu=warn,yangpa_store=warn,yangpa_sync=warn,yangpa_zl=warn",
 );
 
+/// 자세한 로그(`diag.log_verbose`)의 수준: 이 저장소 크레이트만 debug. 다른 라이브러리는 켜도 그대로 끕니다.
+pub const VERBOSE_FILTER: &str = concat!(
+    "off,yangpa_core=debug,yangpa_crypto=debug,yangpa_daemon=debug,yangpa_net=debug,",
+    "yangpa_rpc=debug,yangpa_sfu=debug,yangpa_store=debug,yangpa_sync=debug,yangpa_zl=debug",
+);
+
+/// 자세한 로그를 켜 두는 시간. 끄기를 잊어도 기본 수준으로 돌아옵니다.
+pub const VERBOSE_FOR: Duration = Duration::from_secs(60 * 60);
+
 /// 파일 하나의 크기 상한.
 pub const MAX_BYTES: u64 = 4 * 1024 * 1024;
+
+type Apply = Box<dyn Fn(bool) -> Result<(), String> + Send + Sync>;
+
+/// 로그 수준 스위치. 구독자는 프로세스에 하나라 [`LEVEL`] 하나를 씁니다. 구독자를 세운 쪽(앱이 띄운 yangpad, Android
+/// 앱)이 [`LevelSwitch::install`]로 바꾸는 방법을 알려야 켤 수 있습니다.
+pub struct LevelSwitch {
+    apply: OnceLock<Apply>,
+    until: std::sync::Mutex<Option<Timestamp>>,
+}
+
+/// 이 프로세스의 로그 수준 스위치.
+pub static LEVEL: LevelSwitch = LevelSwitch::new();
+
+impl LevelSwitch {
+    pub const fn new() -> LevelSwitch {
+        LevelSwitch {
+            apply: OnceLock::new(),
+            until: std::sync::Mutex::new(None),
+        }
+    }
+
+    /// `apply(true)`는 자세한 수준, `apply(false)`는 원래 수준으로 바꿉니다. 처음 한 번만 받습니다.
+    pub fn install(&self, apply: impl Fn(bool) -> Result<(), String> + Send + Sync + 'static) {
+        let _ = self.apply.set(Box::new(apply));
+    }
+
+    /// 이 실행에서 켤 수 있는지(직접 띄운 yangpad는 `--log`로 정합니다).
+    pub fn available(&self) -> bool {
+        self.apply.get().is_some()
+    }
+
+    /// 켜져 있으면 저절로 꺼지는 시각.
+    pub fn until(&self) -> Option<Timestamp> {
+        *self.until.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 켜면 꺼질 시각(`now` + [`VERBOSE_FOR`])을, 끄면 `None`을 돌려줍니다. 다시 켜면 시간이 새로 시작합니다.
+    pub fn set(&self, on: bool, now: Timestamp) -> Result<Option<Timestamp>, String> {
+        let apply = self.apply.get().ok_or("수준을 바꿀 수 없는 실행")?;
+        let mut until = self.until.lock().unwrap_or_else(|e| e.into_inner());
+        // 끈 뒤에는 info가 남지 않으므로, 끄는 줄은 바꾸기 전에 남깁니다.
+        if !on && until.is_some() {
+            tracing::info!("자세한 로그를 끔");
+        }
+        apply(on)?;
+        *until = on.then(|| now.saturating_add(VERBOSE_FOR));
+        if on {
+            tracing::info!(minutes = VERBOSE_FOR.as_secs() / 60, "자세한 로그를 켬");
+        }
+        Ok(*until)
+    }
+
+    /// 시간 제한: `until`에 꺼지도록 켠 것이 그대로면 끕니다. 그 사이 다시 켜거나 껐으면 둡니다.
+    pub fn expire(&self, until: Timestamp) {
+        if self.until() == Some(until) {
+            let _ = self.set(false, Timestamp::now());
+        }
+    }
+}
+
+impl Default for LevelSwitch {
+    fn default() -> Self {
+        LevelSwitch::new()
+    }
+}
 
 /// 데이터 폴더의 기본 로그 파일 경로.
 pub fn default_path(data_dir: &Path) -> PathBuf {
@@ -47,9 +123,12 @@ pub fn remove(data_dir: &Path) {
 /// 지웁니다. 데몬이 쓰는 중인 파일도 읽을 수 있습니다(윈도 std도 공유 모드로 엶).
 pub fn export(data_dir: &Path, dest: &Path) -> io::Result<bool> {
     let path = default_path(data_dir);
+    // 데몬은 시작할 때 빈 파일을 먼저 만들어 두므로, 경고가 한 줄도 없던 기기에서도 파일은 있습니다. 빈 파일은 없는 것으로
+    // 봐야 빈 내보내기 대신 "남은 로그가 없습니다"를 알립니다.
     let sources: Vec<File> = [rotated(&path), path]
         .iter()
         .filter_map(|p| File::open(p).ok())
+        .filter(|f| f.metadata().is_ok_and(|m| m.len() > 0))
         .collect();
     if sources.is_empty() {
         return Ok(false);
@@ -177,8 +256,79 @@ mod tests {
 
     #[test]
     fn default_filter_is_valid() {
-        assert!(!DEFAULT_FILTER.contains(char::is_whitespace));
-        assert!(tracing_subscriber::EnvFilter::try_new(DEFAULT_FILTER).is_ok());
+        for f in [DEFAULT_FILTER, VERBOSE_FILTER] {
+            assert!(!f.contains(char::is_whitespace));
+            assert!(tracing_subscriber::EnvFilter::try_new(f).is_ok());
+        }
+        // 자세한 수준도 같은 크레이트만 켭니다(다른 라이브러리의 주소가 실리지 않게).
+        assert_eq!(
+            DEFAULT_FILTER.replace("=warn", ""),
+            VERBOSE_FILTER.replace("=debug", "")
+        );
+    }
+
+    #[test]
+    fn level_switch_turns_on_for_a_while_and_expires_only_its_own_turn() {
+        let s = LevelSwitch::new();
+        assert!(!s.available());
+        assert!(
+            s.set(true, Timestamp(0)).is_err(),
+            "구독자가 알리지 않으면 못 켬"
+        );
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let c = calls.clone();
+        s.install(move |v| {
+            c.lock().push(v);
+            Ok(())
+        });
+        assert!(s.available());
+        let first = s.set(true, Timestamp(1_000)).expect("켜기").expect("시각");
+        assert_eq!(first, Timestamp(1_000).saturating_add(VERBOSE_FOR));
+        // 다시 켜면 시간이 새로 시작하고, 앞서 켠 것의 시간 제한은 아무것도 끄지 않습니다.
+        let second = s.set(true, Timestamp(2_000)).expect("켜기").expect("시각");
+        s.expire(first);
+        assert_eq!(s.until(), Some(second));
+        s.expire(second);
+        assert_eq!(s.until(), None);
+        assert_eq!(*calls.lock(), vec![true, true, false]);
+        // 이미 꺼졌으면 시간 제한은 아무것도 하지 않습니다.
+        s.expire(second);
+        assert_eq!(calls.lock().len(), 3);
+    }
+
+    /// yangpad·Android가 세우는 것과 같은 구독자로, 켠 동안의 debug 줄만 파일에 남는지 봅니다.
+    #[test]
+    fn verbose_reload_changes_what_reaches_the_file() {
+        use tracing_subscriber::EnvFilter;
+        let dir = tempfile::tempdir().expect("임시 폴더");
+        let path = default_path(dir.path());
+        let w = LogWriter::default();
+        w.open(&path).expect("열기");
+        let builder = tracing_subscriber::fmt()
+            .with_env_filter(EnvFilter::new(DEFAULT_FILTER))
+            .with_ansi(false)
+            .with_writer(w)
+            .with_filter_reloading();
+        let handle = builder.reload_handle();
+        let s = LevelSwitch::new();
+        s.install(move |v| {
+            let f = if v { VERBOSE_FILTER } else { DEFAULT_FILTER };
+            handle.reload(EnvFilter::new(f)).map_err(|e| e.to_string())
+        });
+        tracing::subscriber::with_default(builder.finish(), || {
+            tracing::debug!("before-on");
+            s.set(true, Timestamp(0)).expect("켜기");
+            tracing::debug!("while-on");
+            s.set(false, Timestamp(0)).expect("끄기");
+            tracing::debug!("after-off");
+        });
+        let log = std::fs::read_to_string(&path).expect("로그");
+        assert!(log.contains("while-on"), "{log}");
+        assert!(
+            !log.contains("before-on") && !log.contains("after-off"),
+            "{log}"
+        );
+        assert!(log.contains("자세한 로그를 켬") && log.contains("자세한 로그를 끔"));
     }
 
     #[test]
@@ -211,8 +361,13 @@ mod tests {
         assert!(!export(dir.path(), &dest).expect("빈 폴더"));
         assert!(!dest.exists(), "남은 로그가 없으면 파일을 만들지 않음");
 
+        // 데몬이 시작할 때 만든 빈 파일만 있으면 남은 로그가 없는 것입니다(0바이트 파일을 내보내지 않음).
         let path = default_path(dir.path());
-        std::fs::create_dir_all(path.parent().expect("logs")).expect("폴더");
+        LogWriter::default().open(&path).expect("빈 파일 열기");
+        assert!(path.exists());
+        assert!(!export(dir.path(), &dest).expect("빈 파일만"));
+        assert!(!dest.exists(), "빈 로그만 있으면 파일을 만들지 않음");
+
         std::fs::write(&path, "new\n").expect("지금 파일");
         assert!(export(dir.path(), &dest).expect("지금 파일만"));
         assert_eq!(std::fs::read_to_string(&dest).expect("결과"), "new\n");

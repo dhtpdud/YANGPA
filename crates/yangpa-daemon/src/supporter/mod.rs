@@ -24,6 +24,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
+use yangpa_net::PeerIdShort;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -477,8 +478,8 @@ fn send(node: &Arc<Node>, peer: PeerId, share: SupporterShare) {
         let req = YpRequest::SupporterShare(share);
         match crate::identity::request_after_auth(&node, peer, req).await {
             Ok(YpResponse::Ok) => {}
-            Ok(_) => debug!(peer = %peer, "후원 확인 결과를 받지 않음"),
-            Err(e) => debug!(peer = %peer, error = %e, "후원 확인 결과 보내기 실패"),
+            Ok(_) => debug!(peer = %peer.short(), "후원 확인 결과를 받지 않음"),
+            Err(e) => debug!(peer = %peer.short(), error = %e, "후원 확인 결과 보내기 실패"),
         }
     });
 }

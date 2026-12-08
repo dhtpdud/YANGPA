@@ -44,9 +44,9 @@ use yangpa_rpc::api::{
     BlobCacheLimitParams, BlobFetchParams, BlobParams, BlobReadParams, ChannelCreateParams,
     CrewCreateParams, CrewUpdateParams, DeviceRevokeParams, EmojiCreateParams, Empty, IdParams,
     IdentityCreateParams, InviteCreateParams, InviteJoinStatus, LeakcheckParams, LogExportParams,
-    MemberKickParams, MemberSetRolesParams, MessageListParams, MessageSendParams, Method,
-    Notification, OptSpaceParams, ProfileGetParams, RoleCreateParams, Scope, SpaceChannelParams,
-    SpaceParams, TokenCreateParams, UrlParams, m,
+    LogVerboseParams, MemberKickParams, MemberSetRolesParams, MessageListParams, MessageSendParams,
+    Method, Notification, OptSpaceParams, PresenceMode, PresenceSetParams, ProfileGetParams,
+    RoleCreateParams, Scope, SpaceChannelParams, SpaceParams, TokenCreateParams, UrlParams, m,
 };
 use yangpa_rpc::jsonrpc::{
     ERR_CONFIRMATION_REQUIRED, ERR_CONFLICT, ERR_FORBIDDEN, ERR_INVALID_INPUT, ERR_NOT_FOUND,
@@ -881,8 +881,8 @@ async fn embeds_of(n: &TestNode, space: SpaceId, channel: ChannelId, id: EventId
         .len()
 }
 
-/// 망 설정이 블롭·정책 영역에도 따라갑니다. 예전에는 시작 옵션만 봐서, 실행 중에 켠 Tor 모드에서 링크 사이트에
-/// 직접 접속해 IP가 드러났고 대역폭도 일반 기본값이었습니다.
+/// 망 설정이 블롭·정책 영역에도 따라갑니다(예전에는 시작 옵션만 봐서 실행 중에 켠 Tor 모드의 대역폭이 일반
+/// 기본값이었음). 링크 미리보기는 Tor 모드에서도 일반 망으로 조회합니다(2026-12-08 결정, decisions.md).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn runtime_network_settings_reach_sharing_policy() {
     let cl = Cluster::new();
@@ -902,19 +902,19 @@ async fn runtime_network_settings_reach_sharing_policy() {
     assert_eq!(seed.upload_limit_bps, Some(10 * 1024 * 1024));
     assert_eq!(peer.download_limit_bps, Some(10 * 1024 * 1024));
 
-    // Tor로 다시 띄우면 직접 조회하지 않고, 저장된 설정이 없으면 Tor 기본값입니다(대역폭은 같고 동시 전송만 줄임).
+    // Tor로 다시 띄워도 미리보기는 일반 망으로 조회하고, 저장된 설정이 없으면 Tor 기본값입니다(대역폭은 같고 동시
+    // 전송만 줄임).
     t.restart_with(preview_anywhere_tor).await;
     eventually("onion 주소", || async {
         t.ok::<m::NetStatusGet>(Empty).await.onion_addr.map(|_| ())
     })
     .await;
     let before = hits.load(Ordering::SeqCst);
-    let hidden = t.send(crew, general, &format!("Tor {link}")).await;
-    assert_eq!(embeds_of(&t, crew, general, hidden).await, 0);
-    assert_eq!(
-        hits.load(Ordering::SeqCst),
-        before,
-        "Tor 모드에서 링크 사이트에 직접 접속함"
+    let direct = t.send(crew, general, &format!("Tor {link}")).await;
+    assert_eq!(embeds_of(&t, crew, general, direct).await, 1);
+    assert!(
+        hits.load(Ordering::SeqCst) > before,
+        "Tor 모드 미리보기가 일반 망으로 조회하지 않음"
     );
     let seed = t.ok::<m::SeedGet>(OptSpaceParams { space: None }).await;
     let peer = t.ok::<m::PeerGet>(OptSpaceParams { space: None }).await;
@@ -924,6 +924,27 @@ async fn runtime_network_settings_reach_sharing_policy() {
     assert_eq!(peer.auto_download_max_bytes, 2 * 1024 * 1024);
     // 블롭은 하나씩, 조각 요청은 피어당 셋까지 겹쳐 Tor 왕복을 겹칩니다.
     assert_eq!(testkit::tor_download_limits(&t.node), Some((1, 3, 4)));
+
+    // 오프라인 모드로 다시 뜨면 일반 망으로도 조회하지 않습니다(예전 Tor 경로는 망이 없어 저절로 실패했음).
+    t.ok::<m::PresenceSet>(PresenceSetParams {
+        mode: Some(PresenceMode::Offline),
+        ..Default::default()
+    })
+    .await;
+    eventually("t가 멈춤", || async {
+        t.node.is_shutting_down().then_some(())
+    })
+    .await;
+    t.shutdown().await;
+    t.start_again().await;
+    let before = hits.load(Ordering::SeqCst);
+    let offline = t.send(crew, general, &format!("오프라인 {link}")).await;
+    assert_eq!(embeds_of(&t, crew, general, offline).await, 0);
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        before,
+        "오프라인 모드 미리보기가 사이트에 접속함"
+    );
 }
 
 // ───────────── 6. 폐기한 기기가 통화·휘발성·그룹에서 빠짐 ─────────────
@@ -1091,9 +1112,12 @@ async fn revoked_device_leaves_call_volatile_and_group() {
         !matches!(r, Ok(YpResponse::Manifest(_))),
         "폐기된 A2가 첨부 매니페스트를 받음: {r:?}"
     );
+    // 스스로 멈춘 A2는 API가 '종료 중'으로 거절하므로 API 관문 없이 저장소를 검사합니다.
     for n in [&a1, &a2, &b] {
         for mk in [&before, &after] {
-            let r = leakcheck(n, mk).await;
+            let r = testkit::leakcheck(&n.node, mk)
+                .await
+                .unwrap_or_else(|e| panic!("{} 누출 검사 실패: {e:?}", n.name));
             assert!(r.clean, "{}에 휘발성 내용이 남음: {:?}", n.name, r.findings);
         }
     }
@@ -1644,4 +1668,59 @@ async fn log_export_copies_default_log_for_owner_only() {
         ERR_OUT_OF_SCOPE
     );
     assert!(!other.exists());
+}
+
+/// 자세한 로그: 구독자가 수준을 바꾸는 방법을 알린 실행에서만 켜지고, 상태는 `diag.metrics`로 보이며 owner만 부릅니다.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn log_verbose_switches_the_subscriber_for_owner_only() {
+    let cluster = Cluster::new();
+    let a = cluster.node("a").await;
+    let on = |on| LogVerboseParams { on };
+    let level = &yangpa_daemon::logfile::LEVEL;
+
+    // 시험 구독자는 수준을 바꾸는 방법을 알리지 않았습니다(직접 띄운 yangpad와 같음).
+    let m0 = a.ok::<m::DiagMetricsGet>(Empty).await;
+    assert!(!m0.log_verbose_available);
+    assert_eq!(
+        code(a.call::<m::DiagLogVerbose>(on(true)).await),
+        ERR_INVALID_INPUT
+    );
+
+    let calls = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let c = calls.clone();
+    level.install(move |v| {
+        c.lock().push(v);
+        Ok(())
+    });
+    a.ok::<m::DiagLogVerbose>(on(true)).await;
+    let m1 = a.ok::<m::DiagMetricsGet>(Empty).await;
+    assert!(m1.log_verbose_available);
+    let until = m1.log_verbose_until.expect("꺼질 시각");
+    assert!(until > yangpa_core::Timestamp::now());
+    a.ok::<m::DiagLogVerbose>(on(false)).await;
+    assert_eq!(
+        a.ok::<m::DiagMetricsGet>(Empty).await.log_verbose_until,
+        None
+    );
+    assert_eq!(*calls.lock(), vec![true, false]);
+
+    let r = a
+        .ok::<m::TokenCreate>(TokenCreateParams {
+            name: "도구".into(),
+            scopes: vec![Scope::Read, Scope::Write, Scope::Admin],
+            spaces: vec![],
+            automation: None,
+        })
+        .await;
+    let tool = CallCtx::from_auth(
+        ApiHandler::new(a.node.clone())
+            .authenticate(r.token.expose())
+            .await
+            .expect("토큰 인증"),
+    );
+    assert_eq!(
+        code(call_as::<m::DiagLogVerbose>(&a, &tool, on(true)).await),
+        ERR_OUT_OF_SCOPE
+    );
+    assert_eq!(calls.lock().len(), 2);
 }

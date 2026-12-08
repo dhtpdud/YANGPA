@@ -23,6 +23,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use yangpa_net::PeerIdShort;
 
 use parking_lot::Mutex;
 use rand::seq::SliceRandom;
@@ -411,7 +412,7 @@ async fn lookup_uncached(node: &Arc<Node>, user: &UserId, device: &DeviceId) -> 
             addrs = node.net.find_peer(peer).await.unwrap_or_default();
         }
         if !addrs.is_empty() {
-            debug!(%peer, addrs = addrs.len(), "위치 기록으로 기기를 찾음");
+            debug!(peer = %peer.short(), addrs = addrs.len(), "위치 기록으로 기기를 찾음");
             return Some((peer, addrs));
         }
     }
@@ -467,13 +468,13 @@ async fn ask_members(node: &Arc<Node>, user: &UserId, device: &DeviceId) -> Opti
                 };
                 let addrs = peers::contact_addrs_from(&peer, &addrs);
                 if peer != node.peer_id() && !addrs.is_empty() {
-                    debug!(%peer, addrs = addrs.len(), "멤버 소개로 기기를 찾음");
+                    debug!(peer = %peer.short(), addrs = addrs.len(), "멤버 소개로 기기를 찾음");
                     remember_intros(node, [(*user, *device, peer, &addrs[..])]);
                     return Some((peer, addrs));
                 }
             }
             Ok(_) => {}
-            Err(e) => debug!(peer = %p, error = %e, "멤버 소개 요청 실패"),
+            Err(e) => debug!(peer = %p.short(), error = %e, "멤버 소개 요청 실패"),
         }
     }
     None
@@ -598,7 +599,7 @@ pub(crate) async fn ask_member_nodes(node: &Arc<Node>, space: SpaceId, peer: Pee
         Ok(YpResponse::MemberNodes(n)) => n,
         Ok(_) => return,
         Err(e) => {
-            debug!(peer = %peer, error = %e, "멤버 노드 목록 요청 실패");
+            debug!(peer = %peer.short(), error = %e, "멤버 노드 목록 요청 실패");
             return;
         }
     };

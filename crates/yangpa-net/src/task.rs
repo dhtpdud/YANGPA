@@ -3,6 +3,7 @@
 //! 데몬 쪽이 느려도 스웜이 멈추지 않게, 이벤트는 넘치면 내부 대기열에 두고 대기열도 차면 요청은 `Busy`로,
 //! gossip은 `Ignore`로 처리합니다.
 
+use crate::PeerIdShort;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -331,7 +332,7 @@ impl Task {
                 true
             }
             Err(e) => {
-                debug!(relay = %peer, error = %short_dial_error(&e), "릴레이 연결 실패");
+                debug!(relay = %peer.short(), error = %short_dial_error(&e), "릴레이 연결 실패");
                 self.relay
                     .backoff
                     .insert(peer, Instant::now() + RELAY_BACKOFF);
@@ -828,7 +829,7 @@ impl Task {
             .build();
         match self.swarm.dial(opts) {
             Ok(()) => {
-                debug!(%peer, "새 포트로 다시 연결 시도");
+                debug!(peer = %peer.short(), "새 포트로 다시 연결 시도");
                 true
             }
             Err(_) => false,
@@ -978,7 +979,7 @@ impl Task {
                     self.maintain_relays();
                 }
                 let e = map_dial_error(&error);
-                debug!(%peer, error = %short_dial_error(&error), "연결 실패");
+                debug!(peer = %peer.short(), error = %short_dial_error(&error), "연결 실패");
                 if self.swarm.is_connected(&peer) {
                     if let Some(txs) = self.pending_dials.remove(&peer) {
                         for tx in txs {
@@ -1010,7 +1011,7 @@ impl Task {
                 ..
             } => {
                 if let Some(relay_peer) = self.relay.active.remove(&listener_id) {
-                    debug!(%relay_peer, ok = reason.is_ok(), "릴레이 예약 종료");
+                    debug!(relay_peer = %relay_peer.short(), ok = reason.is_ok(), "릴레이 예약 종료");
                     self.relay
                         .backoff
                         .insert(relay_peer, Instant::now() + RELAY_BACKOFF);
@@ -1054,15 +1055,15 @@ impl Task {
                     ..
                 } => {
                     if !renewal {
-                        info!(relay = %relay_peer_id, "릴레이 예약 성립");
+                        info!(relay = %relay_peer_id.short(), "릴레이 예약 성립");
                     }
                 }
                 other => debug!(event = ?other, "릴레이 클라이언트"),
             },
             YpBehaviourEvent::RelayServer(e) => debug!(event = ?e, "릴레이 서버"),
             YpBehaviourEvent::Dcutr(e) => match e.result {
-                Ok(_) => info!(peer = %e.remote_peer_id, "홀펀칭으로 직접 연결"),
-                Err(err) => debug!(peer = %e.remote_peer_id, error = %err, "홀펀칭 실패"),
+                Ok(_) => info!(peer = %e.remote_peer_id.short(), "홀펀칭으로 직접 연결"),
+                Err(err) => debug!(peer = %e.remote_peer_id.short(), error = %err, "홀펀칭 실패"),
             },
             YpBehaviourEvent::Autonat(e) => {
                 if let autonat::Event::StatusChanged { new, .. } = e {
@@ -1133,7 +1134,7 @@ impl Task {
                 }
             }
             request_response::Event::InboundFailure { peer, error, .. } => {
-                debug!(%peer, error = %error, "수신 요청 처리 실패");
+                debug!(peer = %peer.short(), error = %error, "수신 요청 처리 실패");
             }
             request_response::Event::ResponseSent { .. } => {}
         }
@@ -1294,7 +1295,7 @@ impl Task {
                 }),
                 Err(acceptance) => {
                     if acceptance == gossipsub::MessageAcceptance::Reject {
-                        debug!(peer = %propagation_source, "gossip 메시지 거부");
+                        debug!(peer = %propagation_source.short(), "gossip 메시지 거부");
                     }
                     self.swarm
                         .behaviour_mut()
@@ -1309,7 +1310,7 @@ impl Task {
             gossipsub::Event::Subscribed { peer_id, .. }
             | gossipsub::Event::Unsubscribed { peer_id, .. } => self.refresh_gossip_score(&peer_id),
             gossipsub::Event::SlowPeer { peer_id, .. } => {
-                debug!(peer = %peer_id, "gossip 느린 피어")
+                debug!(peer = %peer_id.short(), "gossip 느린 피어")
             }
             _ => {}
         }
@@ -1388,7 +1389,7 @@ impl Task {
             || record.value.is_empty()
             || record.value.len() > MAX_RECORD_VALUE
         {
-            debug!(peer = %source, "규격에 맞지 않는 DHT 기록 무시");
+            debug!(peer = %source.short(), "규격에 맞지 않는 DHT 기록 무시");
             return;
         }
         let now = Instant::now();
@@ -1397,7 +1398,7 @@ impl Task {
             *quota = (now, 0);
         }
         if quota.1 >= MAX_PUTS_PER_PEER_PER_HOUR {
-            debug!(peer = %source, "DHT 기록 저장 한도 초과");
+            debug!(peer = %source.short(), "DHT 기록 저장 한도 초과");
             return;
         }
         quota.1 += 1;
@@ -1565,7 +1566,7 @@ impl Task {
         }
         for peer in to_dial {
             if let Err(e) = self.swarm.dial(peer) {
-                debug!(%peer, error = %short_dial_error(&e), "mDNS 피어 연결 실패");
+                debug!(peer = %peer.short(), error = %short_dial_error(&e), "mDNS 피어 연결 실패");
             }
         }
     }
@@ -1675,11 +1676,11 @@ impl Task {
             };
             match self.swarm.listen_on(with_peer.with(Protocol::P2pCircuit)) {
                 Ok(id) => {
-                    debug!(relay = %peer, "릴레이 예약 요청");
+                    debug!(relay = %peer.short(), "릴레이 예약 요청");
                     self.relay.active.insert(id, peer);
                 }
                 Err(e) => {
-                    debug!(relay = %peer, error = %e, "릴레이 수신 실패");
+                    debug!(relay = %peer.short(), error = %e, "릴레이 수신 실패");
                     self.relay.backoff.insert(peer, now + RELAY_BACKOFF);
                     left += 1;
                 }

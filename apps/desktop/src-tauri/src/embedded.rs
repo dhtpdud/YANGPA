@@ -24,6 +24,10 @@ pub fn start<R: Runtime>(app: AppHandle<R>) -> io::Result<PathBuf> {
     let data_dir = endpoint::data_dir()?;
     // 로그 파일을 못 열어도 데몬은 띄웁니다.
     let _ = LOG.open(&yangpa_daemon::logfile::default_path(&data_dir));
+    // 같은 프로세스에서 데몬을 다시 띄우면 자세한 로그를 끌 시간 제한 작업이 앞 런타임과 함께 사라졌으므로 지금 끕니다.
+    if let Some(until) = yangpa_daemon::logfile::LEVEL.until() {
+        yangpa_daemon::logfile::LEVEL.expire(until);
+    }
     let cfg = NodeConfig::new(&data_dir);
     std::thread::Builder::new()
         .name("yangpad".into())

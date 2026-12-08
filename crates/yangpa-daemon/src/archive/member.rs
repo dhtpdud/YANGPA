@@ -14,6 +14,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use yangpa_net::PeerIdShort;
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -274,11 +275,11 @@ pub(crate) fn forward(node: &Arc<Node>, space: SpaceId, events: &[SignedEvent]) 
                 match node.net.request(peer, req).await {
                     Ok(YpResponse::Ok) => {}
                     Ok(r) => {
-                        debug!(peer = %peer, response = ?response_kind(&r), "보관 노드가 이벤트를 받지 않음");
+                        debug!(peer = %peer.short(), response = ?response_kind(&r), "보관 노드가 이벤트를 받지 않음");
                         return;
                     }
                     Err(e) => {
-                        debug!(peer = %peer, error = %e, "보관 노드에 이벤트 보내기 실패");
+                        debug!(peer = %peer.short(), error = %e, "보관 노드에 이벤트 보내기 실패");
                         return;
                     }
                 }

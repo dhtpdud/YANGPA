@@ -32,7 +32,6 @@ function canGroup(prev: MessageView | undefined, m: MessageView): boolean {
   const anon = isAnonymousMessage(m);
   if (anon !== isAnonymousMessage(prev)) return false;
   if (anon ? !m.anon_name || prev.anon_name !== m.anon_name : prev.author !== m.author) return false;
-  if (prev.deleted || m.deleted) return false;
   if (m.reply_to) return false;
   if (m.created_at - prev.created_at > GROUP_WINDOW_MS || m.created_at < prev.created_at) return false;
   return dayKey(prev.created_at) === dayKey(m.created_at);
@@ -42,8 +41,8 @@ export function buildRows({ messages, gaps, reachedStart, loadingOlder, post }: 
   const rows: Row[] = [];
   // 게시글은 글타래에서 가장 오래된 메시지라, 있으면 이미 맨 앞까지 읽은 것입니다.
   const head = post ? messages.find((m) => m.id === post) : undefined;
-  if (head) rows.push({ kind: 'post', key: head.id, message: head });
-  else if (reachedStart) rows.push({ kind: 'start', key: 'start' });
+  if (head && !head.deleted) rows.push({ kind: 'post', key: head.id, message: head });
+  else if (reachedStart || head) rows.push({ kind: 'start', key: 'start' });
   else if (loadingOlder) rows.push({ kind: 'loading', key: 'loading' });
 
   // 구간을 어디에 꽂을지: before가 보이면 그 앞, 아니면 after가 보이면 그 뒤.
@@ -67,20 +66,22 @@ export function buildRows({ messages, gaps, reachedStart, loadingOlder, post }: 
   for (const m of messages) {
     if (m === head) continue;
     const before = gapBefore.get(m.id);
-    let brokeByGap = false;
     if (before) {
       for (const g of before) rows.push({ kind: 'gap', key: gapKey(g), gap: g });
-      brokeByGap = true;
+      prev = undefined; // 구간 뒤에서는 묶지 않음
     }
-    const d = dayKey(m.created_at);
-    let newDay = false;
-    if (d !== prevDay) {
-      rows.push({ kind: 'day', key: `day-${d}`, at: m.created_at });
-      prevDay = d;
-      newDay = true;
+    // 지운 메시지는 행을 만들지 않습니다(붙은 구간 표시만 남김). 앞뒤 메시지는 지운 것이 없던 것처럼 묶입니다.
+    if (!m.deleted) {
+      const d = dayKey(m.created_at);
+      let newDay = false;
+      if (d !== prevDay) {
+        rows.push({ kind: 'day', key: `day-${d}`, at: m.created_at });
+        prevDay = d;
+        newDay = true;
+      }
+      rows.push({ kind: 'message', key: m.id, message: m, grouped: !newDay && canGroup(prev, m) });
+      prev = m;
     }
-    rows.push({ kind: 'message', key: m.id, message: m, grouped: !brokeByGap && !newDay && canGroup(prev, m) });
-    prev = m;
     const after = gapAfter.get(m.id);
     if (after) {
       for (const g of after) rows.push({ kind: 'gap', key: gapKey(g), gap: g });

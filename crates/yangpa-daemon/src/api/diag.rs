@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use yangpa_core::Timestamp;
 use yangpa_rpc::RpcError;
 use yangpa_rpc::api::m;
 
@@ -50,6 +51,24 @@ pub(crate) async fn log_export(
         })?;
     if !wrote {
         return Err(RpcError::not_found("남은 로그가 없습니다"));
+    }
+    Ok(super::empty())
+}
+
+/// 자세한 로그를 켜고 끕니다. 켜면 [`logfile::VERBOSE_FOR`] 뒤에 저절로 끕니다(다시 시작해도 꺼짐).
+pub(crate) async fn log_verbose(
+    _node: &Arc<Node>,
+    _ctx: &CallCtx,
+    p: P<m::DiagLogVerbose>,
+) -> R<m::DiagLogVerbose> {
+    let until = logfile::LEVEL
+        .set(p.on, Timestamp::now())
+        .map_err(|_| RpcError::invalid_input("이 실행에서는 로그 수준을 바꿀 수 없습니다"))?;
+    if let Some(until) = until {
+        tokio::spawn(async move {
+            tokio::time::sleep(logfile::VERBOSE_FOR).await;
+            logfile::LEVEL.expire(until);
+        });
     }
     Ok(super::empty())
 }

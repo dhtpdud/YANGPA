@@ -35,7 +35,7 @@
 
 <article id="ko" lang="ko">
 <h1>YANGPA 개인정보처리방침</h1>
-<p class="muted">시행일: 2026년 11월 27일 · 적용 대상: YANGPA 앱(Android·Windows·macOS·Linux)</p>
+<p class="muted">시행일: 2026년 12월 8일 · 적용 대상: YANGPA 앱(Android·Windows·macOS·Linux)</p>
 
 <p><strong>요약:</strong> YANGPA 개발자는 서버를 운영하지 않으며, 사용자의 개인정보·대화·파일을 수집하거나 저장하거나
 판매하지 않습니다. 모든 데이터는 사용자의 기기와, 사용자가 대화하기로 한 상대의 기기에만 있습니다.</p>
@@ -74,8 +74,11 @@
     로그인하고(브라우저의 IP 주소가 보임), Patreon은 앱이 직접 연결해 내 후원 목록을 읽습니다. 관리자 기기로는 그 크루에서만 쓸 수
     있는 증명만 보내며, 관리자 기기는 내 GitHub 계정이나 자기 후원자 가운데 누가 나인지 알게 됩니다. Patreon 토큰과 SellApp 라이선스
     키는 내 기기를 떠나지 않고, GitHub는 관리자 기기가 권한 없는 로그인으로 공개 계정 정보만 읽습니다.</li>
-  <li><strong>링크 미리보기:</strong> 메시지에 링크를 넣으면 보내는 기기가 Tor를 통해 그 웹 페이지의 제목·설명·이미지를 가져옵니다.
-    받는 기기는 외부 사이트에 접속하지 않습니다.</li>
+  <li><strong>링크 미리보기:</strong> 메시지에 링크를 넣으면 보내는 기기가 일반 인터넷으로(.onion 링크만 Tor로) 그 웹 페이지의
+    제목·설명·이미지를 가져옵니다. 그 사이트에는 보내는 기기의 IP 주소가 보이고, 같은 망·통신사도 링크의 도메인을 볼 수 있습니다.
+    링크를 꺾쇠(&lt;https://…&gt;)로 감싸거나 오프라인 모드면 가져오지 않습니다. 받는 기기는 외부 사이트에 접속하지 않습니다.</li>
+  <li><strong>유튜브·인스타그램·X 플레이어:</strong> 그 링크의 플레이어는 사용자가 누를 때만 일반 인터넷으로 그 플랫폼에서 불러오며,
+    그곳에 내 IP 주소가 보입니다.</li>
 </ul>
 
 <h2>4. 기기 권한</h2>
@@ -110,7 +113,7 @@
 
 <article id="en" lang="en">
 <h1>YANGPA Privacy Policy</h1>
-<p class="muted">Effective: November 27, 2026 · Applies to: the YANGPA app (Android, Windows, macOS, Linux)</p>
+<p class="muted">Effective: December 8, 2026 · Applies to: the YANGPA app (Android, Windows, macOS, Linux)</p>
 
 <p><strong>Summary:</strong> The YANGPA developer runs no servers and does not collect, store, or sell your personal
 information, messages, or files. Your data lives only on your devices and on the devices of the people you choose to talk to.</p>
@@ -155,7 +158,11 @@ Each service follows its own privacy policy.</p>
     Patreon tokens and SellApp license keys never leave the member's device; for GitHub, the admin's device reads only public
     account details through a sign-in with no permissions.</li>
   <li><strong>Link previews:</strong> when you put a link in a message, the sending device fetches the page title, description,
-    and image over Tor. Receiving devices do not contact the website.</li>
+    and image over the regular internet (only .onion links go over Tor). The website sees the sending device's IP address, and
+    the same network or carrier can see the link's domain. Links wrapped in angle brackets (&lt;https://…&gt;) and offline mode
+    fetch nothing. Receiving devices do not contact the website.</li>
+  <li><strong>YouTube, Instagram, and X players:</strong> the player for such a link loads from that platform over the regular
+    internet only when you tap it, and the platform sees your IP address.</li>
 </ul>
 
 <h2>4. Device permissions</h2>

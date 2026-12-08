@@ -42,12 +42,32 @@ describe('행 만들기', () => {
     expect(rows[4]).toMatchObject({ grouped: false });
   });
 
-  it('답장·삭제 메시지는 묶지 않는다', () => {
+  it('답장은 묶지 않는다', () => {
     const a = msg('a', T0);
     const b = msg('a', T0 + 1000, { reply_to: a.id });
-    const c = msg('a', T0 + 2000, { deleted: true });
-    const rows = buildRows({ messages: [a, b, c], gaps: [], reachedStart: false, loadingOlder: false });
-    expect(rows.filter((r) => r.kind === 'message').map((r) => (r.kind === 'message' ? r.grouped : null))).toEqual([false, false, false]);
+    const rows = buildRows({ messages: [a, b], gaps: [], reachedStart: false, loadingOlder: false });
+    expect(rows.filter((r) => r.kind === 'message').map((r) => (r.kind === 'message' ? r.grouped : null))).toEqual([false, false]);
+  });
+
+  it('지운 메시지는 그리지 않고 앞뒤를 그대로 묶으며, 붙은 구간과 날짜는 남긴다', () => {
+    const a = msg('a', T0);
+    const b = msg('a', T0 + 1000, { deleted: true });
+    const c = msg('a', T0 + 2000);
+    const d = msg('a', T0 + 24 * 3600_000, { deleted: true });
+    const g = { after: b.id, before: 'unknown' };
+    const rows = buildRows({ messages: [a, b, c, d], gaps: [g], reachedStart: true, loadingOlder: false });
+    const kinds = rows.map((r) => (r.kind === 'message' ? `${r.message.id}:${r.grouped}` : r.kind === 'gap' ? gapKey(r.gap) : r.kind));
+    // 지운 메시지만 있는 날은 날짜 구분선도 없음, 지운 메시지 뒤 구간은 남기고 그 뒤 메시지는 묶지 않음.
+    expect(kinds).toEqual(['start', 'day', `${a.id}:false`, gapKey(g), `${c.id}:false`]);
+    const joined = buildRows({ messages: [a, b, c], gaps: [], reachedStart: true, loadingOlder: false });
+    expect(joined.filter((r) => r.kind === 'message').map((r) => (r.kind === 'message' ? r.grouped : null))).toEqual([false, true]);
+  });
+
+  it('지운 게시글은 게시글 행 대신 평소처럼 시작 표시를 보인다', () => {
+    const head = msg('a', T0, { deleted: true });
+    const reply = msg('b', T0 + 1000);
+    const rows = buildRows({ messages: [head, reply], gaps: [], reachedStart: false, loadingOlder: false, post: head.id });
+    expect(rows.map((r) => r.kind)).toEqual(['start', 'day', 'message']);
   });
 
   it('받지 않은 기록 구간을 before 앞(없으면 after 뒤)에 넣는다', () => {

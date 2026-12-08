@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use yangpa_net::PeerIdShort;
 
 use base64::Engine;
 use parking_lot::{Mutex, RwLock};
@@ -1035,7 +1036,7 @@ fn spawn_pull(node: &Arc<Node>, space: SpaceId, peer: PeerId) {
     node.spawn_detached(move |node| async move {
         loop {
             if let Err(e) = pull(&node, space, peer).await {
-                debug!(space = %space.short(), peer = %peer, error = %e, "보관 당겨오기 실패");
+                debug!(space = %space.short(), peer = %peer.short(), error = %e, "보관 당겨오기 실패");
             }
             let again = {
                 let mut running = node.archive.host.pulling.lock();

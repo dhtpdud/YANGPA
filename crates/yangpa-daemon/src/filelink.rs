@@ -26,6 +26,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+use yangpa_net::PeerIdShort;
 
 use parking_lot::Mutex;
 use tracing::{debug, info, warn};
@@ -161,7 +162,7 @@ pub(crate) fn prepare(node: &Arc<Node>, peers: &[PeerId]) {
             let ok = match connect(&node, peer, c).await {
                 Ok(()) => true,
                 Err(e) => {
-                    debug!(%peer, circuit = c, error = %e, "파일 회로를 잇지 못함");
+                    debug!(peer = %peer.short(), circuit = c, error = %e, "파일 회로를 잇지 못함");
                     false
                 }
             };
@@ -207,7 +208,7 @@ pub(crate) async fn request(
         // 이 스웜의 피어당 요청 상한: 잠깐 쉬면 됨.
         Err(NetError::Busy) => {}
         Err(e) => {
-            debug!(%peer, circuit, error = %e, "파일 회로로 못 보냄");
+            debug!(peer = %peer.short(), circuit, error = %e, "파일 회로로 못 보냄");
             mark_failed(node, &peer, circuit);
         }
         Ok(YpResponse::Error {

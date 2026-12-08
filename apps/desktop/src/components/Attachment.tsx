@@ -12,7 +12,7 @@
 
 import { Download, FileIcon, Film, Flame, ImageOff, Link2, Music, Pin, PinOff, Play, Save } from 'lucide-react';
 import { memo, useEffect, useRef, useState } from 'react';
-import { isRenderableMime, toRpcError, type SaveRequest } from '../api/client';
+import { finishSaving, isRenderableMime, toRpcError, type SaveRequest } from '../api/client';
 import type { AttachmentView, BlobStatusView, EmbedView } from '../api/types';
 import { formatBytes, formatRate } from '../lib/format';
 import { t } from '../i18n';
@@ -221,7 +221,7 @@ export async function saveAttachment(space: string, blob: string, keyFrom: strin
     if (!path) return;
     const params = { space, blob, key_from: keyFrom, path };
     // 데몬도 휘발성 첨부는 이 확인 없이는 저장하지 않습니다(1010).
-    const saved = client.call('blob.save', volatile ? { ...params, allow_volatile: true } : params).then(() => client.transport.finishSave?.(path));
+    const saved = finishSaving(client.transport, path, client.call('blob.save', volatile ? { ...params, allow_volatile: true } : params));
     await call(saved, { ok: t('저장했습니다') });
   };
   if (!volatile) {
@@ -516,18 +516,24 @@ export const Attachment = memo(function Attachment({
   );
 });
 
-/** 데몬이 만드는 플레이어 주소(`blobs::preview`). 수정된 클라이언트가 실은 다른 주소는 플레이어로 그리지 않습니다. */
-const PLAYER_PREFIX = 'https://www.youtube-nocookie.com/embed/';
+/**
+ * 데몬이 만드는 플레이어 주소 모양(`blobs::preview::player_url`). 수정된 클라이언트가 실은 다른 주소는 플레이어로
+ * 그리지 않습니다. YouTube는 16:9, 게시물(Instagram·X)은 세로로 깁니다.
+ */
+const PLAYERS: [RegExp, string][] = [
+  [/^https:\/\/www\.youtube-nocookie\.com\/embed\/[\w-]{11}$/, 'embed-player'],
+  [/^https:\/\/www\.instagram\.com\/p\/[\w-]{1,64}\/embed\/$/, 'embed-player post'],
+  [/^https:\/\/platform\.twitter\.com\/embed\/Tweet\.html\?id=\d{1,20}$/, 'embed-player post'],
+];
 
-/** 링크 미리보기. 플레이어는 누르기 전에는 불러오지 않습니다(외부 서버 접속 = IP 노출). */
+/** 링크 미리보기. 플레이어는 누르기 전에는 불러오지 않습니다(웹뷰가 일반 망으로 접속 = 그 서버에 IP 노출). */
 export const Embed = memo(function Embed({ embed, volatile }: { embed: EmbedView; volatile: boolean }) {
   const [playing, setPlaying] = useState(false);
   const client = useStore((s) => s.client);
   const openAppLink = useStore((s) => s.openAppLink);
-  // 연결 방식을 아직 모르면(시작 직후, net.status 실패) Tor로 봅니다: 웹뷰의 iframe은 Tor를 거치지 않습니다.
-  const tor = useStore((s) => s.net?.mode !== 'normal');
   const thumb = useThumbUrl(embed.thumbnail_base64, volatile);
-  const player = embed.player_url?.startsWith(PLAYER_PREFIX) && isSafeHttpUrl(embed.player_url) ? embed.player_url : null;
+  const kind = PLAYERS.find(([re]) => re.test(embed.player_url ?? ''))?.[1];
+  const player = kind && embed.player_url ? embed.player_url : null;
   const open = () => {
     // 예전 판이 받아 둔 초대 링크 미리보기도 브라우저 대신 앱 창으로.
     if (isSafeHttpUrl(embed.url) && !openAppLink(embed.url)) void client?.transport.openExternal(embed.url);
@@ -551,7 +557,7 @@ export const Embed = memo(function Embed({ embed, volatile }: { embed: EmbedView
       {player ? (
         playing ? (
           <iframe
-            className="embed-player"
+            className={kind}
             src={player}
             title={embed.title || t('플레이어')}
             sandbox="allow-scripts allow-same-origin allow-presentation"
@@ -563,15 +569,14 @@ export const Embed = memo(function Embed({ embed, volatile }: { embed: EmbedView
           <button
             type="button"
             className="embed-thumb player"
-            disabled={tor}
             onClick={() => setPlaying(true)}
-            title={tor ? t('모든 연결이 Tor로 오가 외부 플레이어를 불러오지 않습니다(누르면 그 서버에 IP가 보이므로)') : t('누르면 {host}에서 불러옵니다(상대 서버에 IP가 보입니다)', { host })}
+            title={t('누르면 {host}에서 불러옵니다(상대 서버에 IP가 보입니다)', { host })}
           >
             {thumb ? <img src={thumb} alt="" decoding="async" draggable={false} /> : <div className="att-placeholder" />}
             <span className="play">
               <Play size={26} fill="currentColor" />
             </span>
-            <span className="embed-note">{tor ? t('Tor: 외부 플레이어 꺼짐') : t('눌러서 불러오기 · {host}', { host })}</span>
+            <span className="embed-note">{t('눌러서 불러오기 · {host}', { host })}</span>
           </button>
         )
       ) : thumb ? (

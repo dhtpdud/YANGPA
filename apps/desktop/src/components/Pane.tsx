@@ -23,7 +23,8 @@ import { useState } from 'react';
 import type { ChannelView, SpaceView } from '../api/types';
 import { t } from '../i18n';
 import { emojiPlain } from '../lib/emoji';
-import { isP2pLocked, leaveEffectText, volatileLifetimeText } from '../lib/channel';
+import { isLocked, leaveEffectText, volatileLifetimeText } from '../lib/channel';
+import { viewableRoles } from '../lib/perms';
 import { formatDuration, formatExpiresIn, formatTtl } from '../lib/format';
 import { cx, displayName } from '../lib/misc';
 import { applyAuthor, authorSuggestions } from '../lib/search';
@@ -316,6 +317,24 @@ function Topic({ space, channel }: { space: string; channel: ChannelView }) {
   );
 }
 
+/** 열람 권한 없이 표시만 되는 채널: 내용 대신 열람할 수 있는 역할을 알립니다. */
+function ViewGate({ space, channel }: { space: SpaceView; channel: ChannelView }) {
+  const roles = viewableRoles(space, channel);
+  return (
+    <div className="join-gate">
+      <div className="jg-icon">
+        <Lock size={36} />
+      </div>
+      <h2>
+        {channel.settings.kind !== 'voice' && '#'}
+        <EmojiText text={channel.settings.name} />
+      </h2>
+      <p>{t('채널 열람 권한이 없습니다.')}</p>
+      {roles.length > 0 && <p className="muted">{t('열람 가능한 역할: {roles}', { roles: roles.map((r) => r.name).join(', ') })}</p>}
+    </div>
+  );
+}
+
 function FullGate({ channel }: { channel: ChannelView }) {
   return (
     <div className="join-gate">
@@ -487,7 +506,7 @@ export function SpacePane({ space }: { space: SpaceView }) {
   const views = useStore((s) => s.views);
   const channel = selected.space === space.space ? findChannel(views, space.space, selected.channel) : undefined;
   const volatile = channel?.settings.security === 'volatile';
-  const locked = isP2pLocked(channel);
+  const locked = isLocked(channel);
   // 입장·퇴장 채널은 들어와 있을 때만, P2P 전용 채널은 참가했을 때만 내용이 보이므로 그때만 캡처를 지켜봅니다.
   const watchCapture = !!channel && volatile && !locked && (channel.settings.join_mode !== 'join_leave' || channel.joined);
   const search = useStore((s) => s.search);
@@ -496,6 +515,8 @@ export function SpacePane({ space }: { space: SpaceView }) {
   let body;
   if (!channel) {
     body = <Empty title={t('채널을 고르세요')} />;
+  } else if (channel.locked) {
+    body = <ViewGate space={space} channel={channel} />;
   } else if (locked) {
     // 텍스트든 음성이든 참가하기 전에는 내용·입력창·통화를 열지 않습니다.
     body = (

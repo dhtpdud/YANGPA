@@ -459,8 +459,11 @@ function parseInline(src: string, o: Ctx, depth: number): Inline[] {
       URL_AT.lastIndex = i;
       const m = URL_AT.exec(src);
       if (m) {
-        push({ t: 'url', href: m[0] });
-        i += m[0].length;
+        let href = m[0];
+        // 짝 맞은 괄호의 `)`는 주소입니다(위키백과 `Tor_(network)`, 데몬 링크 미리보기와 같은 규칙).
+        while (src[i + href.length] === ')' && href.split('(').length > href.split(')').length) href += ')';
+        push({ t: 'url', href });
+        i += href.length;
         continue;
       }
     }
