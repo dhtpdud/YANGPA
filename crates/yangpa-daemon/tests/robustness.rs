@@ -6,14 +6,14 @@
 //! 2. 시드만 가진 새 기기는 친구·멤버·내 기기 누구도 받지 않고, 연결한 기기를 살아 있는 기기가 폐기하면 친구도 폐기를
 //!    받고 그 기기는 지워짐.
 //! 3. 내 기기가 들인 새 기기가 1:1 공간에서 읽고 씀.
-//! 4. 커밋 확정 기기(소유자의 유일한 기기)를 소유자가 연결한 새 기기로 폐기하면, 새 기기가 확정 기기가 되고 남은 멤버가
+//! 4. 멤버 관리자 기기(소유자의 유일한 기기)를 소유자가 연결한 새 기기로 폐기하면, 새 기기가 멤버 관리자 기기가 되고 남은 멤버가
 //!    키를 넘겨 그룹(공간·비공개 채널)을 다시 세움. 새 멤버가 들어오고 비공개 채널도 계속 씀.
 //! 5. 동시에 들어온 가입 여럿은 키 갱신(`KeyUpdate`) 하나(가입 목록 하나)로 들어감.
 //! 6. 휘발성 세션 키 갱신을 보내지 못하면 다시 보내 모든 참가자가 같은 세대로 모임.
 //! 7. 묶음 상한(4MiB)을 넘는 개인 메모도 잘리지 않고 내 새 기기로 모두 감.
 //! 8. 연결한 새 기기는 폐기된 기기가 주는, 이 기기를 폐기한 목록을 받지 않음.
 //! 9. 꺼져 있던 동안 더해진 기기가 이 기기를 폐기하면, 다른 사용자가 알려 준 폐기 목록으로 지움.
-//! 10. 소유자가 비공개 채널 그룹에 없는 관리자의 기기를 확정 기기로 정해도 그 채널을 계속 씀(`crew.set_committer`).
+//! 10. 소유자가 비공개 채널 그룹에 없는 관리자의 기기를 멤버 관리자 기기로 정해도 그 채널을 계속 씀(`crew.set_committer`).
 //! 11. 공동 서명 기기를 더한 사이 판보다 먼저 온 판은 미뤄 두었다가 사이 판을 받은 뒤 받음.
 //! 12. 예전 빌드가 남긴 OTP 비밀은 시작할 때 지움.
 //! 13. 한 기기에서 생긴 연락처·친구가 내 다른 기기에 같은 종류로 감(켜져 있으면 바로, 꺼져 있었으면 다시 연결될 때).
@@ -44,11 +44,11 @@ use yangpa_core::wire::{SocialRequest, YpRequest, YpResponse};
 use yangpa_daemon::testkit::volatile as vt;
 use yangpa_daemon::{Node, NodeConfig, testkit};
 use yangpa_rpc::api::{
-    ChannelCreateParams, CommitterSetParams, ContactKind, CrewCreateParams, DeviceRenameParams,
-    DeviceRevokeParams, Empty, FriendLinkCreateParams, InviteCreateParams, InviteJoinStatus,
-    MemberSetRolesParams, MessageListParams, MessageSendParams, NoteSetParams, RequestIdParams,
-    RoleCreateParams, SpaceChannelParams, SpaceParams, TokenIdParams, UrlParams, UserDeviceParams,
-    UserParams, m,
+    ChannelCreateParams, CommitterAnswerParams, CommitterOfferParams, CommitterSetParams,
+    ContactKind, CrewCreateParams, DeviceRenameParams, DeviceRevokeParams, Empty,
+    FriendLinkCreateParams, InviteCreateParams, InviteJoinStatus, MemberSetRolesParams,
+    MessageListParams, MessageSendParams, NoteSetParams, RequestIdParams, RoleCreateParams,
+    SpaceChannelParams, SpaceParams, TokenIdParams, UrlParams, UserDeviceParams, UserParams, m,
 };
 
 // ───────────── 도우미 ─────────────
@@ -968,10 +968,10 @@ async fn friend_blocks_one_device_of_an_account() {
     assert!(b.ok::<m::UserBlockedDevices>(Empty).await.is_empty());
 }
 
-// ───────────── 5. 커밋 확정 기기 넘기기 ─────────────
+// ───────────── 5. 멤버 관리자 기기 넘기기 ─────────────
 
-/// 크루 소유자가 새 기기를 들인 뒤 옛 기기(커밋 확정 기기)를 잃었습니다. 새 기기가 옛 기기를 폐기하면, 상태가
-/// 새 기기를 확정 기기로 정하고 남은 멤버가 키를 넘깁니다. 새 확정 기기는 공간 그룹과 비공개 채널 그룹을 다시 세워
+/// 크루 소유자가 새 기기를 들인 뒤 옛 기기(멤버 관리자 기기)를 잃었습니다. 새 기기가 옛 기기를 폐기하면, 상태가
+/// 새 기기를 멤버 관리자 기기로 정하고 남은 멤버가 키를 넘깁니다. 새 멤버 관리자 기기는 공간 그룹과 비공개 채널 그룹을 다시 세워
 /// 멤버를 넣고, 새 멤버를 초대로 받으며, 비공개 채널에서 계속 주고받습니다.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn committer_handover_reestablishes_groups() {
@@ -1052,7 +1052,7 @@ async fn committer_handover_reestablishes_groups() {
             .then_some(())
     })
     .await;
-    // 옛 확정 기기는 아직 활성이라 넘기기 전입니다.
+    // 옛 멤버 관리자 기기는 아직 활성이라 넘기기 전입니다.
     assert_eq!(testkit::committer_of(&b.node, &space), Some(do1));
     // 인증이 먼저 끝나고 크루는 그 뒤에 알려 올 수 있으므로 크루를 받아들일 때까지 기다립니다.
     eventually("O2가 B를 믿음(크루를 알려 받음)", || async {
@@ -1061,7 +1061,7 @@ async fn committer_handover_reestablishes_groups() {
     })
     .await;
     o1.shutdown().await;
-    // 멤버가 해소기가 받지 않을 키 갱신(순번이 터무니없이 큼)을 넣어 둡니다. 새 확정 기기는 받아들인 사슬만 보고
+    // 멤버가 해소기가 받지 않을 키 갱신(순번이 터무니없이 큼)을 넣어 둡니다. 새 멤버 관리자 기기는 받아들인 사슬만 보고
     // 그룹을 다시 세웁니다(이것을 믿으면 자기 갱신을 끝없이 돌며 적용 잠금을 쥠).
     let junk = vec![
         testkit::plant_key_update(&b.node, space, None, 1 << 40)
@@ -1078,7 +1078,7 @@ async fn committer_handover_reestablishes_groups() {
     // 새 기기가 잃어버린 옛 기기를 폐기합니다.
     o2.ok::<m::DeviceRevoke>(DeviceRevokeParams { device: do1 })
         .await;
-    eventually("B가 본 확정 기기가 O2로 바뀜", || async {
+    eventually("B가 본 멤버 관리자 기기가 O2로 바뀜", || async {
         (testkit::committer_of(&b.node, &space) == Some(do2)).then_some(())
     })
     .await;
@@ -1111,14 +1111,14 @@ async fn committer_handover_reestablishes_groups() {
     // 비공개 채널을 계속 씁니다.
     send_when_ready(&b, space, secret, "넘긴 뒤 비밀").await;
     sees_text(&o2, space, secret, "넘긴 뒤 비밀").await;
-    send_when_ready(&o2, space, secret, "새 확정 기기의 답").await;
-    sees_text(&b, space, secret, "새 확정 기기의 답").await;
+    send_when_ready(&o2, space, secret, "새 멤버 관리자 기기의 답").await;
+    sees_text(&b, space, secret, "새 멤버 관리자 기기의 답").await;
 
-    // 새 멤버가 새 확정 기기의 초대로 들어옵니다.
+    // 새 멤버가 새 멤버 관리자 기기의 초대로 들어옵니다.
     join_by_invite(&o2, &c, space).await;
     wait_space_group(&[&o2, &b, &c], space, &[dev(&c)], "C가 그룹에 들어감").await;
-    send_when_ready(&o2, space, general, "새 확정 기기가 맞음").await;
-    sees_text(&c, space, general, "새 확정 기기가 맞음").await;
+    send_when_ready(&o2, space, general, "새 멤버 관리자 기기가 맞음").await;
+    sees_text(&c, space, general, "새 멤버 관리자 기기가 맞음").await;
     // 멤버끼리 직접 연결·인증되면(실제로는 위치 기록으로 찾음) B와 C도 주고받습니다.
     connect_both(&b, &c).await;
     eventually("B·C 인증", || async {
@@ -1133,7 +1133,7 @@ async fn committer_handover_reestablishes_groups() {
 
 // ───────────── 6. 동시 가입을 커밋 하나로 ─────────────
 
-/// 같은 초대 링크로 여러 명이 동시에 들어오면 확정 기기가 가입을 모아 키 갱신 하나(가입 목록 하나)로 넣습니다.
+/// 같은 초대 링크로 여러 명이 동시에 들어오면 멤버 관리자 기기가 가입을 모아 키 갱신 하나(가입 목록 하나)로 넣습니다.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn simultaneous_joins_share_one_commit() {
     common::init_tracing();
@@ -1459,10 +1459,10 @@ async fn revoked_device_wipes_when_revoker_joined_while_offline() {
     assert!(!testkit::is_wiped(&a1.node) && !testkit::is_wiped(&a3.node));
 }
 
-// ───────────── 11. 소유자가 확정 기기를 지정 ─────────────
+// ───────────── 11. 소유자가 멤버 관리자 기기를 지정 ─────────────
 
-/// 소유자가 비공개 채널 그룹에 들지 않은 관리자의 기기를 확정 기기로 정합니다(`crew.set_committer`). 옛 확정 기기가 키
-/// 그룹 표를 넘기고, 새 확정 기기가 그룹을 다시 맞춰 자신(관리자라 볼 수 있음)을 넣어 비공개 채널을 계속 씁니다. 그 채널을
+/// 소유자가 비공개 채널 그룹에 들지 않은 관리자의 기기를 멤버 관리자 기기로 정합니다(`crew.set_committer`). 옛 멤버 관리자 기기가 키
+/// 그룹 표를 넘기고, 새 멤버 관리자 기기가 그룹을 다시 맞춰 자신(관리자라 볼 수 있음)을 넣어 비공개 채널을 계속 씁니다. 그 채널을
 /// 볼 수 없는 멤버 D를 두어, 관리자가 생겨도 채널이 크루 키로 옮겨 가지 않고 비공개 그룹에 남게 합니다.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn owner_designates_admin_committer_outside_private_group() {
@@ -1538,7 +1538,7 @@ async fn owner_designates_admin_committer_outside_private_group() {
     send_when_ready(&c, space, secret, "지정 전 비밀").await;
     sees_text(&o, space, secret, "지정 전 비밀").await;
 
-    // 맞추기를 멈춘 채 B를 관리자로 올리고 확정 기기로 정합니다(B는 비공개 채널 그룹에 들지 않은 채).
+    // 맞추기를 멈춘 채 B를 관리자로 올리고 멤버 관리자 기기로 정합니다(B는 비공개 채널 그룹에 들지 않은 채).
     testkit::hold_commits(&o.node, true);
     let admin = o
         .ok::<m::RoleCreate>(RoleCreateParams {
@@ -1565,7 +1565,7 @@ async fn owner_designates_admin_committer_outside_private_group() {
         "B는 아직 비공개 채널 그룹에 없음"
     );
     testkit::hold_commits(&o.node, false);
-    eventually("B가 본 확정 기기가 B", || async {
+    eventually("B가 본 멤버 관리자 기기가 B", || async {
         (testkit::committer_of(&b.node, &space) == Some(db)).then_some(())
     })
     .await;
@@ -1587,9 +1587,196 @@ async fn owner_designates_admin_committer_outside_private_group() {
     send_when_ready(&c, space, secret, "지정 뒤 비밀").await;
     sees_text(&b, space, secret, "지정 뒤 비밀").await;
     sees_text(&o, space, secret, "지정 뒤 비밀").await;
-    send_when_ready(&b, space, secret, "새 확정 기기의 답").await;
-    sees_text(&c, space, secret, "새 확정 기기의 답").await;
-    sees_text(&o, space, secret, "새 확정 기기의 답").await;
+    send_when_ready(&b, space, secret, "새 멤버 관리자 기기의 답").await;
+    sees_text(&c, space, secret, "새 멤버 관리자 기기의 답").await;
+    sees_text(&o, space, secret, "새 멤버 관리자 기기의 답").await;
+}
+
+/// 소유자가 관리자가 아닌 멤버 B에게 멤버 관리자 기기를 제안하고, B가 수락한 뒤 B의 기기를 멤버 관리자 기기로 정합니다. 수락한
+/// 멤버의 기기는 볼 수 없는 비공개 채널의 키 그룹에도 들어(키만 받고 채널은 읽지 못함) 그 그룹의 갱신을 이어 냅니다: B가 맡은
+/// 뒤 들어온 E가 비공개 채널 역할을 받으면 B가 E를 크루 그룹과 그 그룹에 넣습니다. 제안을 거두면 소유자 기기가 다시 맡고
+/// B의 기기는 그 그룹에서 빠집니다.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn member_accepts_committer_offer_and_serves_private_groups() {
+    common::init_tracing();
+    let cl = Cluster::new();
+    let o = cl.node("o").await;
+    let b = cl.node("b").await;
+    let c = cl.node("c").await;
+    let (d_o, db, dc) = (dev(&o), dev(&b), dev(&c));
+    let space = create_crew(&o, "제안 크루").await;
+    join_by_invite(&o, &b, space).await;
+    join_by_invite(&o, &c, space).await;
+    wait_member(&o, space, b.user()).await;
+    wait_member(&o, space, c.user()).await;
+    wait_space_group(&[&o, &b, &c], space, &[db, dc], "B·C가 그룹에 들어감").await;
+    connect_both(&b, &c).await;
+    eventually("B·C 인증", || async {
+        testkit::authenticate(&b.node, c.peer()).await.ok()
+    })
+    .await;
+    let secret_role = o
+        .ok::<m::RoleCreate>(RoleCreateParams {
+            space,
+            name: "비밀".into(),
+            color: None,
+            permissions: Vec::new(),
+            rank: Some(5),
+        })
+        .await
+        .role;
+    o.ok::<m::MemberSetRoles>(MemberSetRolesParams {
+        space,
+        user: c.user(),
+        roles: vec![secret_role],
+    })
+    .await;
+    let secret = o
+        .ok::<m::ChannelCreate>(ChannelCreateParams {
+            space,
+            name: "비밀방".into(),
+            kind: ChannelKind::Text,
+            parent: None,
+            topic: None,
+            security: None,
+            join_mode: None,
+            ttl_secs: None,
+            ttl_on_leave: None,
+            history: None,
+            link_previews: None,
+            private_roles: Some(vec![secret_role]),
+            position: None,
+            forum_tags: None,
+            p2p: None,
+            overwrites: None,
+            anonymous: None,
+            attach_limit: None,
+            no_edit: None,
+            no_delete: None,
+        })
+        .await
+        .channel;
+    wait_channel_group(
+        &[&o, &c],
+        space,
+        secret,
+        &[d_o, dc],
+        "C가 비공개 채널 그룹에 들어감",
+    )
+    .await;
+    send_when_ready(&c, space, secret, "제안 전 비밀").await;
+    sees_text(&o, space, secret, "제안 전 비밀").await;
+
+    // 수락하기 전에는 B의 기기를 정할 수 없고, 제안받지 않은 C는 답할 것이 없습니다.
+    let set_b = CommitterSetParams { space, device: db };
+    assert!(o.call::<m::CrewSetCommitter>(set_b.clone()).await.is_err());
+    let accept = CommitterAnswerParams {
+        space,
+        accept: true,
+    };
+    assert!(
+        c.call::<m::CrewAnswerCommitter>(accept.clone())
+            .await
+            .is_err()
+    );
+    o.ok::<m::CrewOfferCommitter>(CommitterOfferParams {
+        space,
+        user: b.user(),
+        on: true,
+    })
+    .await;
+    let offer_of = |n: &TestNode| {
+        testkit::space_state(&n.node, &space)
+            .and_then(|s| s.committer_offers.get(&b.user()).copied())
+    };
+    eventually("B가 제안을 받음", || async {
+        (offer_of(&b) == Some(false)).then_some(())
+    })
+    .await;
+    assert!(o.call::<m::CrewSetCommitter>(set_b.clone()).await.is_err());
+    b.ok::<m::CrewAnswerCommitter>(accept).await;
+
+    // 수락한 B의 기기는 볼 수 없는 채널의 키 그룹에도 듭니다(소유자 기기가 넣음). 채널은 여전히 읽지 못합니다.
+    wait_channel_group(
+        &[&o, &c, &b],
+        space,
+        secret,
+        &[d_o, dc, db],
+        "수락한 B가 비공개 채널 그룹에 들어감",
+    )
+    .await;
+    let st = testkit::space_state(&b.node, &space).expect("상태");
+    assert!(st.holds_channel_keys(&b.user(), &secret));
+    assert!(
+        !st.channel_permissions(&b.user(), &secret)
+            .contains(Permissions::VIEW_CHANNEL)
+    );
+    assert!(
+        b.call::<m::MessageList>(list_params(space, secret))
+            .await
+            .is_err(),
+        "키를 받아도 볼 수 없는 채널은 읽지 못함"
+    );
+    eventually("소유자가 수락을 봄", || async {
+        (offer_of(&o) == Some(true)).then_some(())
+    })
+    .await;
+    o.ok::<m::CrewSetCommitter>(set_b).await;
+    eventually("B가 본 멤버 관리자 기기가 B", || async {
+        (testkit::committer_of(&b.node, &space) == Some(db)).then_some(())
+    })
+    .await;
+
+    // B가 맡은 뒤의 변경: 새 멤버 E가 들어와 비밀 역할을 받으면 B가 크루 그룹과 비공개 그룹에 넣습니다.
+    let e = cl.node("e").await;
+    let de = dev(&e);
+    connect_both(&b, &e).await;
+    connect_both(&o, &e).await;
+    // 초대한 기기(소유자)가 멤버 관리자 기기가 아니라, 가입이 바로 끝났는지는 보지 않고 B가 넣을 때까지 기다립니다.
+    let url = invite_url(&o, space, 1).await;
+    assert_eq!(e.ok::<m::InviteJoin>(UrlParams { url }).await.space, space);
+    wait_member(&b, space, e.user()).await;
+    wait_space_group(&[&b, &o, &c, &e], space, &[de], "B가 E를 크루 그룹에 넣음").await;
+    o.ok::<m::MemberSetRoles>(MemberSetRolesParams {
+        space,
+        user: e.user(),
+        roles: vec![secret_role],
+    })
+    .await;
+    wait_channel_group(
+        &[&b, &o, &c, &e],
+        space,
+        secret,
+        &[db, d_o, dc, de],
+        "B가 E를 비공개 채널 그룹에 넣음",
+    )
+    .await;
+    send_when_ready(&e, space, secret, "새 멤버의 비밀").await;
+    sees_text(&c, space, secret, "새 멤버의 비밀").await;
+    sees_text(&o, space, secret, "새 멤버의 비밀").await;
+
+    // 제안을 거두면 소유자 기기가 다시 맡고, B의 기기는 비공개 그룹에서 빠집니다.
+    o.ok::<m::CrewOfferCommitter>(CommitterOfferParams {
+        space,
+        user: b.user(),
+        on: false,
+    })
+    .await;
+    eventually("소유자 기기가 다시 맡음", || async {
+        (testkit::committer_of(&c.node, &space) == Some(d_o)).then_some(())
+    })
+    .await;
+    eventually(
+        "B의 기기가 비공개 채널 그룹에서 빠짐",
+        || async {
+            let members = testkit::key_group_members(&o.node, &space, Some(secret))?;
+            (!members.contains(&db) && members.contains(&de)).then_some(())
+        },
+    )
+    .await;
+    send_when_ready(&c, space, secret, "거둔 뒤 비밀").await;
+    sees_text(&e, space, secret, "거둔 뒤 비밀").await;
+    sees_text(&o, space, secret, "거둔 뒤 비밀").await;
 }
 
 // ───────────── 12. 사이 판보다 먼저 온 판 ─────────────

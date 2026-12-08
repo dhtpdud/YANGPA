@@ -5,7 +5,7 @@
 //! 상태는 후보마다 작성자가 적은 기준점의 상태([`KeyPoints::at`])라 어느 노드에서나 같습니다.
 //!
 //! 후보 하나는 한 갱신의 조각 모두입니다. 조각마다 자기 기준점 상태로 [`authorize_scoped`]를 통과해야 넣고(작성 기기가
-//! 확정 기기, 그 그룹을 쓰는 채널이 있음), 조각이 다 모이면 앞 갱신을 기준으로 판정합니다.
+//! 멤버 관리자 기기, 그 그룹을 쓰는 채널이 있음), 조각이 다 모이면 앞 갱신을 기준으로 판정합니다.
 //!
 //! - **사슬**: 순번·`prev`(앞 갱신의 첫 조각)·앞 약속이 앞 갱신과 이어지고, 기준점이 앞 갱신의 기준점을 조상으로 둡니다
 //!   (작성자가 기준점을 거꾸로 돌려 그때의 권한을 되살리지 못하게).
@@ -25,8 +25,8 @@
 //! 이긴 갈래로 옮깁니다). [`KEEP_SEQS`]보다 깊은 갈래 바꿈은 하지 않습니다(그 앞 후보는 정리).
 //!
 //! **후보 상한**: 같은 순번에서 작성 기기마다 순위가 좋은 [`MAX_FORKS`]개, 모두 합쳐 [`MAX_SEQ_CANDS`]개만 들고, 넘으면
-//! 순위가 가장 나쁜 것을 버립니다. 남는 집합이 받은 후보 집합만의 함수라 도착 순서와 무관하고, 옛 확정 기기가 끝나지
-//! 않는 머리를 쏟아내도 자기 몫만 채울 뿐 지금 확정 기기의 후보를 밀어내지 못합니다. 머리보다 먼저 온 이어지는 조각은
+//! 순위가 가장 나쁜 것을 버립니다. 남는 집합이 받은 후보 집합만의 함수라 도착 순서와 무관하고, 옛 멤버 관리자 기기가 끝나지
+//! 않는 머리를 쏟아내도 자기 몫만 채울 뿐 지금 멤버 관리자 기기의 후보를 밀어내지 못합니다. 머리보다 먼저 온 이어지는 조각은
 //! 작성 기기마다 [`MAX_AUTHOR_ORPHANS`]개까지 들고 있다가 머리가 오면 붙입니다. 같은 번호의 조각이 둘이거나 목록이
 //! 겹치는 조각이 붙은 후보는 거부합니다(어느 조각을 먼저 받았든 같은 결과).
 //!
@@ -35,9 +35,9 @@
 //! 순번부터 다시 판정합니다. 빈 구간을 낀 상태로는 조각을 거부하지 않고 기다립니다([`AuthError::AnchorUnknown`]).
 //!
 //! **지금 상태**: 고르는 데는 쓰지 않고(쓰면 판정 시각에 따라 노드마다 갈래가 갈림), 쓸 수 있는지에만 씁니다. 이긴 사슬의
-//! 갱신은 작성 기기가 지금도 표를 가질 자격(지금 확정 기기, 또는 소유자·ADMINISTRATOR의 활성 기기)이 있거나, 뒤에 그런
-//! 갱신이 이어 붙어 있어야 씁니다([`GroupChain::send_tip`]). 그래서 강등·폐기된 옛 확정 기기가 옛 기준점으로 낸 갱신은
-//! 쓰이지 않고, 확정 기기가 바뀌어도 자격이 남은 옛 확정 기기의 정직한 갱신은 그대로 쓰입니다. 쓸 수 있는 끝이 없으면
+//! 갱신은 작성 기기가 지금도 표를 가질 자격(지금 멤버 관리자 기기, 또는 소유자·ADMINISTRATOR의 활성 기기)이 있거나, 뒤에 그런
+//! 갱신이 이어 붙어 있어야 씁니다([`GroupChain::send_tip`]). 그래서 강등·폐기된 옛 멤버 관리자 기기가 옛 기준점으로 낸 갱신은
+//! 쓰이지 않고, 멤버 관리자 기기가 바뀌어도 자격이 남은 옛 멤버 관리자 기기의 정직한 갱신은 그대로 쓰입니다. 쓸 수 있는 끝이 없으면
 //! 보낼 키도 없습니다(이미 정리한 옛 바닥으로 돌아가지 않음).
 //!
 //! **체크포인트**: 체크포인트 본문의 키 머리([`KeyHead`]: 순번, 뿌리 약속, 머리 이벤트, 크루 순번, 새 T의 크루 순번,
@@ -54,7 +54,7 @@
 //! 있거나, 기준점이 모두 C의 조상이면(C를 모르고 낸 것) 늦은 이벤트로 거부하고 이미 받은 것도 버립니다
 //! ([`AuthError::LateEvent`]). 판정은 기준점 가운데 `After`만으로 셉니다(C의 조상은 C 상태에 이미 들어 있음). 기준점
 //! 되돌리기 검사도 앞 갱신 기준점의 `After`만 봅니다: C의 조상은 C 뒤 기준점이 늘 덮고, 그 밖의 비교는 C 뒤 이벤트끼리라
-//! 어느 노드에서나 같습니다. 확정 기기는 사슬 끝에서 지금 머리를 기준점으로 다시 냅니다. 머리가 없는 그룹(체크포인트를
+//! 어느 노드에서나 같습니다. 멤버 관리자 기기는 사슬 끝에서 지금 머리를 기준점으로 다시 냅니다. 머리가 없는 그룹(체크포인트를
 //! 쓴 기기가 모름)은 처음부터의 사슬을 그대로 씁니다.
 //!
 //! 재시작한 노드는 저장한 바닥([`ChainBase`], 체크포인트 머리까지 접은 것)에서 이어 갑니다.
@@ -66,7 +66,7 @@ use yangpa_core::checkpoint::{HeadChain, KeyHead, members_digest};
 use yangpa_core::event::{EventHeader, EventKind, Scope};
 use yangpa_core::ids::{ChannelId, DeviceId, EventId, KeyGroupId, SpaceId, UserId};
 use yangpa_core::keyupdate::{KeyUpdatePayload, MAX_PARTS};
-use yangpa_core::model::{Permissions, SpaceState};
+use yangpa_core::model::SpaceState;
 
 use super::facts::{KeyFacts, UpdateKind};
 use super::machine::keys::{Gathered, KeyView, full};
@@ -145,7 +145,7 @@ impl KeyPoints for Resolver {
 
 /// 같은 순번에서 작성 기기 하나가 들 수 있는 후보 수(순위가 좋은 것부터).
 pub const MAX_FORKS: usize = 8;
-/// 같은 순번에 드는 후보 수 합계 상한(순위가 좋은 것부터). 확정 기기였던 기기가 이만큼 많을 때만 닿습니다.
+/// 같은 순번에 드는 후보 수 합계 상한(순위가 좋은 것부터). 멤버 관리자 기기였던 기기가 이만큼 많을 때만 닿습니다.
 pub const MAX_SEQ_CANDS: usize = 64;
 /// 작성 기기마다 머리를 기다리는 이어지는 조각 수 상한.
 pub const MAX_AUTHOR_ORPHANS: usize = 64;
@@ -197,7 +197,7 @@ pub struct ChainChange {
     pub dropped: Vec<EventId>,
 }
 
-/// 같은 작성 기기가 같은 순번에 낸 서로 다른 유효한 갱신 둘(확정 기기의 두 판, 증거로 남김).
+/// 같은 작성 기기가 같은 순번에 낸 서로 다른 유효한 갱신 둘(멤버 관리자 기기의 두 판, 증거로 남김).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Equivocation {
     pub seq: u64,
@@ -288,16 +288,12 @@ struct Orphan {
     facts: KeyFacts,
 }
 
-/// 지금 상태에서 갱신을 쓸 수 있는 작성 기기: 지금 확정 기기, 또는 표를 가질 자격(소유자·ADMINISTRATOR 멤버의 활성
-/// 기기)이 남은 기기.
+/// 지금 상태에서 갱신을 쓸 수 있는 작성 기기: 지금 멤버 관리자 기기, 또는 표를 가질 자격(소유자·ADMINISTRATOR 멤버·제안을
+/// 수락한 멤버의 활성 기기, [`SpaceState::key_trusted`])이 남은 기기.
 fn author_ok(now: &SpaceState, user: &UserId, device: &DeviceId) -> bool {
     now.is_member(user)
         && now.device_belongs(user, device)
-        && (*device == now.committer
-            || *user == now.owner
-            || now
-                .base_permissions(user)
-                .contains(Permissions::ADMINISTRATOR))
+        && (*device == now.committer || now.key_trusted(user))
 }
 
 /// 키 그룹 하나의 `KeyUpdate` 사슬.
@@ -417,7 +413,7 @@ impl GroupChain {
     /// 받아들인 체크포인트의 이 그룹 키 머리에 사슬을 맞춥니다. 모든 노드가 같은 사슬을 보게 하는 규칙입니다(머리에서
     /// 시작한 새 멤버, 그 전부터 있던 멤버, 다시 시작한 멤버, 뒤처진 멤버):
     /// - 머리 순번 뒤 후보 가운데 늦은 것([`Self::late`])은 버립니다: 체크포인트를 쓴 기기가 몰랐던 갱신이라 새 멤버는 그것을
-    ///   늦은 이벤트로 거부합니다. 그 확정 기기는 사슬 끝에서 새로 냅니다.
+    ///   늦은 이벤트로 거부합니다. 그 멤버 관리자 기기는 사슬 끝에서 새로 냅니다.
     /// - 바닥이 이미 머리 뒤까지 접혔으면(쓸 수 있는 갱신이 [`KEEP_SEQS`]를 넘음) 그대로 둡니다. 아니면 바닥을 머리에서
     ///   세운 마디로 바꾸고(이긴 사슬이 그 순번의 같은 갱신을 지나도 같은 마디로), 머리 뒤 후보는 그 위에서 다시 판정합니다.
     ///   그 갱신 뒤 멤버를 알고 요약이 맞으면 멤버도 그대로 씁니다.
@@ -615,7 +611,7 @@ impl GroupChain {
             .expect("사슬에는 유효한 후보만")
     }
 
-    /// 이긴 사슬의 끝(받아들인 마지막 유효한 갱신). 확정 기기는 여기에 이어 냅니다. 지금 보내는 데 쓸 수 있는지는
+    /// 이긴 사슬의 끝(받아들인 마지막 유효한 갱신). 멤버 관리자 기기는 여기에 이어 냅니다. 지금 보내는 데 쓸 수 있는지는
     /// [`GroupChain::send_tip`].
     pub fn tip(&self) -> GroupTip {
         match self.chain.len().checked_sub(1) {
@@ -625,7 +621,7 @@ impl GroupChain {
     }
 
     /// 지금 보내는 데 쓸 수 있는 사슬 끝. 이긴 사슬이 있는데 쓸 수 있는 갱신이 하나도 없으면 `None`입니다(이미 정리한
-    /// 바닥은 그 뒤 갱신이 뺀 기기도 아는 키라 돌아가지 않음). 새 확정 기기가 사슬에 이어 내면 다시 생깁니다.
+    /// 바닥은 그 뒤 갱신이 뺀 기기도 아는 키라 돌아가지 않음). 새 멤버 관리자 기기가 사슬에 이어 내면 다시 생깁니다.
     pub fn send_tip(&self) -> Option<GroupTip> {
         let t = match self.usable.checked_sub(1) {
             Some(i) => &self.chain_node(i).tip,
@@ -635,8 +631,8 @@ impl GroupChain {
         (t.seq > 0).then(|| t.clone())
     }
 
-    /// 이긴 사슬에서 (순번, 뿌리 약속)이 맞는 갱신의 끝. 지금 상태로는 아직 쓸 수 없는 뒷부분(바뀌기 전 확정 기기가 낸
-    /// 갱신)도 봅니다. 그 상태를 넘겨받은 새 확정 기기가 여기에 이어 붙이면 앞 갱신도 쓸 수 있게 됩니다.
+    /// 이긴 사슬에서 (순번, 뿌리 약속)이 맞는 갱신의 끝. 지금 상태로는 아직 쓸 수 없는 뒷부분(바뀌기 전 멤버 관리자 기기가 낸
+    /// 갱신)도 봅니다. 그 상태를 넘겨받은 새 멤버 관리자 기기가 여기에 이어 붙이면 앞 갱신도 쓸 수 있게 됩니다.
     pub fn winning_at(&self, seq: u64, root_commit: &[u8; 32]) -> Option<GroupTip> {
         if self.base.tip.seq == seq && self.base.tip.root_commit == *root_commit {
             return Some(self.base.tip.clone());
@@ -668,7 +664,7 @@ impl GroupChain {
         }
     }
 
-    /// 아직 알리지 않은 두 판(같은 작성 기기가 같은 순번에 낸 유효한 갱신 둘). 정직한 확정 기기는 거부된 갱신만 같은
+    /// 아직 알리지 않은 두 판(같은 작성 기기가 같은 순번에 낸 유효한 갱신 둘). 정직한 멤버 관리자 기기는 거부된 갱신만 같은
     /// 순번으로 다시 내므로, 둘 다 유효하면 갈래를 나눠 보낸 증거입니다.
     pub fn take_equivocations(&mut self) -> Vec<Equivocation> {
         let mut out = Vec::new();
@@ -1065,7 +1061,7 @@ impl GroupChain {
         self.reported.retain(|(s, _)| *s > floor);
     }
 
-    /// 확정 기기가 내기 전에 봅니다: 합친 갱신 `payload`를 기준점 `anchor`, 논리 시계 `lamport`로 `user`의 `author` 기기가
+    /// 멤버 관리자 기기가 내기 전에 봅니다: 합친 갱신 `payload`를 기준점 `anchor`, 논리 시계 `lamport`로 `user`의 `author` 기기가
     /// 사슬 끝에 이어 내면 받아들여질지(넣을 때와 같은 늦은 갱신 규칙과 판정). 받아들여지지 않을 갱신을 내면 멤버마다
     /// 갈래 자리만 차지하므로 내지 않고 다시 시도합니다.
     pub fn would_accept(
@@ -1220,11 +1216,7 @@ impl GroupChain {
             };
             *by_user.entry(*u).or_insert_with(|| {
                 kp.state.is_member(u)
-                    && channels.iter().any(|ch| {
-                        kp.state
-                            .channel_permissions(u, ch)
-                            .contains(Permissions::VIEW_CHANNEL)
-                    })
+                    && channels.iter().any(|ch| kp.state.holds_channel_keys(u, ch))
             })
         };
         let before = &parent.tip.members;

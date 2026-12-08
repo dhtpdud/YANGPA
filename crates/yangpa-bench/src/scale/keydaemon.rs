@@ -1,16 +1,16 @@
 //! 실제 데몬으로 키 그룹 재기(`yangpa-bench scale --keytree-daemon 3000`).
 //!
-//! [`super::keyreal`]은 확정 기기 키 트리 코드만 떼어 돌리고, 이것은 데몬 노드를 띄워 데몬 쪽 경로를 그대로 탑니다: 확정
+//! [`super::keyreal`]은 멤버 관리자 기기 키 트리 코드만 떼어 돌리고, 이것은 데몬 노드를 띄워 데몬 쪽 경로를 그대로 탑니다: 확정
 //! 기기 바퀴(`keygroup::committer`: 묶음 창, 크루 갱신 조각·조각 블롭·받은편지함 묶음 발행), 멤버 적용(`keygroup::member`),
 //! 보내는 쪽 규칙(메시지 키 묶음 없음), 가입(초대 링크·가입 묶음), 옛 상태 키 묻기(`GetStateKeys`).
 //!
-//! - 노드: 확정 기기 A(소유자), 실제 멤버 B, 재는 때마다 새로 드는 실제 가입자. 셋 다 로컬 TCP로 잇습니다(Tor 없음).
+//! - 노드: 멤버 관리자 기기 A(소유자), 실제 멤버 B, 재는 때마다 새로 드는 실제 가입자. 셋 다 로컬 TCP로 잇습니다(Tor 없음).
 //! - 크루 크기는 지어낸 멤버(`testkit::synthetic_members`, 상자 키는 아무도 열 수 없는 값)로 채웁니다. 사용자 기기는 2대씩,
 //!   밴 물결 사용자는 50대씩, 탈퇴·기록 나이용 사용자는 1대씩입니다.
 //! - 바이트는 A가 저장한 이벤트의 전송 인코딩(postcard `SignedEvent`) 크기입니다. "기기당 받기"는 크루 기기 하나가 그
 //!   작업으로 받는 공간 스트림 키 갱신 전부입니다(트리 전체 재키는 머리 이벤트 + 조각 블롭의 자기 사용자 조각).
 //! - 불변식(작업마다): 빚 없음·전체 재키 요구 없음, 크루 그룹 멤버 = 활성 기기, 뺀 기기는 멤버가 아님, 실제 멤버 B·가입자의
-//!   크루 키 = 확정 기기 표의 크루 키(순번·키 지문). 어긋나면 `violations`에 적습니다.
+//!   크루 키 = 멤버 관리자 기기 표의 크루 키(순번·키 지문). 어긋나면 `violations`에 적습니다.
 //! - 기록 나이: 하루에 가입 1명·추방 1명(각 기기 1대), 7일마다 전체 재키로 `days`일을 돌리고, 처음·30·90·180일·끝에 새 실제
 //!   가입자의 가입 묶음 크기를 잽니다(묶음은 최근 상태 키 64개까지라 나이와 상관없어야 함).
 
@@ -69,7 +69,7 @@ pub struct DaemonRow {
     pub op: String,
     pub bytes: f64,
     pub target: Option<f64>,
-    /// 확정 기기 벽시계(요청부터 사슬 끝이 나아갈 때까지, 묶음 창 포함).
+    /// 멤버 관리자 기기 벽시계(요청부터 사슬 끝이 나아갈 때까지, 묶음 창 포함).
     pub secs: Option<f64>,
     pub detail: String,
 }
@@ -208,7 +208,7 @@ struct Joined {
     inbox: usize,
     /// 가입 전진 갱신 바이트(크루 기기 하나가 받음).
     advance: usize,
-    /// 확정 기기 벽시계(초대 응답부터 사슬 끝이 나아갈 때까지).
+    /// 멤버 관리자 기기 벽시계(초대 응답부터 사슬 끝이 나아갈 때까지).
     secs: f64,
     note: String,
 }
@@ -243,7 +243,7 @@ impl Bench {
         Ok(evs.into_iter().filter(|e| e.header.kind == kind).collect())
     }
 
-    /// 이번 단계에 확정 기기가 가진 공간 이벤트(종류·짧은 ID)와 `n`에 있는지(+/-). 멈춘 곳을 찾을 때만 씁니다.
+    /// 이번 단계에 멤버 관리자 기기가 가진 공간 이벤트(종류·짧은 ID)와 `n`에 있는지(+/-). 멈춘 곳을 찾을 때만 씁니다.
     fn presence(&self, n: &Node) -> String {
         let evs =
             testkit::stream_events_since(&self.a, &self.space, StreamId::Space, self.mark, 64)
@@ -275,7 +275,7 @@ impl Bench {
         }
     }
 
-    /// 작업 뒤 불변식. `gone`은 이번에 뺀 기기, `members`는 크루 키가 확정 기기 표와 같아야 할 실제 노드.
+    /// 작업 뒤 불변식. `gone`은 이번에 뺀 기기, `members`는 크루 키가 멤버 관리자 기기 표와 같아야 할 실제 노드.
     async fn invariants(
         &mut self,
         op: &str,
@@ -299,13 +299,13 @@ impl Bench {
         );
         let crew = yangpa_core::ids::KeyGroupId::crew(&self.space);
         for (i, n) in members.iter().enumerate() {
-            // 확정 기기가 곧바로 한 바퀴 더 돌 수 있어(그룹 다시 넣기 등) 멤버와 표가 같은 순번일 때 키를 견줍니다.
+            // 멤버 관리자 기기가 곧바로 한 바퀴 더 돌 수 있어(그룹 다시 넣기 등) 멤버와 표가 같은 순번일 때 키를 견줍니다.
             let started = Instant::now();
             let deadline = started + Duration::from_secs(STEP_SECS.load(Ordering::Relaxed));
             let mut told = false;
             loop {
-                let snap =
-                    testkit::key_table_snapshot(&self.a, &self.space).context("확정 기기 표")?;
+                let snap = testkit::key_table_snapshot(&self.a, &self.space)
+                    .context("멤버 관리자 기기 표")?;
                 let table =
                     testkit::key_table_digests(&self.a, &self.space, &snap).context("표 지문")?;
                 let want = table.get(&crew).copied();
@@ -325,7 +325,7 @@ impl Bench {
                 if same_seq || Instant::now() > deadline {
                     self.check(
                         &format!(
-                            "{op}: 멤버 {i}의 크루 키 ≠ 확정 기기 표(멤버 순번 {:?}, 표 순번 {:?}, 사슬 끝 {})",
+                            "{op}: 멤버 {i}의 크루 키 ≠ 멤버 관리자 기기 표(멤버 순번 {:?}, 표 순번 {:?}, 사슬 끝 {})",
                             got.map(|g| g.0),
                             want.map(|w| w.0),
                             t.seq
@@ -608,7 +608,7 @@ async fn run_inner(opts: &DaemonOpts, dir: &Path, net: &mut Net) -> Result<Daemo
     });
     let mut joiner_by_age = vec![(0, inbox as f64)];
 
-    // 5. 밴 물결: API로 잇달아 밴합니다. 바퀴를 미루지 않으므로 확정 기기의 묶음 창(빚이 늘면 늘어남)이 실제로 몇 개의
+    // 5. 밴 물결: API로 잇달아 밴합니다. 바퀴를 미루지 않으므로 멤버 관리자 기기의 묶음 창(빚이 늘면 늘어남)이 실제로 몇 개의
     //    갱신으로 묶는지를 잽니다.
     if !ban_list.is_empty() {
         progress("밴 물결");
@@ -656,7 +656,7 @@ async fn run_inner(opts: &DaemonOpts, dir: &Path, net: &mut Net) -> Result<Daemo
         let (head, parts, secs) = x.crew_update(seq, started).await?;
         x.invariants("전체 재키", &[], &[b.clone(), c.clone()])
             .await?;
-        // 실제 멤버 B가 확정 기기에게 자기 사용자 몫만 묻는 답(`GetKeyShard`)의 전송 크기.
+        // 실제 멤버 B가 멤버 관리자 기기에게 자기 사용자 몫만 묻는 답(`GetKeyShard`)의 전송 크기.
         let shard_answer = match testkit::last_shard_blob(&a, &space) {
             Some(blob) if depth > 0 => {
                 let r = testkit::net_request(
@@ -850,7 +850,7 @@ async fn direct_removal(a: &Arc<Node>, b: &Arc<Node>, devices: usize) -> Result<
         general: ChannelId([0; 16]),
         token,
         mark: 0,
-        // B는 이 크루에 들지 않습니다(확정 기기 쪽 바이트만 잼).
+        // B는 이 크루에 들지 않습니다(멤버 관리자 기기 쪽 바이트만 잼).
         mirror_b: false,
         checks: 0,
         violations: Vec::new(),

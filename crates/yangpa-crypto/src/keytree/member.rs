@@ -125,7 +125,7 @@ impl MemberKeys {
 
     /// 다음 갱신(합친 페이로드)을 적용한 새 값. 순번이 이어지지 않거나([`KeyUpdateError::SeqGap`]) 앞 약속이 다르면
     /// ([`KeyUpdateError::ChainMismatch`]) 적용하지 않습니다. 계산한 T가 약속과 다르면
-    /// [`KeyUpdateError::RootCommitMismatch`]입니다(확정 기기가 기기마다 다른 키를 줬다는 증거).
+    /// [`KeyUpdateError::RootCommitMismatch`]입니다(멤버 관리자 기기가 기기마다 다른 키를 줬다는 증거).
     pub fn apply(&self, payload: &KeyUpdatePayload, cx: &MemberCtx<'_>) -> Result<MemberKeys> {
         let base = Base {
             space: self.space,
@@ -399,7 +399,7 @@ fn step(
     let mine = prev.map(|m| m.r.clone()).or(got_r);
     let r = match &p.r_ct {
         Some(ct) => {
-            // 계산한 T로 r_ct가 열리지 않으면 T가 약속과 다른 것입니다(확정 기기가 서명한 페이로드 안의 값이므로
+            // 계산한 T로 r_ct가 열리지 않으면 T가 약속과 다른 것입니다(멤버 관리자 기기가 서명한 페이로드 안의 값이므로
             // 증거 쪽 오류로 냄).
             let r = keysched::open_r(&t, &base.space, &base.group, p.seq, &p.salt, ct)
                 .map_err(|_| KeyUpdateError::RootCommitMismatch)?;

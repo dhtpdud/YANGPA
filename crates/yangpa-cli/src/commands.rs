@@ -879,11 +879,12 @@ impl Ctx {
                     .iter()
                     .map(|c| Candidate::new(c.device, c.name.clone()))
                     .collect();
-                let device = resolve(&input, "확정 기기 후보", &items).map_err(|e| anyhow!(e))?;
+                let device =
+                    resolve(&input, "멤버 관리자 기기 후보", &items).map_err(|e| anyhow!(e))?;
                 self.client
                     .request::<m::CrewSetCommitter>(CommitterSetParams { space, device })
                     .await?;
-                self.done("확정 기기를 바꿨습니다. 새 기기가 그룹을 넘겨받는 동안 잠시 가입·기기 추가가 늦어질 수 있습니다.")
+                self.done("멤버 관리자 기기를 바꿨습니다. 새 기기가 그룹을 넘겨받는 동안 잠시 가입·기기 추가가 늦어질 수 있습니다.")
             }
         }
     }

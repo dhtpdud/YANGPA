@@ -1829,6 +1829,7 @@ fn sample_state(owner: UserId) -> SpaceState {
         subscriber_roles: Default::default(),
         door: None,
         invite_seals: Default::default(),
+        committer_offers: Default::default(),
         volatile_caps: Default::default(),
     }
 }

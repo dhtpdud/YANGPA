@@ -134,7 +134,7 @@ impl CostClass {
             CostClass::Revoke => "기기 폐기",
             CostClass::FlipOut => "권한 잃음",
             CostClass::Ban => "밴 물결",
-            CostClass::Committer => "확정 기기 변경",
+            CostClass::Committer => "멤버 관리자 기기 변경",
             CostClass::Backup => "예비 기기",
             CostClass::TimeRotation => "시간 회전",
             CostClass::FullRekey => "전체 재키",
@@ -348,7 +348,7 @@ impl ClassStats {
     }
 }
 
-/// 확정 기기 CPU 어림.
+/// 멤버 관리자 기기 CPU 어림.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Cpu {
     pub xwing: u64,
@@ -379,7 +379,7 @@ pub struct KeyRun {
     pub classes: Vec<ClassStats>,
     pub invariants: InvariantReport,
     pub notes: Vec<(String, String)>,
-    /// 기록 전체의 확정 기기 CPU(처음 구성 제외)와 그중 가장 무거운 작업 하나.
+    /// 기록 전체의 멤버 관리자 기기 CPU(처음 구성 제외)와 그중 가장 무거운 작업 하나.
     pub cpu: Cpu,
     pub cpu_max_op: Cpu,
     /// 비공개 키 그룹에 들지 않은 크루 기기 하나가 하루에 받는 키 바이트(처음 구성 제외).
@@ -569,7 +569,7 @@ fn run_scheme(
         kn.begin();
         match (&ev.op, fork.as_mut()) {
             (Op::PartitionStart { .. }, None) => {
-                // 갈라짐: 지금 갈래가 A, 복제가 B. B쪽에서 소유자가 확정 기기를 바꿉니다(넘겨받지 못함).
+                // 갈라짐: 지금 갈래가 A, 복제가 B. B쪽에서 소유자가 멤버 관리자 기기를 바꿉니다(넘겨받지 못함).
                 let a = scheme.boxed_clone();
                 let world_a = world.clone();
                 let mut world_b = world.clone();
@@ -594,7 +594,7 @@ fn run_scheme(
                 });
             }
             (Op::PartitionEnd, Some(_)) => {
-                // 합친 상태에서는 B쪽 확정 기기 변경이 이깁니다. B 갈래가 A쪽 변화를 받아 맞춥니다.
+                // 합친 상태에서는 B쪽 멤버 관리자 기기 변경이 이깁니다. B 갈래가 A쪽 변화를 받아 맞춥니다.
                 let f = fork.take().expect("갈라짐 중");
                 kn.set_view(View::Main, ALL_VIEWS);
                 kn.merge_views();
@@ -735,7 +735,7 @@ impl PendingGroup {
     }
 }
 
-/// 확정 기기의 묶음 창: 첫 변화부터 `window_ms` 뒤에 냅니다. `extend`면 제거가 이어지는 동안 첫 제거부터
+/// 멤버 관리자 기기의 묶음 창: 첫 변화부터 `window_ms` 뒤에 냅니다. `extend`면 제거가 이어지는 동안 첫 제거부터
 /// `window_max_ms`까지 늘립니다.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Pending {
@@ -903,7 +903,7 @@ mod tests {
         )
     }
 
-    /// 300대·2일 기록(확정 기기 폐기·강등·잃음·넘김, 넘겨준 옛 확정 기기의 강등·폐기, 예비 기기 교체·폐기, 갈라짐,
+    /// 300대·2일 기록(멤버 관리자 기기 폐기·강등·잃음·넘김, 넘겨준 옛 멤버 관리자 기기의 강등·폐기, 예비 기기 교체·폐기, 갈라짐,
     /// 밴 물결 포함)에서 키 트리 모형은 위반이 없습니다. 표 보유 기기가 빠질 때 전체 재키를 빼거나 제거 회전을
     /// 빼면 검사기가 잡습니다.
     #[test]
@@ -922,7 +922,7 @@ mod tests {
                     ..
                 }
             )),
-            "확정 기기 폐기 없음"
+            "멤버 관리자 기기 폐기 없음"
         );
         let r = run(
             SchemeKind::KeyTree,
@@ -933,7 +933,7 @@ mod tests {
         assert!(r.invariants.tracked);
         assert_eq!(r.invariants.checked, r.invariants.devices);
         assert_eq!(r.invariants.violations(), 0, "{:#?}", r.invariants);
-        // 확정 기기 강등·폐기·잃음, 갈라짐(B쪽 잃음), 옛 확정 기기 강등·폐기, 예비 기기 교체·폐기 = 8번.
+        // 멤버 관리자 기기 강등·폐기·잃음, 갈라짐(B쪽 잃음), 옛 멤버 관리자 기기 강등·폐기, 예비 기기 교체·폐기 = 8번.
         let full = r.class(CostClass::FullRekey, true).expect("전체 재키");
         assert!(
             full.count >= 8,
@@ -949,8 +949,8 @@ mod tests {
         assert!(no_rot.invariants.i2_stale > 0, "{:#?}", no_rot.invariants);
     }
 
-    /// 옛 MLS도 같은 기록에서 위반이 없습니다(경로 있는 커밋으로만 제거). 2일 기록이라 새 확정 기기가 가입 기기인
-    /// 커밋(비공개 그룹의 유일한 기기가 옛 확정 기기)도 지납니다.
+    /// 옛 MLS도 같은 기록에서 위반이 없습니다(경로 있는 커밋으로만 제거). 2일 기록이라 새 멤버 관리자 기기가 가입 기기인
+    /// 커밋(비공개 그룹의 유일한 기기가 옛 멤버 관리자 기기)도 지납니다.
     #[test]
     fn legacy_mls_small_trace_no_key_violations() {
         let t = small_trace(2.0);
@@ -1035,7 +1035,7 @@ mod tests {
         }
     }
 
-    /// 지금 MLS: 새 확정 기기가 아직 멤버가 아닌 그룹(유일한 MLS 멤버가 옛 확정 기기)의 커밋은 새 기기에 웰컴 봉인
+    /// 지금 MLS: 새 멤버 관리자 기기가 아직 멤버가 아닌 그룹(유일한 MLS 멤버가 옛 멤버 관리자 기기)의 커밋은 새 기기에 웰컴 봉인
     /// 하나뿐입니다(전에는 봉인 수를 n − 1 − 가입 수로 세어 디버그 빌드에서 뺄셈이 넘쳤음).
     #[test]
     fn legacy_mls_committer_joining_private_group() {
@@ -1058,14 +1058,14 @@ mod tests {
             RunOpts::default(),
         );
         assert_eq!(r.invariants.violations(), 0, "{:#?}", r.invariants);
-        // 그룹 1: 사용자 5의 기기 2대에 경로 + 새 확정 기기 웰컴 = 3, 그룹 2: 새 확정 기기 웰컴 = 1.
+        // 그룹 1: 사용자 5의 기기 2대에 경로 + 새 멤버 관리자 기기 웰컴 = 3, 그룹 2: 새 멤버 관리자 기기 웰컴 = 1.
         let c = r
             .class(CostClass::Committer, false)
-            .expect("확정 기기 변경");
+            .expect("멤버 관리자 기기 변경");
         assert_eq!((c.count, c.sum.xwing), (2, 4), "{c:?}");
     }
 
-    /// 넘겨준 옛 확정 기기(표 보유 기기)가 강등·폐기되거나 비공개 그룹 자격을 잃을 때, 예비 기기가 바뀔 때 키 트리는
+    /// 넘겨준 옛 멤버 관리자 기기(표 보유 기기)가 강등·폐기되거나 비공개 그룹 자격을 잃을 때, 예비 기기가 바뀔 때 키 트리는
     /// 전체 재키합니다. 빼면(망가뜨린 모형) 옛 leaf_master로 새 잎·경로를 계산해 I2로 잡힙니다.
     #[test]
     fn key_tree_rekeys_when_former_committer_or_backup_leaves() {

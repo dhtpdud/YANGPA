@@ -17,7 +17,7 @@ fn leave_at(c: &mut Chain, u: &User, parents: &[EventId], lamport: u64) -> Event
     id
 }
 
-/// 확정 기기가 볼 수 없었던(갱신 머리의 조상이 아닌) 동시 탈퇴는 이미 적용된 정직한 Rotate를 뒤집지 않고 빚으로 남아
+/// 멤버 관리자 기기가 볼 수 없었던(갱신 머리의 조상이 아닌) 동시 탈퇴는 이미 적용된 정직한 Rotate를 뒤집지 않고 빚으로 남아
 /// 다음 갱신으로 넘어갑니다. 머리의 조상인 제거는 빠뜨릴 수 없고, 빚 밖의 기기는 뺄 수 없습니다.
 #[test]
 fn concurrent_leave_carries_over_to_next_update() {
@@ -135,7 +135,7 @@ fn group_fork_slots_do_not_depend_on_arrival() {
     const { assert!(MAX_SEQ_CANDS >= MAX_FORKS) };
 }
 
-/// 강등된 옛 확정 기기가 옛 기준점으로 끝나지 않는 머리를 순번마다 가득 내도, 지금 확정 기기의 갱신은 자기 자리로
+/// 강등된 옛 멤버 관리자 기기가 옛 기준점으로 끝나지 않는 머리를 순번마다 가득 내도, 지금 멤버 관리자 기기의 갱신은 자기 자리로
 /// 들어가 이깁니다(크루 순번이 커서).
 #[test]
 fn ex_committer_cannot_fill_fork_slots() {
@@ -197,7 +197,7 @@ fn ex_committer_cannot_fill_fork_slots() {
     );
     let r2 = put(&mut gc, &on_g1, &res);
     // a는 자기 자리만 채웁니다(순위가 더 좋은 자기 쓰레기로 자기 g1을 밀어낼 수는 있음). o의 후보는 들어갑니다.
-    assert!(r2.is_ok(), "새 확정 기기의 순번 2: {r2:?}");
+    assert!(r2.is_ok(), "새 멤버 관리자 기기의 순번 2: {r2:?}");
     let fresh1 = group_ev(
         &mut fx.cr.c.w,
         o,
@@ -207,7 +207,7 @@ fn ex_committer_cannot_fill_fork_slots() {
         group_update(g, 1, None, 2, advance(devs(&[o]))),
     );
     let r1 = put(&mut gc, &fresh1, &res);
-    assert!(r1.is_ok(), "새 확정 기기의 순번 1: {r1:?}");
+    assert!(r1.is_ok(), "새 멤버 관리자 기기의 순번 1: {r1:?}");
     // 크루 순번이 큰 fresh1이 순번 1을 가져가 사슬이 그쪽으로 옮깁니다.
     assert_eq!(gc.winners(), &[fresh1.id]);
     assert_eq!(gc.send_tip().map(|t| t.seq), Some(1));
@@ -286,7 +286,7 @@ fn undecoded_ancestor_does_not_freeze_group_chain() {
     assert_eq!(gc.tip().members, set(&devs(&[o, a, b])));
 }
 
-/// 확정 기기가 바뀌어도(옛 확정 기기는 소유자라 자격이 남음) 쓸 수 있는 사슬은 그대로이고, 작성 기기가 자격을 잃으면
+/// 멤버 관리자 기기가 바뀌어도(옛 멤버 관리자 기기는 소유자라 자격이 남음) 쓸 수 있는 사슬은 그대로이고, 작성 기기가 자격을 잃으면
 /// 정리한 옛 바닥으로 돌아가지 않고 보낼 키가 없습니다.
 #[test]
 fn usable_chain_survives_committer_change_and_never_regresses() {
@@ -324,7 +324,7 @@ fn usable_chain_survives_committer_change_and_never_regresses() {
                 prev = Some(e.id);
             }
         };
-    // 1) 소유자 기기 o가 낸 사슬: 확정 기기가 a로 바뀌어도 그대로 씀.
+    // 1) 소유자 기기 o가 낸 사슬: 멤버 관리자 기기가 a로 바뀌어도 그대로 씀.
     let mut by_owner = GroupChain::new(SPACE, g);
     chain(&mut by_owner, &mut fx.cr.c.w, o, made_admin, &res);
     assert_eq!(by_owner.tip().seq, n);
@@ -337,7 +337,7 @@ fn usable_chain_survives_committer_change_and_never_regresses() {
     assert_eq!(by_owner.send_tip().map(|t| t.seq), Some(n));
     assert_eq!(by_owner.tip().seq, n);
 
-    // 2) 확정 기기 a가 낸 사슬: a가 관리자에서 내려오면 보낼 키가 없고(옛 바닥 순번 6으로 돌아가지 않음), 사슬 끝은 그대로.
+    // 2) 멤버 관리자 기기 a가 낸 사슬: a가 관리자에서 내려오면 보낼 키가 없고(옛 바닥 순번 6으로 돌아가지 않음), 사슬 끝은 그대로.
     let mut by_admin = GroupChain::new(SPACE, g);
     chain(&mut by_admin, &mut fx.cr.c.w, a, cc, &res);
     assert_eq!(by_admin.send_tip().map(|t| t.seq), Some(n));
@@ -391,7 +391,7 @@ fn group_equivocation_is_reported_once() {
     assert!(gc.take_equivocations().is_empty());
 }
 
-/// 확정 기기는 내기 전에 사슬이 받아들일지 봅니다(받지 않을 갱신을 내면 멤버마다 갈래 자리만 차지).
+/// 멤버 관리자 기기는 내기 전에 사슬이 받아들일지 봅니다(받지 않을 갱신을 내면 멤버마다 갈래 자리만 차지).
 #[test]
 fn would_accept_dry_runs_the_next_update() {
     let fx = group_fx();

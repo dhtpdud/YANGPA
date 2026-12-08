@@ -1,6 +1,6 @@
 //! 키 그룹 `KeyUpdate`의 전송 형식(암호 없는 평문 타입).
 //!
-//! 키 그룹은 같은 키를 나눠야 하는 기기 모음입니다(크루 그룹, 열람 규칙마다의 비공개 그룹). 그룹마다 확정 기기 한 대가
+//! 키 그룹은 같은 키를 나눠야 하는 기기 모음입니다(크루 그룹, 열람 규칙마다의 비공개 그룹). 그룹마다 멤버 관리자 기기 한 대가
 //! `KeyUpdate` 사슬(`seq`가 1씩 오름)을 씁니다. 기기 256대 이하는 기기마다 직접 봉인하고(깊이 0, "직접 인코딩"),
 //! 그보다 크면 LKH 이진 트리를 씁니다("트리 인코딩"). 암호 계산은 `yangpa-crypto`의 `keysched`·`keytree`에 있고, 여기는
 //! 받는 쪽이 검증 전에 크기를 묶을 수 있는 순수 데이터와 검사만 둡니다.
@@ -209,7 +209,7 @@ pub fn sealed_recipients(envelope: &[u8]) -> Result<Vec<DeviceId>, CoreError> {
     Ok(head.wraps.into_iter().map(|w| w.device).collect())
 }
 
-/// 트리 칸 바뀜(트리 인코딩만). 칸은 확정 기기가 고릅니다(가장 왼쪽 빈 칸).
+/// 트리 칸 바뀜(트리 인코딩만). 칸은 멤버 관리자 기기가 고릅니다(가장 왼쪽 빈 칸).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LayoutOp {
     Fill { slot: u32, device: DeviceId },
@@ -240,9 +240,9 @@ pub enum KeyUpdateKind {
         #[serde(deserialize_with = "bounded::<_, _, MAX_PART_DEVICES>")]
         joined: Vec<DeviceId>,
     },
-    /// 뿌리(T)와 R만 새로(시간 회전, 새 확정 기기의 첫 회전, 덮개 그룹의 첫 갱신).
+    /// 뿌리(T)와 R만 새로(시간 회전, 새 멤버 관리자 기기의 첫 회전, 덮개 그룹의 첫 갱신).
     Refresh,
-    /// 전체 재키: 표 보유 기기(옛 확정 기기·예비 기기)가 아는 키를 모두 버립니다. 트리면 새 leaf_master(세대
+    /// 전체 재키: 표 보유 기기(옛 멤버 관리자 기기·예비 기기)가 아는 키를 모두 버립니다. 트리면 새 leaf_master(세대
     /// `generation`)로 모든 잎·노드를 새로 만들고 기기 몫은 페이로드 밖(Inbox·블롭)으로, 직접 인코딩(깊이 0)이면 새 T를
     /// 남는 기기 모두에게 봉인합니다(세대는 그대로). 같은 묶음의 제거·가입(앞 갱신 대비 바뀐 기기만)을 목록으로 실어,
     /// 기기 몫이 페이로드 밖에 있어도 해소기가 그룹 멤버를 따라갈 수 있게 합니다.
@@ -355,11 +355,11 @@ pub struct KeyUpdatePayload {
     pub group: KeyGroupId,
     /// 그룹 안 순번. 첫 갱신이 1이고 하나씩 오릅니다.
     pub seq: u64,
-    /// 앞 `KeyUpdate` 이벤트(나눴으면 첫 조각). 첫 갱신과 확정 기기가 이벤트 ID를 모를 때는 없음.
+    /// 앞 `KeyUpdate` 이벤트(나눴으면 첫 조각). 첫 갱신과 멤버 관리자 기기가 이벤트 ID를 모를 때는 없음.
     pub prev: Option<EventId>,
     pub kind: KeyUpdateKind,
     /// derive_key("yangpa/v3/key-commit", 공간 ‖ 그룹 ‖ seq ‖ T ‖ R). 받는 쪽은 계산한 T·R이 이와 같은지 봅니다(R도
-    /// 묶어, 확정 기기나 중계한 멤버가 가입자에게 다른 R을 주면 드러남).
+    /// 묶어, 멤버 관리자 기기나 중계한 멤버가 가입자에게 다른 R을 주면 드러남).
     pub root_commit: [u8; 32],
     /// 앞 갱신의 `root_commit`(첫 갱신은 0). 받는 쪽이 자기 사슬과 이어지는지 봅니다.
     pub prev_root_commit: [u8; 32],

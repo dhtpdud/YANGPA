@@ -640,6 +640,20 @@
     },
     {
       "destructive": "no",
+      "human_only": true,
+      "name": "crew.offer_committer",
+      "scope": "admin",
+      "space": "required"
+    },
+    {
+      "destructive": "no",
+      "human_only": true,
+      "name": "crew.answer_committer",
+      "scope": "write",
+      "space": "required"
+    },
+    {
+      "destructive": "no",
       "human_only": false,
       "name": "member.list",
       "scope": "read",

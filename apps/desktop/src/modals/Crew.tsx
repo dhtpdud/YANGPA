@@ -74,7 +74,7 @@ export async function joinCrew(url: string) {
   if (!r) return;
   await s.refreshSpaces();
   if (r.status !== 'joined') {
-    s.toast('info', t('참가 요청을 보냈습니다. 크루의 확정 노드가 처리하면 들어가집니다.'));
+    s.toast('info', t('참가 요청을 보냈습니다. 크루의 멤버 관리자 기기가 처리하면 들어가집니다.'));
     return;
   }
   const view = await s.ensureSpace(r.space, true);

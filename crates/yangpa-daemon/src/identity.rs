@@ -1003,7 +1003,7 @@ fn notify_peers(node: &Arc<Node>, list: &SignedDeviceList) {
 }
 
 /// 이 공간 상태의 그 사용자 기기 목록보다 `sdl`이 새것이고(이어받음) 그 목록에서 활성인 기기가 공동 서명했으면 내가 이
-/// 공간에 쓸 수 있을 때 `DeviceListUpdate`를 냅니다. 확정 기기는 적용된 목록의 새 활성 기기를 다음 키 갱신에 넣습니다
+/// 공간에 쓸 수 있을 때 `DeviceListUpdate`를 냅니다. 멤버 관리자 기기는 적용된 목록의 새 활성 기기를 다음 키 갱신에 넣습니다
 /// (상자 키는 목록에 있음). 냈으면 `Ok(true)`, 낼 필요가 없으면 `Ok(false)`, 상태가 받지 않았으면 오류.
 async fn relay_list(node: &Arc<Node>, space: SpaceId, sdl: &SignedDeviceList) -> Result<bool> {
     let me = node.me()?;
@@ -1805,7 +1805,7 @@ pub(crate) fn friend_space(node: &Node, me: &Me, user: &UserId) -> Option<(Space
 }
 
 /// 사람이 승인한 새 기기를 내 목록에 더한 판을 내 공동 서명으로 채택하고 뒤에서 알립니다. 활성 기기가 만든 판이라
-/// 친구·멤버·공간이 그대로 받고, 확정 기기가 다음 키 갱신에 그 기기를 넣습니다.
+/// 친구·멤버·공간이 그대로 받고, 멤버 관리자 기기가 다음 키 갱신에 그 기기를 넣습니다.
 pub(crate) fn add_device(node: &Arc<Node>, entry: DeviceEntry) -> Result<SignedDeviceList> {
     let next = {
         let _g = node.identity_lock.lock();
@@ -1830,7 +1830,7 @@ pub(crate) fn add_device(node: &Arc<Node>, entry: DeviceEntry) -> Result<SignedD
 }
 
 /// 기기 폐기: 내 목록에 폐기 표시를 남긴 새 판을 내 공동 서명으로 채택하고, 내가 쓸 수 있는 모든 공간에
-/// `DeviceListUpdate`를 냅니다. 확정 기기들이 그 기기를 키 그룹에서 빼는 회전(`KeyUpdate{Rotate}`)을 바로 내며, 피어들은 그 기기의
+/// `DeviceListUpdate`를 냅니다. 멤버 관리자 기기들이 그 기기를 키 그룹에서 빼는 회전(`KeyUpdate{Rotate}`)을 바로 내며, 피어들은 그 기기의
 /// 인증을 거절하고 폐기를 알려 지우게 합니다.
 pub(crate) async fn revoke_device(node: &Arc<Node>, device: DeviceId) -> Result<()> {
     let next = {

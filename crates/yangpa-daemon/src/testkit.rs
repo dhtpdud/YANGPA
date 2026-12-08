@@ -1168,7 +1168,7 @@ pub fn on_revoked(node: &Arc<Node>, peer: PeerId, devices: &SignedDeviceList) {
 }
 
 /// 이 노드의 기기로 서명한 키 갱신(내용은 쓰레기, 순번 `seq`)을 이 노드에 넣습니다. `channel`이 있으면 그 채널이 쓰는
-/// 키 그룹 스트림에, 없으면 크루 갱신으로 공간 스트림에 둡니다. 확정 기기가 아니면 해소기·그룹 사슬이 받지 않지만
+/// 키 그룹 스트림에, 없으면 크루 갱신으로 공간 스트림에 둡니다. 멤버 관리자 기기가 아니면 해소기·그룹 사슬이 받지 않지만
 /// 저장되고 동기화로 퍼질 수 있습니다(받지 않은 갱신의 순번을 믿는지 볼 때).
 pub async fn plant_key_update(
     node: &Arc<Node>,
@@ -1324,7 +1324,7 @@ pub fn is_wiped(node: &Node) -> bool {
             .is_none()
 }
 
-/// 다음 바퀴에 크루 전체 재키를 하게 하고 바퀴를 바로 돌립니다(확정 기기에서).
+/// 다음 바퀴에 크루 전체 재키를 하게 하고 바퀴를 바로 돌립니다(멤버 관리자 기기에서).
 pub fn force_full_rekey(node: &Arc<Node>, space: SpaceId) {
     node.keygroup.force_full.lock().insert(space);
     crate::keygroup::urgent(node, space);
@@ -1350,7 +1350,7 @@ pub fn state_key_count(node: &Node, space: &SpaceId) -> usize {
     crate::keys::all_state_keys(node, space).map_or(0, |v| v.len())
 }
 
-/// 확정 기기의 키 갱신 바퀴를 미루거나(`true`) 다시 돌립니다(동시 가입을 갱신 하나로 묶는지 볼 때).
+/// 멤버 관리자 기기의 키 갱신 바퀴를 미루거나(`true`) 다시 돌립니다(동시 가입을 갱신 하나로 묶는지 볼 때).
 pub fn hold_commits(node: &Node, hold: bool) {
     crate::keygroup::set_hold(node, hold);
 }
@@ -1397,7 +1397,7 @@ pub fn crew_key_updates(node: &Node, space: &SpaceId) -> (usize, Vec<Vec<DeviceI
     (joins.len(), joins)
 }
 
-/// 공간의 지금 커밋 확정 기기.
+/// 공간의 지금 멤버 관리자 기기.
 pub fn committer_of(node: &Node, space: &SpaceId) -> Option<DeviceId> {
     node.space_state(space).map(|st| st.committer)
 }
@@ -1760,7 +1760,7 @@ pub fn group_topics(node: &Node, space: SpaceId) -> Vec<yangpa_core::ids::KeyGro
         .collect()
 }
 
-/// 확정 기기로서 키 그룹 스트림에 키 묶음 하나(그 그룹의 새 R 하나)를 내고 전파합니다(지금 그 그룹을 볼 수 있는
+/// 멤버 관리자 기기로서 키 그룹 스트림에 키 묶음 하나(그 그룹의 새 R 하나)를 내고 전파합니다(지금 그 그룹을 볼 수 있는
 /// 멤버의 활성 기기에게 봉인). 키 그룹 갱신과 따로 전달·따라잡기·시더 경로를 직접 시험합니다.
 pub async fn publish_key_group_share(
     node: &Arc<Node>,
@@ -2074,7 +2074,7 @@ pub struct CrewTip {
     pub generation: u64,
     pub last_rekey: u64,
     pub members: Vec<DeviceId>,
-    /// 표 보유 기기(마지막 전체 재키 뒤의 확정 기기·예비 기기).
+    /// 표 보유 기기(마지막 전체 재키 뒤의 멤버 관리자 기기·예비 기기).
     pub holders: Vec<DeviceId>,
     pub rekey_required: bool,
     /// 멤버였는데 활성 기기가 아니게 된, 아직 빼지 않은 기기 수.
@@ -2159,12 +2159,12 @@ pub fn stream_events_since(
     Ok(node.store.stream_events(space, stream, range, limit)?)
 }
 
-/// 이 기기가 확정 기기 표를 가졌는지.
+/// 이 기기가 멤버 관리자 기기 표를 가졌는지.
 pub fn has_key_table(node: &Node, space: &SpaceId) -> bool {
     crate::keygroup::committer::load_table(node, space).is_some()
 }
 
-/// 저장된 확정 기기 표 행: (그룹, 저장 칸 0·1, 바이트). 크루가 맨 앞.
+/// 저장된 멤버 관리자 기기 표 행: (그룹, 저장 칸 0·1, 바이트). 크루가 맨 앞.
 pub fn stored_key_rows(
     node: &Node,
     space: &SpaceId,
@@ -2172,17 +2172,17 @@ pub fn stored_key_rows(
     crate::keygroup::committer::stored_rows(node, space)
 }
 
-/// 확정 기기가 크루의 다음 상태(R 새로 하기)를 다른 칸에 써 두고 내기 전에 멈춘 것을 흉내 냅니다. 써 둔 순번.
+/// 멤버 관리자 기기가 크루의 다음 상태(R 새로 하기)를 다른 칸에 써 두고 내기 전에 멈춘 것을 흉내 냅니다. 써 둔 순번.
 pub fn stage_unpublished_crew(node: &Node, space: &SpaceId) -> Option<u64> {
     crate::keygroup::committer::stage_unpublished(node, space)
 }
 
-/// 확정 기기의 메모리 표가 크루 사슬 끝보다 앞선 것(낸 크루 갱신이 사슬에 들지 못함)을 흉내 냅니다. 앞선 순번.
+/// 멤버 관리자 기기의 메모리 표가 크루 사슬 끝보다 앞선 것(낸 크루 갱신이 사슬에 들지 못함)을 흉내 냅니다. 앞선 순번.
 pub fn stage_crew_ahead(node: &Node, space: &SpaceId) -> Option<u64> {
     crate::keygroup::committer::stage_ahead(node, space)
 }
 
-/// 확정 기기 표를 그대로 복사합니다(시험 메모리에만): 자격을 잃은 옛 확정 기기가 몰래 남겨 둔 표를 흉내 냅니다.
+/// 멤버 관리자 기기 표를 그대로 복사합니다(시험 메모리에만): 자격을 잃은 옛 멤버 관리자 기기가 몰래 남겨 둔 표를 흉내 냅니다.
 pub fn key_table_snapshot(node: &Node, space: &SpaceId) -> Option<zeroize::Zeroizing<Vec<u8>>> {
     crate::keygroup::committer::load_table(node, space).map(|t| t.encode())
 }

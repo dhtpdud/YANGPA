@@ -203,6 +203,16 @@ pub(crate) async fn get(node: &Arc<Node>, _ctx: &CallCtx, p: P<m::SpaceGet>) -> 
         onboarding: (!state.onboarding.is_empty()).then(|| state.onboarding.clone()),
         onboarding_langs: state.onboarding_langs.clone(),
         subscriber_roles: state.subscriber_roles.clone(),
+        // 누가 그룹 키를 모두 맡는지는 소유자가 정하는 일이라 소유자에게만 모두 보이고, 그 밖에는 자기 제안만.
+        committer_offers: state
+            .committer_offers
+            .iter()
+            .filter(|(u, _)| viewer == state.owner || **u == viewer)
+            .map(|(u, a)| yangpa_rpc::api::CommitterOfferView {
+                user: *u,
+                accepted: *a,
+            })
+            .collect(),
     };
     crate::stun::fill_space_view(node, &p.space, &state, &me.user(), &mut view);
     Ok(view)

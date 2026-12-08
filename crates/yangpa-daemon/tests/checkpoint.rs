@@ -1,7 +1,7 @@
 //! 상태 체크포인트 시험: 소유자 기기가 낸 체크포인트를 모든 멤버가 같은 상태로 받고, 새 멤버가 체크포인트와 꼬리만
-//! 받아 들어오며, 재시작이 스냅숏에서 시작하고, 위조한 기기 키 답을 버립니다. 키 그룹과 함께: 회전·추방·확정 기기
+//! 받아 들어오며, 재시작이 스냅숏에서 시작하고, 위조한 기기 키 답을 버립니다. 키 그룹과 함께: 회전·추방·멤버 관리자 기기
 //! 바꾸기를 지난 크루에 체크포인트로 들어온 새 멤버가 지금 메시지·공개 기록을 읽고 비공개 옛 기록은 못 읽으며, 키
-//! 머리에서 그룹 사슬을 시작하고, 확정 기기가 되어 기기 키를 물어 갱신을 냅니다.
+//! 머리에서 그룹 사슬을 시작하고, 멤버 관리자 기기가 되어 기기 키를 물어 갱신을 냅니다.
 //!
 //! 문턱을 낮춘 설정(`low`)으로 몇 개의 상태 이벤트만으로 체크포인트를 냅니다. 고정 sleep 없이 조건을 기다립니다.
 
@@ -247,7 +247,7 @@ async fn members_agree_and_newcomer_joins_from_checkpoint() {
             .then_some(())
     })
     .await;
-    // D가 확정 기기로 봉인할 상자 키를 먼저 물었다면(keygroup) C의 서명 키도 이미 알아 묻지 않고 받습니다.
+    // D가 멤버 관리자 기기로 봉인할 상자 키를 먼저 물었다면(keygroup) C의 서명 키도 이미 알아 묻지 않고 받습니다.
     let asked = testkit::sign_keys_asked(&d.node);
     if r.held == 1 {
         assert_eq!(asked, 1, "보류했으면 키를 물음");
@@ -500,11 +500,11 @@ fn crew_members(n: &TestNode, space: SpaceId) -> Vec<yangpa_core::ids::DeviceId>
     testkit::key_group_members(&n.node, &space, None).unwrap_or_default()
 }
 
-/// 회전(추방)·확정 기기 바꾸기를 지난 크루에 체크포인트로 들어온 새 멤버 D:
+/// 회전(추방)·멤버 관리자 기기 바꾸기를 지난 크루에 체크포인트로 들어온 새 멤버 D:
 /// - 체크포인트 키 머리가 크루와 비공개 그룹을 덮고, D는 경계 아래 기록·그룹 갱신 없이 들어옴.
 /// - 지금 메시지는 바로, 회전 전 공개 기록은 `GetChannelRoots`로 읽고, 비공개 채널의 들기 전 기록은 못 읽음.
 /// - 체크포인트 뒤 그룹 가입(`KeyUpdate`)은 키 머리에서 시작한 사슬에 붙고, D가 쓴 메시지는 지금 키로 모두가 읽음.
-/// - D가 확정 기기가 되어(표를 넘겨받음) 추방 회전을 내면, 체크포인트 앞 멤버의 상자 키는 `GetDeviceKeys`로 받아
+/// - D가 멤버 관리자 기기가 되어(표를 넘겨받음) 추방 회전을 내면, 체크포인트 앞 멤버의 상자 키는 `GetDeviceKeys`로 받아
 ///   봉인합니다(전체 재키 없음).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn newcomer_joins_from_checkpoint_after_rotations_and_committer_change() {
@@ -540,7 +540,7 @@ async fn newcomer_joins_from_checkpoint_after_rotations_and_committer_change() {
     let old_secret = send_when_ready(&a, space, secret, "들기 전 비밀").await;
     sees_text(&b, space, secret, "들기 전 비밀").await;
 
-    // 체크포인트 앞: 추방(회전)과 확정 기기 바꾸기(관리자 B가 표를 넘겨받음).
+    // 체크포인트 앞: 추방(회전)과 멤버 관리자 기기 바꾸기(관리자 B가 표를 넘겨받음).
     let c_dev = testkit::device_id(&c.node).unwrap();
     kick(&a, space, c.user()).await;
     eventually("C가 크루 그룹에서 빠짐", || async {
@@ -573,7 +573,7 @@ async fn newcomer_joins_from_checkpoint_after_rotations_and_committer_change() {
     let secret_head = secret_head.expect("비공개 그룹 머리");
     assert!(secret_head >= 1);
 
-    // 새 멤버 D: 체크포인트와 경계 위 꼬리만 받아 들어옴(그 뒤 크루 가입 갱신은 확정 기기 B가 냄).
+    // 새 멤버 D: 체크포인트와 경계 위 꼬리만 받아 들어옴(그 뒤 크루 가입 갱신은 멤버 관리자 기기 B가 냄).
     let d = cl.node_with("d", low).await;
     connect_both(&b, &d).await;
     assert_eq!(join(&a, &d, space).await, InviteJoinStatus::Joined);
@@ -678,7 +678,7 @@ async fn newcomer_joins_from_checkpoint_after_rotations_and_committer_change() {
         testkit::channel_key_seq(&b.node, &space, secret)
     );
 
-    // D가 확정 기기가 됨(체크포인트로 시작한 기기가 표를 넘겨받음). E를 추방하면 D가 회전을 내고, 남은 A·B의 상자 키는
+    // D가 멤버 관리자 기기가 됨(체크포인트로 시작한 기기가 표를 넘겨받음). E를 추방하면 D가 회전을 내고, 남은 A·B의 상자 키는
     // 체크포인트 앞 가입이라 D에게 없어 `GetDeviceKeys`로 받아 봉인합니다.
     set_roles(&a, space, d.user(), vec![secret_role, admin]).await;
     a.ok::<m::CrewSetCommitter>(CommitterSetParams { space, device: dd })
@@ -692,7 +692,7 @@ async fn newcomer_joins_from_checkpoint_after_rotations_and_committer_change() {
             testkit::has_key_table(&b.node, &space),
         );
         if seen.replace(now) != Some(now) {
-            eprintln!("D 확정 기기·D 표·B 표: {now:?}");
+            eprintln!("D 멤버 관리자 기기·D 표·B 표: {now:?}");
         }
         async move { (now.0 && now.1 && !now.2).then_some(()) }
     })

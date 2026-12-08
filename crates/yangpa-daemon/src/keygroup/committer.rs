@@ -1,4 +1,4 @@
-//! 확정 기기 쪽: 키 그룹 표(`KeyTree`·`CoverGroup`)를 들고 상태에 맞춰 `KeyUpdate`를 냅니다.
+//! 멤버 관리자 기기 쪽: 키 그룹 표(`KeyTree`·`CoverGroup`)를 들고 상태에 맞춰 `KeyUpdate`를 냅니다.
 //!
 //! 한 바퀴(공간 적용 잠금 안):
 //! 1. 표를 해소기의 크루 사슬 끝·그룹 사슬 끝과 맞춰 봅니다. 맞지 않거나 표가 없으면(넘겨받지 못함) 공개 끝으로
@@ -56,7 +56,7 @@ pub(crate) const R_REFRESH_JOINS: u64 = 1000;
 /// 다시 봉인하는 뿌리를 한 키 묶음에 담는 수.
 const ROOTS_PER_SHARE: usize = 512;
 
-/// 확정 기기의 키 그룹 표. 그룹마다 `Arc`라 바퀴마다 캐시에서 꺼내는 복제가 싸고, 갱신하는 그룹만 새로 만듭니다.
+/// 멤버 관리자 기기의 키 그룹 표. 그룹마다 `Arc`라 바퀴마다 캐시에서 꺼내는 복제가 싸고, 갱신하는 그룹만 새로 만듭니다.
 #[derive(Clone)]
 pub(crate) struct Table {
     pub(crate) crew: Arc<KeyTree>,
@@ -332,7 +332,7 @@ pub(crate) fn forget_meta(node: &Node, space: &SpaceId) {
     let _ = node.store.delete_setting(&meta_setting(space));
 }
 
-/// 지금 확정 기기 표(캐시, 없으면 잠긴 저장소에서).
+/// 지금 멤버 관리자 기기 표(캐시, 없으면 잠긴 저장소에서).
 pub(crate) fn load_table(node: &Node, space: &SpaceId) -> Option<Table> {
     if let Some(t) = node.keygroup.tables.lock().get(space) {
         return Some(t.clone());
@@ -562,7 +562,7 @@ pub(crate) fn stored_rows(node: &Node, space: &SpaceId) -> Vec<(KeyGroupId, u8, 
     out
 }
 
-/// 시험 도구: 크루의 다음 상태(R 새로 하기)를 내지 않고 다른 칸에 써 둡니다(내기 직전에 멈춘 확정 기기). 써 둔 순번.
+/// 시험 도구: 크루의 다음 상태(R 새로 하기)를 내지 않고 다른 칸에 써 둡니다(내기 직전에 멈춘 멤버 관리자 기기). 써 둔 순번.
 pub(crate) fn stage_unpublished(node: &Node, space: &SpaceId) -> Option<u64> {
     let table = load_table(node, space)?;
     let mut next = (*table.crew).clone();
@@ -587,7 +587,7 @@ pub(crate) fn stage_unpublished(node: &Node, space: &SpaceId) -> Option<u64> {
 }
 
 /// 시험용: [`stage_unpublished`]에 더해 메모리 표도 그 다음 상태로 바꿉니다. 낸 크루 갱신이 사슬에 들지 못한(체크포인트
-/// 경계 아래로 늦었거나 경쟁에서 진) 확정 기기를 흉내 냅니다(표가 사슬 끝보다 앞섬).
+/// 경계 아래로 늦었거나 경쟁에서 진) 멤버 관리자 기기를 흉내 냅니다(표가 사슬 끝보다 앞섬).
 pub(crate) fn stage_ahead(node: &Node, space: &SpaceId) -> Option<u64> {
     let seq = stage_unpublished(node, space)?;
     let mut table = load_table(node, space)?;
@@ -607,7 +607,7 @@ pub(crate) fn stage_ahead(node: &Node, space: &SpaceId) -> Option<u64> {
 struct Boxes {
     keys: HashMap<DeviceId, BoxPublicKey>,
     owners: HashMap<DeviceId, UserId>,
-    /// 봉인할 기기 가운데 상자 키를 모르는 기기(체크포인트로 들어와 경계 아래 기기 목록 본문을 못 본 확정 기기).
+    /// 봉인할 기기 가운데 상자 키를 모르는 기기(체크포인트로 들어와 경계 아래 기기 목록 본문을 못 본 멤버 관리자 기기).
     lacking: Vec<DeviceId>,
 }
 
@@ -640,7 +640,7 @@ pub(crate) struct RoundOut {
     pub(crate) fetch_keys: Vec<DeviceId>,
 }
 
-/// 확정 기기가 마지막으로 다 끝낸 바퀴: 그때의 상태(들고 있어 다른 상태가 같은 주소를 받지 못함)와 나머지 입력의 지문.
+/// 멤버 관리자 기기가 마지막으로 다 끝낸 바퀴: 그때의 상태(들고 있어 다른 상태가 같은 주소를 받지 못함)와 나머지 입력의 지문.
 pub(crate) struct RoundMemo {
     state: Arc<SpaceState>,
     key: [u8; 32],
@@ -696,7 +696,7 @@ fn note_key_fetch(node: &Node, space: &SpaceId, lacking: &[DeviceId]) -> Vec<Dev
     fresh
 }
 
-/// 확정 기기 한 바퀴. 적용 잠금 안에서 부릅니다.
+/// 멤버 관리자 기기 한 바퀴. 적용 잠금 안에서 부릅니다.
 pub(crate) fn round_locked(node: &Arc<Node>, l: &Locked<'_>, space: SpaceId) -> Result<RoundOut> {
     l.check(&space)?;
     let mut out = RoundOut::default();
@@ -753,18 +753,18 @@ pub(crate) fn round_locked(node: &Arc<Node>, l: &Locked<'_>, space: SpaceId) -> 
                 out.retry_after = Some(wait);
                 return Ok(out);
             }
-            // 크루 갱신은 지금 크루 상태 키로 암호화합니다. 크루 키 그룹 밖에서 확정 기기가 됐으면(잃은 소유자 기기를 되살린
-            // 새 기기 등) 멤버가 사슬 끝 T·R을 중계해 줄 때까지 기다립니다(확정 기기는 받을 자격이 있음, `relay`).
+            // 크루 갱신은 지금 크루 상태 키로 암호화합니다. 크루 키 그룹 밖에서 멤버 관리자 기기가 됐으면(잃은 소유자 기기를 되살린
+            // 새 기기 등) 멤버가 사슬 끝 T·R을 중계해 줄 때까지 기다립니다(멤버 관리자 기기는 받을 자격이 있음, `relay`).
             if keys::current_state_key(node, &space)?.is_none() {
                 let mut guard = core.lock();
                 let c = &mut *guard;
                 c.keys.ensure_loaded(node, &space);
                 c.keys.mark_stuck(crew_g, kv.crew.seq);
                 crate::keygroup::relay::ask_group(node, space, crew_g, &c.keys, &c.resolver);
-                debug!(space = %space.short(), "확정 기기가 크루 사슬 끝 키를 기다림");
+                debug!(space = %space.short(), "멤버 관리자 기기가 크루 사슬 끝 키를 기다림");
                 return Ok(out);
             }
-            info!(space = %space.short(), "확정 기기 표가 없어 공개 끝으로 이어받고 전체 재키");
+            info!(space = %space.short(), "멤버 관리자 기기 표가 없어 공개 끝으로 이어받고 전체 재키");
             Table::new(space)
         }
     };
@@ -850,7 +850,7 @@ pub(crate) fn round_locked(node: &Arc<Node>, l: &Locked<'_>, space: SpaceId) -> 
     let full =
         kv.crew.rekey_required || table.crew.is_recovering() || weekly || holder_out || urgent_full;
     let boxes = collect_boxes(node, &state, &kv, &table, &joined_all, &desired, full);
-    // 체크포인트로 들어온 확정 기기는 경계 아래 가입·기기 목록 본문을 본 적이 없어 봉인할 상자 키를 모를 수 있습니다:
+    // 체크포인트로 들어온 멤버 관리자 기기는 경계 아래 가입·기기 목록 본문을 본 적이 없어 봉인할 상자 키를 모를 수 있습니다:
     // 이번 바퀴는 내지 않고 잠금 밖에서 멤버에게 먼저 묻습니다(키 약속·체크포인트 기기 트리와 맞는 답만 받음). 같은
     // 기기는 [`KEY_FETCH_AGAIN`]에 한 번만 물어, 끝내 못 받으면 그 기기 없이 냅니다(가입은 다음에, 전체 재키 몫은
     // 중계로).
@@ -1007,7 +1007,7 @@ pub(crate) fn round_locked(node: &Arc<Node>, l: &Locked<'_>, space: SpaceId) -> 
             .filter_map(|g| {
                 let ch = c.keys.chains.get(g)?;
                 let tip = ch.tip();
-                // 확정 기기가 바뀌면 옛 확정 기기가 낸 갱신은 새 확정 기기의 갱신이 뒤에 붙기 전까지 쓸 수 없습니다.
+                // 멤버 관리자 기기가 바뀌면 옛 멤버 관리자 기기가 낸 갱신은 새 멤버 관리자 기기의 갱신이 뒤에 붙기 전까지 쓸 수 없습니다.
                 // 넘겨받은 표의 상태가 이긴 사슬에 있으면 그 끝에 이어 그 갱신들도 살립니다(아니면 같은 순번을 새로 내
                 // 갈래에서 지거나 표를 버리고 전체 재키를 해야 함).
                 let held = table
@@ -1080,8 +1080,8 @@ pub(crate) fn round_locked(node: &Arc<Node>, l: &Locked<'_>, space: SpaceId) -> 
             .get(g)
             .map(|t| t.seq())
             .or_else(|| table.covers.get(g).map(|c| c.seq()));
-        // 사슬 끝을 모를 때(`tip_seq` 0)도 기다립니다: 비공개 그룹 밖에서 확정 기기가 되면 그 그룹 스트림이 없어 0으로
-        // 보이는데, 그대로 새 그룹을 내면 옛 그룹과 같은 순번 1로 갈라져 옛 키로 쓴 글을 새 확정 기기가 못 엽니다.
+        // 사슬 끝을 모를 때(`tip_seq` 0)도 기다립니다: 비공개 그룹 밖에서 멤버 관리자 기기가 되면 그 그룹 스트림이 없어 0으로
+        // 보이는데, 그대로 새 그룹을 내면 옛 그룹과 같은 순번 1로 갈라져 옛 키로 쓴 글을 새 멤버 관리자 기기가 못 엽니다.
         if table_seq.is_none()
             && node
                 .keygroup
@@ -1308,7 +1308,7 @@ pub(crate) fn round_locked(node: &Arc<Node>, l: &Locked<'_>, space: SpaceId) -> 
         }
     }
     if lagging {
-        // 그 그룹 스트림을 가진 멤버(넘겨준 옛 확정 기기 등)와 따라잡고 잠시 뒤 다시 돕니다.
+        // 그 그룹 스트림을 가진 멤버(넘겨준 옛 멤버 관리자 기기 등)와 따라잡고 잠시 뒤 다시 돕니다.
         let peers: Vec<_> = node
             .peers
             .authed_peers()
@@ -1466,7 +1466,7 @@ fn crew_ahead(table: &Table, kv: &KeyView) -> bool {
         || (c.seq() == kv.crew.seq && c.seq() > 0 && *c.root_commit() != kv.crew.root_commit)
 }
 
-/// 표를 해소기의 크루 사슬 끝과 맞춥니다. 다르면(다른 확정 기기가 이어 냈거나 저장한 표가 오래됨) 공개 끝으로
+/// 표를 해소기의 크루 사슬 끝과 맞춥니다. 다르면(다른 멤버 관리자 기기가 이어 냈거나 저장한 표가 오래됨) 공개 끝으로
 /// 이어받습니다(다음 작업은 전체 재키).
 fn reconcile_crew(table: &mut Table, kv: &KeyView, space: &SpaceId) {
     let c = &table.crew;
@@ -1544,6 +1544,11 @@ fn desired_groups(node: &Node, space: &SpaceId, state: &Arc<SpaceState>, kv: &Ke
                     add(d);
                 }
             }
+        }
+        // 제안을 수락해 그룹 키를 모두 맡은 멤버의 기기는 볼 수 없는 채널의 그룹에도 듭니다(`holds_channel_keys`,
+        // 그룹 사슬의 자격 검사와 같은 규칙).
+        for (_, d) in state.committer_accepted_devices() {
+            add(&d);
         }
     }
     Desired {

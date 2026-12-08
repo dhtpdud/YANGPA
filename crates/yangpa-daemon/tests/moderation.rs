@@ -1061,7 +1061,7 @@ async fn private_channel_reports_skip_moderators_who_cannot_see_it() {
     for n in [b, c] {
         wait_roles(n, space, b.user(), &[mods, inner]).await;
     }
-    // 비밀방은 지난 기록을 새 구성원에게 열지 않으므로, 확정 기기가 B를 그룹에 넣고(묶음 대기 뒤) D가 그 커밋을
+    // 비밀방은 지난 기록을 새 구성원에게 열지 않으므로, 멤버 관리자 기기가 B를 그룹에 넣고(묶음 대기 뒤) D가 그 커밋을
     // 받은 다음에 보내야 B가 읽습니다.
     eventually(
         "B가 비밀방 그룹에 들어가고 D와 같은 세대",

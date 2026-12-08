@@ -766,8 +766,8 @@ fn device_key_proofs() {
     assert!(proofs.proof(&User::new(77).dev()).is_none());
 }
 
-/// 확정 기기의 크루 갱신이 체크포인트 경계 아래로 늦으면(체크포인트를 쓴 기기가 몰랐음) 모든 노드가 늦은 이벤트로
-/// 거부하고 크루 사슬은 체크포인트의 머리에 머뭅니다. 확정 기기는 그 갱신을 그대로 다시 서명하지 않고 사슬 끝에서 새
+/// 멤버 관리자 기기의 크루 갱신이 체크포인트 경계 아래로 늦으면(체크포인트를 쓴 기기가 몰랐음) 모든 노드가 늦은 이벤트로
+/// 거부하고 크루 사슬은 체크포인트의 머리에 머뭅니다. 멤버 관리자 기기는 그 갱신을 그대로 다시 서명하지 않고 사슬 끝에서 새
 /// 갱신(새 비밀, 새 약속)을 냅니다(데몬은 저장 칸의 앞 상태에서 다시 냄): 그 사이 사슬이 나아갔으면 옛 갱신을 지금
 /// 머리에 다시 서명한 것은 순번이 겹쳐 거부됩니다.
 #[test]
@@ -999,7 +999,7 @@ fn checkpointed_scenarios_accept_checkpoints() {
     // 헛돌지 않게).
     let (mut accepted, mut rivals, mut late, mut old_parent) = (0, 0, 0, 0);
     // 크루 키 사건(KeyUpdate·KeyBackupSet)이 체크포인트 앞(스냅숏의 키 상태로)과 뒤(새 멤버가 이어 적용) 모두에서
-    // 받아들여지고, 확정 기기 바꾸기·멤버 제거도 섞이는지.
+    // 받아들여지고, 멤버 관리자 기기 바꾸기·멤버 제거도 섞이는지.
     let (mut key_before, mut key_after, mut committer, mut removals) = (0, 0, 0, 0);
     for seed in 0..20u64 {
         let (c, cps, _) = checkpointed(seed, 90);
@@ -1064,7 +1064,7 @@ fn checkpointed_scenarios_accept_checkpoints() {
     assert!(old_parent >= 5, "옛 부모를 둔 이벤트 {old_parent}");
     assert!(key_before >= 10, "체크포인트 앞 키 사건 {key_before}");
     assert!(key_after >= 10, "체크포인트 뒤 키 사건 {key_after}");
-    assert!(committer >= 5, "확정 기기 바꾸기 {committer}");
+    assert!(committer >= 5, "멤버 관리자 기기 바꾸기 {committer}");
     assert!(removals >= 10, "멤버 제거 {removals}");
 }
 

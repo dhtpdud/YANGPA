@@ -1,9 +1,9 @@
 //! 시드로 정해지는 멤버 변동 기록(키 관리 모형과 따라잡기 모형의 입력).
 //!
 //! 사용자는 기기 1~2대이고, 하루 가입·탈퇴(기본 사용자의 1%씩, 3만 명이면 300건), 기기 추가·폐기, 비공개 키 그룹
-//! 열람 권한 바뀜이 무작위 시각에 일어납니다. 그 사이 정해진 시점(기록 길이의 비율)에 확정 기기 사건이 들어갑니다:
-//! 예비 기기 지정·교체·폐기, 자발적 넘김, 관리자 확정 기기의 강등, 확정 기기 폐기, 지금 확정 기기가 아닌 표 보유
-//! 기기(넘겨준 옛 확정 기기)의 강등·폐기, 두 확정 기기가 동시에 일하는 갈라짐과 합치기, 확정 기기 잃음, 밴
+//! 열람 권한 바뀜이 무작위 시각에 일어납니다. 그 사이 정해진 시점(기록 길이의 비율)에 멤버 관리자 기기 사건이 들어갑니다:
+//! 예비 기기 지정·교체·폐기, 자발적 넘김, 관리자 멤버 관리자 기기의 강등, 멤버 관리자 기기 폐기, 지금 멤버 관리자 기기가 아닌 표 보유
+//! 기기(넘겨준 옛 멤버 관리자 기기)의 강등·폐기, 두 멤버 관리자 기기가 동시에 일하는 갈라짐과 합치기, 멤버 관리자 기기 잃음, 밴
 //! 물결(몇 번의 묶음), 소유권 이전. 키 모형은 이 기록을 [`World`]에 적용한 멤버십 변화([`Delta`])만 봅니다.
 //!
 //! 소유자와 관리자(ADMINISTRATOR)는 실제 권한 계산처럼 모든 채널을 보므로 모든 비공개 키 그룹에 듭니다. 강등되면
@@ -45,7 +45,7 @@ pub struct Churn {
     pub flips_per_day: f64,
     /// 비공개 키 그룹마다 볼 수 있는 사용자 비율.
     pub private_groups: Vec<f64>,
-    /// 관리자 수(소유자 제외). 확정 기기 사건에 5명이 필요합니다.
+    /// 관리자 수(소유자 제외). 멤버 관리자 기기 사건에 5명이 필요합니다.
     pub admins: usize,
     /// 밴 물결로 내보낼 사용자 수와 나눠 내는 이벤트 수(0이면 없음).
     pub mass_ban: usize,
@@ -53,7 +53,7 @@ pub struct Churn {
     /// 갈라짐 길이와 B쪽 기기 비율.
     pub partition_ms: u64,
     pub partition_share: f64,
-    /// 확정 기기 사건(넘김·강등·폐기·갈라짐·잃음·소유권 이전)을 넣을지.
+    /// 멤버 관리자 기기 사건(넘김·강등·폐기·갈라짐·잃음·소유권 이전)을 넣을지.
     pub committer_events: bool,
 }
 
@@ -97,7 +97,7 @@ pub struct UserInit {
     pub admin: bool,
 }
 
-/// 확정 기기가 바뀌는 방식.
+/// 멤버 관리자 기기가 바뀌는 방식.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Handover {
     /// 소유자가 살아 있는 기기로 넘김(`CommitterChange`, 옛 기기가 넘겨줌).
@@ -129,7 +129,7 @@ pub enum Op {
         user: User,
         device: Dev,
     },
-    /// 기기 폐기. 확정 기기였으면 해소기가 `repair`로 넘깁니다.
+    /// 기기 폐기. 멤버 관리자 기기였으면 해소기가 `repair`로 넘깁니다.
     DeviceRevoke {
         user: User,
         device: Dev,
@@ -141,12 +141,12 @@ pub enum Op {
         group: Group,
         gain: bool,
     },
-    /// 확정 기기 바뀜.
+    /// 멤버 관리자 기기 바뀜.
     Committer {
         to: Dev,
         how: Handover,
     },
-    /// 관리자 권한을 잃음(멤버로 남음). 그 사용자 기기가 확정 기기면 해소기가 `to`로 넘깁니다. 비공개 키 그룹은
+    /// 관리자 권한을 잃음(멤버로 남음). 그 사용자 기기가 멤버 관리자 기기면 해소기가 `to`로 넘깁니다. 비공개 키 그룹은
     /// 역할로 받은 `keep`만 남습니다.
     Demote {
         user: User,
@@ -160,12 +160,12 @@ pub enum Op {
     Ownership {
         to: User,
     },
-    /// 갈라짐 시작: B쪽 기기들과 그쪽에서 소유자가 정한 새 확정 기기.
+    /// 갈라짐 시작: B쪽 기기들과 그쪽에서 소유자가 정한 새 멤버 관리자 기기.
     PartitionStart {
         side_b: Vec<Dev>,
         committer_b: Dev,
     },
-    /// 갈라짐 끝(합치기). 합친 상태에서는 B쪽 확정 기기 변경이 이깁니다.
+    /// 갈라짐 끝(합치기). 합친 상태에서는 B쪽 멤버 관리자 기기 변경이 이깁니다.
     PartitionEnd,
 }
 
@@ -214,7 +214,7 @@ impl Trace {
                 Op::DeviceAdd { .. } => "기기 추가",
                 Op::DeviceRevoke { .. } => "기기 폐기",
                 Op::GroupFlip { .. } => "권한 바뀜",
-                Op::Committer { .. } => "확정 기기 변경",
+                Op::Committer { .. } => "멤버 관리자 기기 변경",
                 Op::Demote { .. } => "강등",
                 Op::Backup { .. } => "예비 기기",
                 Op::Ownership { .. } => "소유권 이전",
@@ -237,10 +237,10 @@ enum Tag {
     /// 예비 기기 지정(관리자 a의 둘째 기기, 0은 소유자).
     Backup(u8),
     Handover(u8),
-    /// 관리자 a 강등(그 기기가 확정 기기면 소유자 기기로 넘어감).
+    /// 관리자 a 강등(그 기기가 멤버 관리자 기기면 소유자 기기로 넘어감).
     Demote(u8),
     RevokeCommitter,
-    /// 관리자 a의 첫 기기 폐기(넘겨준 뒤라 확정 기기는 아닌 표 보유 기기).
+    /// 관리자 a의 첫 기기 폐기(넘겨준 뒤라 멤버 관리자 기기는 아닌 표 보유 기기).
     RevokeHolder(u8),
     /// 지금 예비 기기 폐기.
     RevokeBackup,
@@ -354,7 +354,7 @@ pub fn generate(c: &Churn) -> Trace {
     let mut initial = Vec::with_capacity(users);
     for u in 0..users as User {
         let protected = (u as usize) <= admins;
-        // 소유자·관리자는 기기 2대(확정 기기 폐기 사건에서 다른 기기가 남도록).
+        // 소유자·관리자는 기기 2대(멤버 관리자 기기 폐기 사건에서 다른 기기가 남도록).
         let n = if protected || g.rng.gen_bool(c.second_device) {
             2
         } else {
@@ -400,8 +400,8 @@ pub fn generate(c: &Churn) -> Trace {
     let partition_ms = c.partition_ms.min(end / 10).max(1);
     let special = c.committer_events && admins >= 8;
     if special {
-        // 표 보유 기기(마지막 전체 재키 뒤 확정 기기였던 기기 + 예비 기기)가 빠지는 길을 모두 지납니다: 지금 확정
-        // 기기의 강등·폐기, 넘겨준 옛 확정 기기의 강등·폐기, 예비 기기 교체·폐기.
+        // 표 보유 기기(마지막 전체 재키 뒤 멤버 관리자 기기였던 기기 + 예비 기기)가 빠지는 길을 모두 지납니다: 지금 확정
+        // 기기의 강등·폐기, 넘겨준 옛 멤버 관리자 기기의 강등·폐기, 예비 기기 교체·폐기.
         sched.push((at(0.05), Tag::Backup(0)));
         sched.push((at(0.10), Tag::Handover(1)));
         sched.push((at(0.20), Tag::Demote(1)));
@@ -535,8 +535,8 @@ pub fn generate(c: &Churn) -> Trace {
                 }
             }
             Tag::Demote(a) => {
-                // 그 관리자의 기기가 확정 기기면(관리자 1) 해소기가 소유자 기기로 넘깁니다. 아니면(관리자 6) 넘겨준 옛
-                // 확정 기기라 표 보유 기기만 빠집니다.
+                // 그 관리자의 기기가 멤버 관리자 기기면(관리자 1) 해소기가 소유자 기기로 넘깁니다. 아니면(관리자 6) 넘겨준 옛
+                // 멤버 관리자 기기라 표 보유 기기만 빠집니다.
                 let user = initial[a as usize].user;
                 if initial[a as usize].devices.contains(&current) {
                     current = admin_dev(0, 0);
@@ -597,7 +597,7 @@ pub fn generate(c: &Churn) -> Trace {
                 }
             }
             Tag::PartitionStart => {
-                // B쪽: 소유자의 둘째 기기(거기서 확정 기기를 바꿈), 관리자 3, 무작위 사용자들.
+                // B쪽: 소유자의 둘째 기기(거기서 멤버 관리자 기기를 바꿈), 관리자 3, 무작위 사용자들.
                 let mut side_b: BTreeSet<Dev> = BTreeSet::new();
                 side_b.insert(admin_dev(0, 1));
                 side_b.extend(initial[3].devices.iter().copied());
@@ -666,11 +666,11 @@ pub struct Delta {
     pub added: Vec<(Group, Dev)>,
     /// (그룹, 기기): 자격을 잃음.
     pub removed: Vec<(Group, Dev)>,
-    /// 확정 기기 바뀜: (예전, 새, 방식).
+    /// 멤버 관리자 기기 바뀜: (예전, 새, 방식).
     pub committer: Option<(Dev, Dev, Handover)>,
     /// 예비 기기가 바뀜(새 값).
     pub backup: Option<Option<Dev>>,
-    /// 이 변화로 표 보유 자격(확정 기기·예비 기기였던 권한)을 잃는 기기 후보: 크루에서 빠진 기기, 강등된 사용자의
+    /// 이 변화로 표 보유 자격(멤버 관리자 기기·예비 기기였던 권한)을 잃는 기기 후보: 크루에서 빠진 기기, 강등된 사용자의
     /// 기기, 교체된 예비 기기.
     pub demoted: Vec<Dev>,
 }
@@ -828,7 +828,7 @@ impl World {
             } => {
                 self.remove_device(*user, *device, &mut d);
                 if self.committer == *device {
-                    let to = repair.expect("확정 기기 폐기에는 넘길 기기가 있음");
+                    let to = repair.expect("멤버 관리자 기기 폐기에는 넘길 기기가 있음");
                     d.committer = Some((*device, to, Handover::Repair));
                     self.committer = to;
                 }
@@ -952,7 +952,7 @@ mod tests {
         for k in [
             "강등",
             "기기 폐기",
-            "확정 기기 변경",
+            "멤버 관리자 기기 변경",
             "갈라짐",
             "밴 묶음",
             "소유권 이전",

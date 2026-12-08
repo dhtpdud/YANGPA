@@ -2325,7 +2325,7 @@ export class MockBackend {
           m.user === v.owner || m.roles.some((r) => permissionNames(v.roles.find((x) => x.id === r)?.permissions ?? 0).includes('administrator'));
         const out: CommitterCandidate[] = v.members
           .map((m) => ({ m, device: m.user === this.me ? this.myDevice : (this.devices.get(m.user) ?? '') }))
-          .filter(({ m, device }) => device && (admin(m) || device === v.committer))
+          .filter(({ m, device }) => device && (admin(m) || device === v.committer || v.committer_offers?.some((o) => o.user === m.user && o.accepted)))
           .map(({ m, device }) => ({
             user: m.user,
             device,
@@ -2338,10 +2338,37 @@ export class MockBackend {
       }
       case 'crew.set_committer': {
         const sp = this.space(p.space);
-        if (sp.view.owner !== this.me) throw new RpcError(ErrorCode.Forbidden, '소유자만 확정 기기를 정할 수 있습니다');
+        if (sp.view.owner !== this.me) throw new RpcError(ErrorCode.Forbidden, '소유자만 멤버 관리자 기기를 정할 수 있습니다');
         const list = (await this.dispatch('crew.committer_candidates', { space: p.space })) as CommitterCandidate[];
         if (!list.some((c) => c.device === p.device)) throw new RpcError(ErrorCode.InvalidInput, '소유자·관리자의 활성 기기가 아닙니다');
         sp.view.committer = p.device;
+        this.spaceUpdated(sp);
+        return ok;
+      }
+      case 'crew.offer_committer': {
+        const sp = this.space(p.space);
+        if (sp.view.owner !== this.me) throw new RpcError(ErrorCode.Forbidden, '소유자만 멤버 관리자 기기를 제안할 수 있습니다');
+        const rest = (sp.view.committer_offers ?? []).filter((o) => o.user !== p.user);
+        // 시연용 백엔드에는 상대가 없어, 제안하면 잠시 뒤 상대가 수락한 것으로 칩니다.
+        sp.view.committer_offers = p.on ? [...rest, { user: p.user, accepted: false }] : rest;
+        if (p.on)
+          setTimeout(() => {
+            const o = sp.view.committer_offers?.find((x) => x.user === p.user);
+            if (!o) return;
+            o.accepted = true;
+            this.spaceUpdated(sp);
+          }, 1500);
+        // 거두면 그 멤버의 기기는 더는 맡을 수 없어 소유자 기기로 돌아갑니다.
+        else if (this.devices.get(p.user) === sp.view.committer) sp.view.committer = this.myDevice;
+        this.spaceUpdated(sp);
+        return ok;
+      }
+      case 'crew.answer_committer': {
+        const sp = this.space(p.space);
+        const mine = sp.view.committer_offers?.find((o) => o.user === this.me);
+        if (!mine) throw new RpcError(ErrorCode.NotFound, '받은 멤버 관리자 기기 제안이 없습니다');
+        if (p.accept) mine.accepted = true;
+        else sp.view.committer_offers = sp.view.committer_offers?.filter((o) => o !== mine);
         this.spaceUpdated(sp);
         return ok;
       }

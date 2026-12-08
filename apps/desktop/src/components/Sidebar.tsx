@@ -37,6 +37,7 @@ import { formatDuration } from '../lib/format';
 import { cx, displayName, hasPerm } from '../lib/misc';
 import { isMuted, ruleKey } from '../lib/notify';
 import { channelChildren, useStore } from '../store/store';
+import { CommitterOfferNote } from '../modals/Committer';
 import { isPeerConnected } from '../voice/policy';
 import { AnonIcon, Avatar, ChannelIcon, EmojiText, P2pIcon, Popover, Spinner } from './common';
 import { MenuButton, MenuSep, NotifyItems, copyId, openPersonMenu } from './menus';
@@ -44,8 +45,8 @@ import { StatusMenu, myDot, myStatusText } from './StatusMenu';
 import { TrName } from './Translated';
 
 /**
- * 커밋 대기(pending_commit): 멤버·기기 변경을 크루 키 그룹에 반영하는(키 갱신) 작업이 남음. 확정 기기만 할 수 있어서,
- * 이 기기가 확정 기기면 진행 중으로, 아니면 확정 기기를 기다리는 것으로 보입니다.
+ * 커밋 대기(pending_commit): 멤버·기기 변경을 크루 키 그룹에 반영하는(키 갱신) 작업이 남음. 멤버 관리자 기기만 할 수 있어서,
+ * 이 기기가 멤버 관리자 기기면 진행 중으로, 아니면 멤버 관리자 기기를 기다리는 것으로 보입니다.
  * 키 회전 대기(key_rotation_pending): 나간 기기를 뺀 키 갱신이 오기 전에 옛 키로 보낸 글이 있어 그 기기도 읽을 수 있음.
  */
 export function CommitNote({ space }: { space: SpaceView }) {
@@ -61,14 +62,14 @@ export function CommitNote({ space }: { space: SpaceView }) {
     );
   }
   if (!space.pending_commit) return null;
-  const title = t('멤버·기기 변경을 크루 키 그룹에 반영하는 작업(키 갱신)이 남았습니다. 이 작업은 확정 기기(크루 설정 → 개요 → 확정 기기)만 할 수 있습니다.');
+  const title = t('멤버·기기 변경을 크루 키 그룹에 반영하는 작업(키 갱신)이 남았습니다. 이 작업은 멤버 관리자 기기(크루 설정 → 개요 → 멤버 관리자 기기)만 할 수 있습니다.');
   return space.committer === myDevice ? (
     <div className="sb-note" title={title}>
       <Spinner size={12} /> {t('멤버·기기 변경을 키 그룹에 반영하는 중…')}
     </div>
   ) : (
     <div className="sb-note" title={title}>
-      {t('확정 기기가 접속하면 멤버 변경이 반영됩니다')}
+      {t('멤버 관리자 기기가 접속하면 멤버 변경이 반영됩니다')}
     </div>
   );
 }
@@ -483,6 +484,7 @@ export function ChannelSidebar({ space }: { space: SpaceView }) {
       </button>
       {menu && <SpaceMenu space={space} anchor={menu} onClose={() => setMenu(null)} />}
       <CommitNote space={space} />
+      <CommitterOfferNote space={space} />
       {space.dormant && <div className="sb-note">{t('휴면 공간: 열면 다시 따라잡습니다')}</div>}
       {space.disbanded && <div className="sb-note">{t('소유자가 해산한 크루입니다. 메뉴의 크루 나가기로 이 기기에서 지웁니다.')}</div>}
       <div className={cx('sb-scroll', dnd.dragging && 'dragging')}>{(kids.get(null) ?? []).map(node)}</div>

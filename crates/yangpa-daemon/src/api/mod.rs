@@ -270,6 +270,8 @@ routes! {
     CrewTransferOwnership => crew::transfer_ownership,
     CrewDisband => crew::disband,
     CrewSetCommitter => crew::set_committer,
+    CrewOfferCommitter => crew::offer_committer,
+    CrewAnswerCommitter => crew::answer_committer,
     ChannelCreate => channel::create,
     ChannelUpdate => channel::update,
     ChannelDelete => channel::delete,
@@ -354,7 +356,7 @@ routes! {
     MessageReport => moderation::report,
     ReportList => moderation::report_list,
     ReportResolve => moderation::report_resolve,
-    // X4: 저장 공간 정리·고정, 확정 기기 후보
+    // X4: 저장 공간 정리·고정, 멤버 관리자 기기 후보
     BlobCacheStatus => storage::cache_status,
     BlobCacheSetLimit => storage::cache_set_limit,
     BlobCacheClear => storage::cache_clear,

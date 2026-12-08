@@ -574,7 +574,9 @@ pub(crate) fn send_key_locked(
         return Err(Error::not_found("없는 채널"));
     }
     keys::send_root(node, space, channel, state)?.ok_or_else(|| {
-        Error::conflict("아직 이 채널의 키 그룹 키를 받지 못했습니다(확정 기기의 키 갱신 대기)")
+        Error::conflict(
+            "아직 이 채널의 키 그룹 키를 받지 못했습니다(멤버 관리자 기기의 키 갱신 대기)",
+        )
     })
 }
 

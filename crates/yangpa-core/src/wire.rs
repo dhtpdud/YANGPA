@@ -602,7 +602,7 @@ pub enum YpRequest {
         space: SpaceId,
         group: KeyGroupId,
     },
-    /// 옛 확정 기기가 새 확정 기기에게 키 그룹 표를 넘깁니다(`yangpa_crypto::keytree::seal_handover`, 서명 영역
+    /// 옛 멤버 관리자 기기가 새 멤버 관리자 기기에게 키 그룹 표를 넘깁니다(`yangpa_crypto::keytree::seal_handover`, 서명 영역
     /// `KeyTable`). 답은 [`YpResponse::Ok`].
     KeyTableHandover(Box<KeyTableHandover>),
     /// 열지 못한 상태 이벤트·크루 갱신의 크루 상태 키를 같은 공간 멤버에게 묻습니다(가입 묶음은 최근 키 몇 개만 실어
@@ -944,7 +944,7 @@ pub const MAX_ROOT_IDS: usize = 512;
 pub const MAX_STATE_KEY_IDS: usize = 512;
 
 /// 봉인한 키 그룹 표. 표 암호문은 무작위 키로 암호화한 블롭(`manifest`)이고 그 키만 받는 기기들에게 봉인돼
-/// 있습니다(`envelope`). `sig`는 보낸 확정 기기가 (블롭 ID ‖ 봉투 해시)에 한 서명입니다.
+/// 있습니다(`envelope`). `sig`는 보낸 멤버 관리자 기기가 (블롭 ID ‖ 봉투 해시)에 한 서명입니다.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyTableHandover {
     pub space: SpaceId,
@@ -955,7 +955,7 @@ pub struct KeyTableHandover {
     pub ciphertext: Vec<u8>,
     pub sig: Sig,
     /// 표와 함께 두는 공개 메타데이터(마지막 전체 재키 시각, 채널 → 그룹·기록 공개 지도). 비밀이 아니라 봉인하지 않고,
-    /// 받는 쪽은 인증된 연결로 표 보유 기기에게서 온 것만 씁니다. 없으면 새 확정 기기가 주간 전체 재키를 곧바로 하고
+    /// 받는 쪽은 인증된 연결로 표 보유 기기에게서 온 것만 씁니다. 없으면 새 멤버 관리자 기기가 주간 전체 재키를 곧바로 하고
     /// 그사이 바뀐 채널을 놓칠 수 있습니다.
     #[serde(with = "serde_bytes")]
     pub meta: Vec<u8>,
@@ -1068,7 +1068,7 @@ pub enum YpResponse {
     },
     /// 친구 요청 접수(상대 수락 대기).
     FriendPending,
-    /// 초대 가입 접수: 확정 기기가 가입 기기를 넣은 크루 키 갱신을 낼 때까지 대기.
+    /// 초대 가입 접수: 멤버 관리자 기기가 가입 기기를 넣은 크루 키 갱신을 낼 때까지 대기.
     InviteAccepted {
         space: SpaceId,
         events: Vec<SignedEvent>,

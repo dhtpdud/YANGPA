@@ -1,6 +1,6 @@
 //! 저장 공간·미디어 시험(X4): 받은 첨부의 저장 공간 정리(LRU·고정·내가 올린 것·올리는 중인 것·다시 받기),
 //! 자동화 토큰의 한도 줄이기 확인, 헤드리스 시더의 미리 받기, 앱이 넘긴 동영상·음성 썸네일·길이 검사(형식이 맞지
-//! 않으면 힌트만 버림), 확정 기기 후보 목록, 비운 첨부를 같은 파일로 다시 잇기, 라이브러리 탭 목록과 이 기기에서 지우기.
+//! 않으면 힌트만 버림), 멤버 관리자 기기 후보 목록, 비운 첨부를 같은 파일로 다시 잇기, 라이브러리 탭 목록과 이 기기에서 지우기.
 //!
 //! 고정 sleep 없이 조건이 될 때까지 기다립니다(`common::eventually`). 정리 순서는 마지막 접근 시각을 직접
 //! 정하고, "방금 읽어 내주는 중"도 시험 고리로 붙잡아 두어 시계에 기대지 않습니다.
@@ -407,7 +407,7 @@ async fn cache_evicts_oldest_and_keeps_pinned_and_own() {
         .await;
     assert_eq!(v.limit_bytes, v.default_limit_bytes);
 
-    // 확정 기기 후보: 소유자 기기(지금 확정 기기)와 관리자로 올린 B의 기기.
+    // 멤버 관리자 기기 후보: 소유자 기기(지금 멤버 관리자 기기)와 관리자로 올린 B의 기기.
     let (da, db) = (
         testkit::device_id(&a.node).unwrap(),
         testkit::device_id(&b.node).unwrap(),
@@ -439,7 +439,7 @@ async fn cache_evicts_oldest_and_keeps_pinned_and_own() {
     assert_eq!(
         c.iter().map(|x| x.device).collect::<Vec<_>>(),
         vec![da, db],
-        "지금 확정 기기가 먼저"
+        "지금 멤버 관리자 기기가 먼저"
     );
     assert!(!c[1].current && !c[1].mine && c[1].online, "{c:?}");
     let seen_by_b = eventually("B도 후보 둘을 봄", || async {

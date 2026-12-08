@@ -1,8 +1,8 @@
-//! 확정 기기 넘기기: 키 그룹 표 전체(모든 노드 키·leaf_master)를 새 확정 기기에게 봉인한 블롭으로 넘깁니다.
+//! 멤버 관리자 기기 넘기기: 키 그룹 표 전체(모든 노드 키·leaf_master)를 새 멤버 관리자 기기에게 봉인한 블롭으로 넘깁니다.
 //!
 //! 블롭은 무작위 키로 암호화하고(내용 주소 블롭으로 보낼 수 있게), 그 키만 받는 기기들에게 X-Wing으로 봉인합니다.
 //! 봉인 AD가 블롭 ID를 묶어 다른 블롭과 짝지을 수 없습니다. X-Wing 봉투는 익명이라 누구나 받는 기기 공개키로 만들 수
-//! 있으므로, 보내는 확정 기기가 (블롭 ID ‖ 봉투 해시)에 서명하고 받는 쪽은 해소기가 정한 보낸 기기의 서명인지부터
+//! 있으므로, 보내는 멤버 관리자 기기가 (블롭 ID ‖ 봉투 해시)에 서명하고 받는 쪽은 해소기가 정한 보낸 기기의 서명인지부터
 //! 봅니다. 그다음 표가 스스로 맞는지(약속 = T·R, 뿌리 키 = T, 트리 모양, 크루 잎 = leaf_master에서 나온 값)를 확인해
 //! 겉보기만 맞는 표로 다른 키를 쓰게 하지 못합니다.
 //!
@@ -83,8 +83,8 @@ struct CoverSnap {
     recovering: bool,
 }
 
-/// 봉인한 확정 기기 상태. `ciphertext`는 내용 주소 블롭(`manifest`)으로 보내고, `envelope`은 받는 기기들만 엽니다.
-/// `sig`는 보낸 확정 기기가 (블롭 ID ‖ 봉투 해시)에 한 서명입니다.
+/// 봉인한 멤버 관리자 기기 상태. `ciphertext`는 내용 주소 블롭(`manifest`)으로 보내고, `envelope`은 받는 기기들만 엽니다.
+/// `sig`는 보낸 멤버 관리자 기기가 (블롭 ID ‖ 봉투 해시)에 한 서명입니다.
 #[derive(Clone)]
 pub struct SealedHandover {
     pub envelope: Vec<u8>,
@@ -117,8 +117,8 @@ fn handover_msg(blob: &BlobId, envelope: &[u8]) -> Vec<u8> {
     m
 }
 
-/// 키 그룹 표를 받는 기기들(새 확정 기기와 그 대기 기기)에게 서명·봉인합니다. 표의 크루 그룹에는 보내는 기기(`signer`)와
-/// 받는 기기를 표 보유 기기로 적습니다. 보내는 기기가 계속 확정 기기로 남으면 자기 크루 그룹에도
+/// 키 그룹 표를 받는 기기들(새 멤버 관리자 기기와 그 대기 기기)에게 서명·봉인합니다. 표의 크루 그룹에는 보내는 기기(`signer`)와
+/// 받는 기기를 표 보유 기기로 적습니다. 보내는 기기가 계속 멤버 관리자 기기로 남으면 자기 크루 그룹에도
 /// [`KeyTree::add_holders`]로 받는 기기를 더해야 합니다.
 pub fn seal_handover(
     trees: &[&KeyTree],
@@ -216,7 +216,7 @@ fn snapshot_of(
     }
 }
 
-/// 확정 기기가 자기 표를 이 기기의 잠긴 키 저장소에 둘 인코딩(넘기기와 같은 모양, 봉인·서명 없음). 다시 시작해도
+/// 멤버 관리자 기기가 자기 표를 이 기기의 잠긴 키 저장소에 둘 인코딩(넘기기와 같은 모양, 봉인·서명 없음). 다시 시작해도
 /// 표를 잃지 않아 전체 재키 없이 이어 갑니다.
 pub fn encode_table(trees: &[&KeyTree], covers: &[&CoverGroup]) -> zeroize::Zeroizing<Vec<u8>> {
     encode_secret(&snapshot_of(trees, covers, None))
@@ -229,7 +229,7 @@ pub fn decode_table(bytes: &[u8], me: &DeviceId) -> Result<(Vec<KeyTree>, Vec<Co
     from_snapshot(snap, me)
 }
 
-/// 넘겨받은 키 그룹 표를 엽니다. `from`은 해소기가 정한 보낸 확정 기기입니다. 서명이 그 기기 것이 아니거나 표가 스스로
+/// 넘겨받은 키 그룹 표를 엽니다. `from`은 해소기가 정한 보낸 멤버 관리자 기기입니다. 서명이 그 기기 것이 아니거나 표가 스스로
 /// 맞지 않으면 [`KeyUpdateError::BadHandover`]입니다. 연 뒤에는 각 그룹의 [`KeyTree::tip`]이 내가 적용한 사슬 끝과
 /// 같은지 부르는 쪽이 봅니다.
 pub fn open_handover(
@@ -245,7 +245,7 @@ pub fn open_handover(
         &handover_msg(&id, &h.envelope),
         &h.sig,
     )
-    .map_err(|_| KeyUpdateError::BadHandover("보낸 확정 기기의 서명이 아님"))?;
+    .map_err(|_| KeyUpdateError::BadHandover("보낸 멤버 관리자 기기의 서명이 아님"))?;
     let key = open_sealed(me, kp, &handover_ad(&id), &h.envelope)?;
     let key = Secret32(
         key.as_slice()

@@ -38,7 +38,7 @@ pub const ERR_VOLATILE_READ_DENIED: i64 = 1007;
 pub const ERR_NO_IDENTITY: i64 = 1008;
 /// 네트워크 오류.
 pub const ERR_NETWORK: i64 = 1009;
-/// 충돌·대기(커밋 확정 노드 오프라인 등).
+/// 충돌·대기(커밋 멤버 관리자 기기 오프라인 등).
 pub const ERR_CONFLICT: i64 = 1010;
 
 /// 오류 코드의 짧은 설명(CLI·MCP 표시용).

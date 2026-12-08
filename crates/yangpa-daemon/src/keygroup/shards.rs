@@ -8,9 +8,9 @@
 //! 기기는 먼저 자기 사용자 몫만 묻습니다(`GetKeyShard`, 몇 KB: 답하는 쪽이 머리와 그 조각을 읽어 그 사용자 묶음만
 //! 돌려줌). 답이 없거나 비면(옛 노드, 블롭이 없는 멤버) 머리와 자기 사용자 조각을 받습니다(4.5만 대 크루에서 블롭 전체는
 //! 100MB 남짓, 이 길로 기기마다 받는 것은 128KiB 남짓). 조각은 매니페스트 해시로, 묶음은 갱신의 `bundle_root` 증명으로
-//! 확인하므로 누가 내주든 같습니다. 확정 기기는 블롭을 고정해 두고 같은 공간의 활성 멤버 기기에게 내주며, 받은 멤버도
+//! 확인하므로 누가 내주든 같습니다. 멤버 관리자 기기는 블롭을 고정해 두고 같은 공간의 활성 멤버 기기에게 내주며, 받은 멤버도
 //! 받은 조각을 내줍니다. 내주는 쪽은 요청 기기마다 바이트 예산을 둡니다([`allow_serve`]): 한 멤버가 블롭을 되풀이해
-//! 받아 재키 동안 확정 기기 업링크를 채우지 못하게.
+//! 받아 재키 동안 멤버 관리자 기기 업링크를 채우지 못하게.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -371,7 +371,7 @@ fn mine(list: Vec<Vec<u8>>, me: &DeviceId) -> Vec<DeviceBundle> {
 
 // ───────────── 받는 쪽 ─────────────
 
-/// 크루 갱신 `seq`의 내 몫을 조각 블롭에서 받아 옵니다(백그라운드). 확정 기기를 먼저, 그다음 다른 멤버에게 묻습니다.
+/// 크루 갱신 `seq`의 내 몫을 조각 블롭에서 받아 옵니다(백그라운드). 멤버 관리자 기기를 먼저, 그다음 다른 멤버에게 묻습니다.
 pub(crate) fn fetch(node: &Arc<Node>, space: SpaceId, seq: u64, blob: BlobId) {
     let k = *blob.as_bytes();
     {
@@ -385,7 +385,7 @@ pub(crate) fn fetch(node: &Arc<Node>, space: SpaceId, seq: u64, blob: BlobId) {
         asked.insert((space, k), std::time::Instant::now());
     }
     node.spawn_detached(move |node| async move {
-        // 물은 곳이 모두 실패하면(확정 기기가 잠깐 끊김 등) 막혀 있는 동안 몇 번 더 묻습니다. 같은 순번은 막힐 때 한 번만
+        // 물은 곳이 모두 실패하면(멤버 관리자 기기가 잠깐 끊김 등) 막혀 있는 동안 몇 번 더 묻습니다. 같은 순번은 막힐 때 한 번만
         // 부르므로 여기서 끝내면 다음 갱신이나 중계가 올 때까지 멈춥니다.
         for round in 0..FETCH_ROUNDS {
             if round > 0 {
@@ -415,7 +415,7 @@ async fn still_stuck(node: &Node, space: SpaceId, seq: u64) -> bool {
         .is_some_and(|g| g.stuck == Some(seq))
 }
 
-/// [`fetch`]의 한 바퀴: 확정 기기, 그다음 다른 멤버에게 묻습니다. 더 물을 까닭이 없으면 참.
+/// [`fetch`]의 한 바퀴: 멤버 관리자 기기, 그다음 다른 멤버에게 묻습니다. 더 물을 까닭이 없으면 참.
 async fn fetch_round(node: &Arc<Node>, space: SpaceId, seq: u64, blob: BlobId) -> bool {
     let Ok(me) = node.me() else { return true };
     let Some(state) = node.space_state(&space) else {
@@ -477,7 +477,7 @@ async fn chunk(
 ) -> Result<Vec<u8>> {
     match ask(node, peer, YpRequest::BlobChunk { space, blob, index }).await? {
         YpResponse::Chunk { data } if m.verify_chunk(index, &data) => {
-            // 받은 조각은 나도 내줍니다(확정 기기 한 곳에 몰리지 않게).
+            // 받은 조각은 나도 내줍니다(멤버 관리자 기기 한 곳에 몰리지 않게).
             let _ = node.store.blob_write_chunk(&blob, index, &data);
             Ok(data)
         }

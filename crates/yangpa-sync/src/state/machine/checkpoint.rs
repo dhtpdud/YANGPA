@@ -41,7 +41,7 @@ struct CanonRef<'a> {
 /// AI 설정을 싣고, 자동 번역 크루 언어가 있을 때만 그 뒤에 더 싣습니다(없으면 이 칸을 모르는 빌드와 같은 바이트).
 /// 온보딩이 있으면 언어 칸을 늘 싣고(없으면 빈 문자열: 언어 코드는 두 글자 이상) 그 뒤에 온보딩을, 온보딩 번역이 있을
 /// 때만 그 뒤에 번역을 싣습니다(번역은 온보딩이 있을 때만 남음). 구독자 역할 뒤에는 문 시드나 봉인된 초대가 있을 때만
-/// (문, 봉인 목록)을 한 칸으로 싣습니다.
+/// (문, 봉인 목록)을 한 칸으로 싣고, 멤버 관리자 기기 제안이 있을 때만 그 뒤에 제안 표를 싣습니다.
 /// postcard 튜플은 길이를 싣지 않아 값이 이어 붙습니다.
 struct Tail<'a> {
     disbanded: bool,
@@ -51,6 +51,7 @@ struct Tail<'a> {
     subs: &'a [SubscriberRole],
     door: &'a Option<Secret32>,
     seals: &'a [InviteSeal],
+    offers: &'a BTreeMap<UserId, bool>,
 }
 
 impl Tail<'_> {
@@ -65,13 +66,15 @@ impl Tail<'_> {
             && self.langs.is_empty()
             && self.subs.is_empty()
             && !self.has_door()
+            && self.offers.is_empty()
     }
 }
 
 impl Serialize for Tail<'_> {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeTuple;
-        let door = self.has_door().then_some((self.door, self.seals));
+        let offers = (!self.offers.is_empty()).then_some(self.offers);
+        let door = (self.has_door() || offers.is_some()).then_some((self.door, self.seals));
         let subs = (!self.subs.is_empty() || door.is_some()).then_some(self.subs);
         let langs = (!self.langs.is_empty() || subs.is_some()).then_some(self.langs);
         let ob = (!self.onboarding.is_empty() || langs.is_some()).then_some(self.onboarding);
@@ -79,7 +82,9 @@ impl Serialize for Tail<'_> {
             return s.serialize_bool(self.disbanded);
         }
         let auto = self.ai.auto_lang.as_deref();
-        let n = if door.is_some() {
+        let n = if offers.is_some() {
+            8
+        } else if door.is_some() {
             7
         } else if subs.is_some() {
             6
@@ -107,6 +112,9 @@ impl Serialize for Tail<'_> {
         }
         if let Some(door) = door {
             t.serialize_element(&door)?;
+        }
+        if let Some(offers) = offers {
+            t.serialize_element(offers)?;
         }
         t.end()
     }
@@ -152,6 +160,8 @@ struct CanonOwned {
     subscriber_roles: Vec<SubscriberRole>,
     #[serde(deserialize_with = "trailing_door")]
     door: (Option<Secret32>, Vec<InviteSeal>),
+    #[serde(deserialize_with = "trailing_offers")]
+    committer_offers: BTreeMap<UserId, bool>,
 }
 
 /// 정규 인코딩 끝의 선택 표시: 바이트가 끝났으면(해산하지 않은 크루) 거짓입니다. 깨진 바이트도 거짓이 되지만 상태 해시
@@ -190,6 +200,13 @@ fn trailing_door<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<(Option<Secret32>, Vec<InviteSeal>), D::Error> {
     Ok(<(Option<Secret32>, Vec<InviteSeal>)>::deserialize(d).unwrap_or_default())
+}
+
+/// (문, 봉인된 초대) 뒤의 선택 멤버 관리자 기기 제안: 바이트가 끝났으면 없음입니다.
+fn trailing_offers<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<BTreeMap<UserId, bool>, D::Error> {
+    Ok(BTreeMap::<UserId, bool>::deserialize(d).unwrap_or_default())
 }
 
 impl Machine {
@@ -410,6 +427,7 @@ impl Machine {
                 subs: &self.st.subscriber_roles,
                 door: &self.st.door,
                 seals: &self.st.invite_seals,
+                offers: &self.st.committer_offers,
             },
         };
         postcard::to_stdvec(&c).expect("상태 직렬화는 실패하지 않음")
@@ -446,6 +464,7 @@ impl Machine {
                 subscriber_roles: c.subscriber_roles,
                 door: c.door.0,
                 invite_seals: c.door.1,
+                committer_offers: c.committer_offers,
                 ..c.st
             },
             deleted_channels: c.deleted_channels,

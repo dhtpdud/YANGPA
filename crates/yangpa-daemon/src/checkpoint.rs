@@ -1211,7 +1211,7 @@ async fn device_proofs(node: &Arc<Node>, space: SpaceId) -> Option<Arc<DevicePro
     Some(p)
 }
 
-/// 기기 키를 피어에게 묻고, 상태의 키 약속(또는 아는 체크포인트의 기기 트리)과 맞는 것만 키 표에 넣습니다. 확정 기기가
+/// 기기 키를 피어에게 묻고, 상태의 키 약속(또는 아는 체크포인트의 기기 트리)과 맞는 것만 키 표에 넣습니다. 멤버 관리자 기기가
 /// 봉인하기 전에(체크포인트로 들어와 가입 이벤트의 키 목록을 본 적 없는 기기) 씁니다. 넣은 수를 돌려줍니다.
 pub(crate) async fn prefetch_device_keys(
     node: &Arc<Node>,

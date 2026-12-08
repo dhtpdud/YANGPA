@@ -18,7 +18,7 @@ pub struct Node {
     ingest_spaces: Mutex<HashMap<SpaceId, Arc<tokio::sync::Mutex<()>>>>, // 공간마다 작성·적용을 한 줄로(다른 공간은 동시에)
     devkeys: DeviceKeyTable,                // 키 약속 → 기기 공개키(DB device_keys 앞의 LRU)
     identity_lock: Mutex<()>,               // 신원 설치·프로필 바꾸기를 한 줄로
-    sync: SyncState, keygroup: KeyGroupState,   // 키 그룹: 묶음 창·바퀴, 확정 기기 표 캐시, 보내는 쪽 규칙, 중계 기억
+    sync: SyncState, keygroup: KeyGroupState,   // 키 그룹: 묶음 창·바퀴, 멤버 관리자 기기 표 캐시, 보내는 쪽 규칙, 중계 기억
     crews, volatile, blobs, policy, voice, admin, notes, moderation, tor, locator, diag, archive, p2p,  // 다른 작업 영역의 상태
 }
 struct Me { identity: Identity, device: DeviceKeys, devices: SignedDeviceList, profile: SignedProfile }
@@ -29,7 +29,7 @@ struct SpaceRuntime { state: Option<Arc<SpaceState>>, genesis, genesis_lamport, 
 ```
 
 - 적용 잠금 순서(교착 방지, `ingest::Locked` 주석): 관문(`ingest_gate`) → 공간 잠금(`ingest_spaces`) → `SpaceCore` →
-  `Node::spaces` 표. 공간 하나만 다루는 작성·적용·따라잡기·확정 기기 일과 공간 하나를 만들거나 지우는 일(크루 만들기·탈퇴,
+  `Node::spaces` 표. 공간 하나만 다루는 작성·적용·따라잡기·멤버 관리자 기기 일과 공간 하나를 만들거나 지우는 일(크루 만들기·탈퇴,
   친구 공간 만들기·정리, 내 기기가 알려 준 공간 받아들이기)은 `ingest::lock_space`(관문 읽기 + 그 공간 잠금 하나, 만들 때는 새 ID로 먼저
   잠금: `spaces::create_space`), 여러 공간을 다루는 일(폐기된 기기 지우기, 해소되지 않은 받아들인 공간 정리)만 `ingest::lock`
   (관문 쓰기, 모든 공간을 막음)입니다. 관문은 쓰기 대기가 있으면 새 읽기를 세우므로, 쓰기를 드물게 써야 큰 크루의 긴 적용
@@ -98,7 +98,7 @@ struct SpaceRuntime { state: Option<Arc<SpaceState>>, genesis, genesis_lamport, 
 | --- | --- | --- |
 | 코어 | `lib.rs`, `main.rs`, `config.rs`, `error.rs`, `node.rs`, `notify.rs` | 시작·종료, 설정, 오류 변환, 알림 |
 | 코어 | `identity.rs`, `peers.rs`, `friends.rs` | 신원·기기 목록·프로필, 피어 인증·주소 기록, 연락처 링크·임시 연락처·친구 추가·1:1 공간 |
-| 코어 | `author.rs`, `ingest.rs`, `keys.rs`, `spaces.rs`, `keygroup.rs`, `keygroup/{committer,member,relay,shards}.rs`, `messages.rs` | 이벤트 작성·적용, 키(상태 키·뿌리 저장소·잠긴 키 그룹 상태), 공간 런타임, 키 그룹(확정 기기 `KeyUpdate`, 멤버 적용, 놓친 키 중계, 전체 재키 조각 블롭), 메시지 공용 도우미 |
+| 코어 | `author.rs`, `ingest.rs`, `keys.rs`, `spaces.rs`, `keygroup.rs`, `keygroup/{committer,member,relay,shards}.rs`, `messages.rs` | 이벤트 작성·적용, 키(상태 키·뿌리 저장소·잠긴 키 그룹 상태), 공간 런타임, 키 그룹(멤버 관리자 기기 `KeyUpdate`, 멤버 적용, 놓친 키 중계, 전체 재키 조각 블롭), 메시지 공용 도우미 |
 | 코어 | `sync_service.rs`, `history.rs`, `state_index.rs`, `devkeys.rs`, `inbound.rs`, `testkit.rs` | 전파·따라잡기·시더 응답, 새로 보이게 된 채널의 지난 기록 미루기·들어갈 때 받기, 상태 색인(사본마다의 파생값), 기기 키 표(키 약속 → 상자 키), 노드 간 요청 분배, 시험 도우미 |
 | 코어 | `api/mod.rs`, `api/{system,identity,friend,space,message}.rs`, `tests/common`, `tests/core.rs` | 디스패치·토큰 인증, 코어 메서드, 다중 노드 시험 |
 | B1 크루 | `crews.rs`, `api/{crew,channel,member,role,invite,emoji}.rs`, `testkit.rs`의 "B1(크루) 시험 도우미" 절, `tests/crews.rs` | 크루·채널 관리·멤버·역할·초대·이모지·크루 아이콘·포럼·비공개 채널·1:1→크루 전환 |
@@ -116,14 +116,14 @@ struct SpaceRuntime { state: Option<Arc<SpaceState>>, genesis, genesis_lamport, 
 | 통합 | `tests/integration.rs` | 여러 영역이 함께 맞물리는 다중 노드 시나리오(휘발성 첨부·저장 공간 정리·보관 노드 사이의 경계 포함) |
 | X3 보관 전용 노드 | `archive.rs`, `archive/{host,member}.rs`, `api/archive.rs`, `testkit/archive.rs`, `tests/archive.rs`, `config.rs`의 `ArchiveOptions`, `main.rs`의 `--archive`·`--archive-quota`, `yangpa-core`의 `archive.rs`, `yangpa-sync`의 `archive.rs` | 보관 노드 지정·해제·명단, 보관 노드 쪽 받기·내주기·첨부·해제, 멤버 쪽 밀어 보내기·첨부 알림·삭제 반영·커버리지 |
 | W4 Tor·성능 | `tor.rs`의 onion 연락처, `blobs/preview.rs`의 Arti 경유 조회, `blobs/fetch.rs`의 Tor 받기 한도, `sync_service::gossip_verdict`와 `ingest.rs`의 `rejected_by_state`, `locator.rs`의 시험용 기록 심기, `testkit/net.rs`, `tests/{tor_leak,perf}.rs`, `yangpa-net`의 검사 API·gossip 출처 검사, `crates/yangpa-bench` | Tor 누출 시험, Tor 경유 미리보기, 상태로 갈린 gossip 거부는 감점 안 함, 성능 목표·명령 수 회귀 검사 |
-| X4 저장 공간·미디어 | `blobs/{cache,prefetch,hints}.rs`, `api/storage.rs`, `api/crew.rs`의 `crew.committer_candidates`, `tests/storage.rs` | 받은 첨부 LRU 정리·고정, 헤드리스 미리 받기, 앱이 만든 동영상·음성 썸네일·길이 검사, 확정 기기 후보 |
+| X4 저장 공간·미디어 | `blobs/{cache,prefetch,hints}.rs`, `api/storage.rs`, `api/crew.rs`의 `crew.committer_candidates`, `tests/storage.rs` | 받은 첨부 LRU 정리·고정, 헤드리스 미리 받기, 앱이 만든 동영상·음성 썸네일·길이 검사, 멤버 관리자 기기 후보 |
 | P2P 전용 채널 | `p2p.rs`, `api/channel.rs`의 `p2p: true` 만들기·`channel.set_p2p`·`p2p_join`·`p2p_leave`, `crews::on_state_applied` 첫 줄, 각 영역의 경로 검사 줄(`ingest`·`sync_service`·`blobs`·`volatile`·`voice`·`author`), `testkit.rs`의 `p2p_running` | 기기별 참여 동의(`p2p.joined`), 채널 보기의 `p2p`·`p2p_joined`, 참여한 기기끼리만 쓰는 두 번째 스웜(P2P 스웜)·참여 안내(`P2pHello`)·P2P 인증·길 나누기 |
 | 익명 가명 | `anon.rs`, `messages::mask`·`notify_view`, `api/message.rs`의 `forum_post_view`, `voice::view_of`, `typing::handle`의 `anon_name` | 익명 글·게시글·통화 참가자·글 쓰는 중·OS 알림의 가명(`anon_name`) |
 | 글 쓰는 중 | `typing.rs`, `node.rs`의 `typing`, `api/channel.rs`의 `channel.typing`, `inbound.rs`·`p2p::handle_inbound`의 `Typing` 줄 | 보내기 간격(채널마다 2초)·받을 기기, 받은 `Typing` 확인과 `channel.typing` 알림(기기·채널마다 1초), RAM만 |
 | 붙여넣은 첨부 | `paste.rs`, `node.rs`의 `pastes`, `api/blob.rs`의 `blob.paste`·`blob.paste_discard`, `blobs/prepare.rs`의 `Origin`(경로·붙여넣기)·`paste::Source`, `volatile/attach.rs`의 `Origin` 줄 | 경로 없는 첨부 바이트를 0으로 덮는 RAM 버퍼에 두고(30분, 합쳐 512MiB·64개) 일반·휘발성 보내기가 빌려 씀 |
 | 채널 첨부 한도 | `api/channel.rs`의 `attach_limit`·`check_attach_limit`, `api/space.rs`의 `ChannelView.attach_limit`, `blobs/prepare.rs`의 `send_limit`·`size_text`, `blobs::on_message_applied`·`prefetch::backfill`의 한도 줄, `volatile/attach.rs`의 `channel_max`, `yangpa-sync`의 `channel_attach_limit_set` | 크루 관리자가 정한 채널 첨부 한도(`ChannelAttachLimitSet`, 0은 첨부 금지 `check_attach_allowed`, 크루의 휘발성 채널은 만들 때 10MiB): 보낼 때 이 기기 설정과 작은 쪽, 넘는 첨부는 자동으로 받지 않음 |
 | 채널 수정·삭제 금지 | `api/channel.rs`의 `no_edit`·`no_delete`·`check_edit_rules`, `api/message.rs`의 `check_editable`·`check_deletable`(휘발성 `volatile.rs`도 씀), `yangpa-sync`의 `channel_edit_rules_set`·`authorize_message` | 크루 관리자가 정한 채널 수정·삭제 금지(`ChannelEditRulesSet`): 보내기 전에 거절하고, 받는 쪽도 권한 검사에서 거름 |
-| W3 견고성 | `identity.rs`의 기기 목록 판정·인증 거절·지우기 절, `keygroup.rs`의 표 넘기기·크루 밖 확정 기기 인계·묶음 창, `notes.rs`, `volatile.rs`의 `deliver_key`, `api/crew.rs`의 `crew.set_committer`, `tests/robustness.rs` | 폐기·시드만 가진 기기 막기·확정 기기 인계·가입 묶기·키 갱신 재전송·메모 나누기 |
+| W3 견고성 | `identity.rs`의 기기 목록 판정·인증 거절·지우기 절, `keygroup.rs`의 표 넘기기·크루 밖 멤버 관리자 기기 인계·묶음 창, `notes.rs`, `volatile.rs`의 `deliver_key`, `api/crew.rs`의 `crew.set_committer`, `tests/robustness.rs` | 폐기·시드만 가진 기기 막기·멤버 관리자 기기 인계·가입 묶기·키 갱신 재전송·메모 나누기 |
 | 기기 연결 | `devlink.rs`, `api/identity.rs`의 `device.link.*`, `identity.rs`의 `install_linked`·`add_device`·`spawn_first_sync`, `inbound.rs`의 `DeviceLink`·`DeviceLinkPoll` 줄, `yangpa-core`의 `links.rs` `DeviceLink`·`wire.rs` `device_link_code`, `tests/net_features.rs`의 기기 연결 시험 | 새 기기를 내 기기가 띄운 링크(QR)와 6자리 번호로 들이기 |
 
 ### 코어가 부르는 고리
@@ -132,7 +132,7 @@ struct SpaceRuntime { state: Option<Arc<SpaceState>>, genesis, genesis_lamport, 
 | --- | --- |
 | `<영역>::start(&Arc<Node>)` | `Node::start` 끝(공간을 다시 세운 뒤, 네트워크 이벤트를 받기 전) |
 | `crews::on_state_applied(node, space, old, new)` | 해소된 공간 상태가 바뀔 때마다(적용 잠금 안 — 오래 걸리면 `spawn_detached`) |
-| `keygroup::on_state_changed(node, space)` | `ingest::after_unlock`: 상태가 바뀐 뒤(내가 확정 기기면 묶음 창 뒤 한 바퀴, 아니면 표 넘기기·크루 밖 확정 기기 인계만) |
+| `keygroup::on_state_changed(node, space)` | `ingest::after_unlock`: 상태가 바뀐 뒤(내가 멤버 관리자 기기면 묶음 창 뒤 한 바퀴, 아니면 표 넘기기·크루 밖 멤버 관리자 기기 인계만) |
 | `crews::handle_redeem_invite` | 들어온 `RedeemInvite`(인증 전에도 옴) |
 | `crews::on_decoded`, `crews::on_resolved` | 상태 레인 이벤트를 해소기에 넣기 직전·해소 직후(적용 잠금 안). 해소 결과의 적용·해제(`applied`·`unapplied`)로 포럼 게시글 변경 반영, 가입 이벤트의 서명된 프로필·기기 목록 저장 |
 | `crews::on_forum_post_applied` | `ForumPost` 보기 행이 막 생겼을 때(먼저 온 게시글 변경 적용) |
@@ -264,7 +264,7 @@ struct SpaceRuntime { state: Option<Arc<SpaceState>>, genesis, genesis_lamport, 
   평문은 없습니다. 만든 이벤트는 받은 이벤트와 같은 적용 경로를 지나며(`KeyRef::Volatile`이면
   저장하지 않고 `volatile::on_inbound_event(.., None)`), 권한 검사에서 거부되면 `Error::Forbidden`.
 - **키 그룹 상태 저장**: 멤버 상태(`SpaceCore::keys`)는 잠긴 키 저장소의 그룹별 비밀값(`kg.mg.<공간>.<그룹>`, 목록
-  `kg.mi.<공간>`, 옛 `kg.m.<공간>`은 읽어 옮긴 뒤 지움), 확정 기기 표는 그룹마다 두 칸(`kg.tg.<공간>.<그룹>.<0|1>`, 목록
+  `kg.mi.<공간>`, 옛 `kg.m.<공간>`은 읽어 옮긴 뒤 지움), 멤버 관리자 기기 표는 그룹마다 두 칸(`kg.tg.<공간>.<그룹>.<0|1>`, 목록
   `kg.ti.<공간>`)이고, `keys::save_member_row`·`committer`의 `stage`·`flush`·`save_table`로만 씁니다(로그·설정·캐시로 가지 않음). 그룹을 바꾸는 갱신은
   `keygroup::committer::round_locked`(표의 복제본에 하고 해소기·그룹 사슬이 받아들인 뒤에만 표를 바꿈)를 쓰세요.
 - **공간 지우기**: `spaces::discard_space_locked(node, &l, space)`(런타임·이벤트·키·설정·키 그룹 상태·표·gossip 구독).
@@ -311,7 +311,7 @@ publish_locked = author_event → ingest_locked(Source::Local) (받는 것과 �
    저장)를 묻고, 받았으면 보류를 다시 봅니다. 같은 기기는 30초 안에 다시 묻지 않습니다(`DeviceKeyTable::start_asking`).
    저장소에서 다시 꺼낸 것은 저장할 때 확인했으므로 키가 없어도 통과. 휘발성 채널 이벤트도 넘기기 전에 같은 확인을 합니다.
    부분 전달 스트림(받은편지함·키 그룹)은 해소기에 넣지 않고 `scoped_event`로: 내 받은편지함·지금 볼 수 있는 키 그룹(지금
-   확정 기기 것)·내가 쓴 것·내가 전달자(`crews::is_inbox_relay`)인 사용자 앞으로 온 것만 다루고(나머지는
+   멤버 관리자 기기 것)·내가 쓴 것·내가 전달자(`crews::is_inbox_relay`)인 사용자 앞으로 온 것만 다루고(나머지는
    `SyncState::foreign_scoped_bytes`에 세고 버림), 믿는 피어(`trusted_bootstrap`: 상태 전, 초대 묶음, 가입 중 받아 준 기기·공간을 만든
    사용자, 공간을 알려 준 내 기기)가 아니면 지금 상태로 먼저 거른 뒤 기준점 상태(`Resolver::state_at`)가 서면 `authorize_scoped`를 기준점 상태와 (믿는 피어가
    아니면) 지금 상태로 확인해 저장. 서기 전에는 `SpaceCore::scoped`(`scoped::ScopedQueue`, RAM, 따라잡기가 보는 ID는 잎 잠금 `ScopedSeen`, 공간마다 256개·16MiB·작성 기기마다
@@ -337,8 +337,8 @@ publish_locked = author_event → ingest_locked(Source::Local) (받는 것과 �
      다른 기기 앞으로 봉인돼 열 수 없는 묶음은 그대로 저장, 열리지 않거나 권한이 없는 묶음은 저장하지 않습니다. 단, 내 앞으로
      봉인돼(`for_user`가 나) 열렸는데 지금 상태로는 작성자·대상을 모르는(멤버·기기·채널 오류, 권한 오류면 상태 키만 담았고 내가
      소유자·관리자일 때만: `may_settle_later`) 묶음은 저장하고 임시 묶음(RAM, 공간마다 256개)으로 두었다가 상태가 바뀔 때마다
-     다시 봅니다(확정 기기 인계처럼 상태를 다 받기 전에 키가 먼저 오는 경우). 상태 키는 ID가 키에서 나온 것만 저장하고
-     (`SharedKey::bound_to`), 작성자가 확정 기기·소유자·관리자가 아니라 인계 예외로만 통과한 묶음(`state_key_handover_only`)의
+     다시 봅니다(멤버 관리자 기기 인계처럼 상태를 다 받기 전에 키가 먼저 오는 경우). 상태 키는 ID가 키에서 나온 것만 저장하고
+     (`SharedKey::bound_to`), 작성자가 멤버 관리자 기기·소유자·관리자가 아니라 인계 예외로만 통과한 묶음(`state_key_handover_only`)의
      상태 키는 저장만 하고 지금 상태 키로 올리지 않습니다(`keys::put_state_key(.., promote = false)`).
      크루 키 그룹 사슬 끝을 적용한 뒤에는 그 S가 지금 상태 키입니다(`keys::current_state_key`). 채널 뿌리도 ID가 뿌리에서
      나온 것만 저장하고(`SharedKey::bound_to`) 읽기에만 씁니다("보내는 쪽 규칙과 놓친 키" 참고). 그룹 R(`SharedKey::Root`, 가입
@@ -350,7 +350,7 @@ publish_locked = author_event → ingest_locked(Source::Local) (받는 것과 �
      저장하고 대상이 올 때까지 대기(`MANAGE_MESSAGES`가 있어도) → `authorize_message` → 보기 행 생성·갱신 →
      `message.new`/`message.updated`(시작 때 다시 적용하면 알림 없음, 이 기기 사용자가 볼 수 없는 채널이면 알림 없음).
 4. 키·대상·상태를 기다리는 이벤트는 디스크에 저장해 두고 대기 목록(설정 `space.wait.<공간>`)에 올렸다가 조건이 되면 다시 처리합니다.
-5. 내가 만든 `KeyUpdate`는 해소기·그룹 사슬이 받아들인 것을 확인한 뒤에만 확정 기기 표를 바꿉니다(발행 실패·거부면 옛 표로 돌아감).
+5. 내가 만든 `KeyUpdate`는 해소기·그룹 사슬이 받아들인 것을 확인한 뒤에만 멤버 관리자 기기 표를 바꿉니다(발행 실패·거부면 옛 표로 돌아감).
 6. 잠금을 푼 뒤(`after_unlock`) 상태가 바뀌었으면 `keygroup::on_state_changed`, 새로 활성 기기가 된 인증된 피어와 따라잡기.
 
 휘발성 이벤트는 저장 함수가 `PersistentEvent`만 받으므로 디스크로 갈 길이 없습니다(RAM 보류는 프로세스 메모리).
@@ -387,7 +387,7 @@ publish_locked = author_event → ingest_locked(Source::Local) (받는 것과 �
   볼 수 있는 기기가 257대 이하면 그 목록을, 더 많으면 기기 목록 자리마다의 비트(4.5만 대에 6KB 남짓)를 담아, 보낼 곳 고르기가
   한 곳에 O(볼 수 있는 기기 사이 간격)입니다(4.5만 대를 매번 해시·정렬하지 않음). 색인은 계산한 `Arc<SpaceState>` 사본을 강한
   참조로 들고 묻는 쪽 사본과 포인터가 같을 때만 값을 주므로 권한을 막기 전의 '모두 볼 수 있음'이 새 사본에 쓰일 수 없습니다
-  (상태는 바뀌면 새 `Arc`라 새 사본은 늘 새 색인). 기기 → 사용자 표(받기 쪽 멤버 기기 확인, 확정 기기의 그룹 맞추기)는 앞 사본의
+  (상태는 바뀌면 새 `Arc`라 새 사본은 늘 새 색인). 기기 → 사용자 표(받기 쪽 멤버 기기 확인, 멤버 관리자 기기의 그룹 맞추기)는 앞 사본의
   표에서 `SpaceState::changed_members`로 바뀐 멤버만 고칩니다(지속 맵이라 복제 O(1)). 공간을 지우면 색인을 버립니다.
   부분 전달 스트림도 같은 색인을 씁니다: 키 그룹 이벤트의 전달(`deliver_scoped`)은 그 그룹 채널 하나의 값(같은 그룹 채널은
   보기 규칙이 같아 보는 기기도 같음), 받은편지함은 상태의 그 사용자 기기 기록(`MemberDevices`)과 전달자 표. 내가 따라잡을 키
@@ -415,7 +415,7 @@ publish_locked = author_event → ingest_locked(Source::Local) (받는 것과 �
   (채우지 않으면 주기 따라잡기까지 멈춤).
 - 작성 기기별 상태 이벤트 제한(활성 기기가 `NodeConfig::event_limit_devices`(기본 256)를 넘는 공간만): gossip·`PushEvents`와
   `Pull::Gap` 따라잡기는 `ingest::ingest_live`로 적용해, 이미 가진 것을 뺀 공간 스트림의 상태·키 합의 이벤트를 서명 확인 뒤(논리
-  시계 보류보다 먼저) `ratelimit::EventLimiter`에 셉니다(버스트 30, 분당 10. 확정 기기·소유자 기기·관리 권한 멤버는 면제.
+  시계 보류보다 먼저) `ratelimit::EventLimiter`에 셉니다(버스트 30, 분당 10. 멤버 관리자 기기·소유자 기기·관리 권한 멤버는 면제.
   보통 몫을 다 쓴 `MemberJoin`은 초대 증명을 풀어 확인되면 가입 몫 200. 멤버의 활성 기기가 아닌 작성 기기는 넘겨준 피어 몫).
   넘친 것은 `IngestReport::throttled`에 남기고 저장하지 않습니다: gossip은 `Ignore`, `PushEvents`는 `Ok`로 답하고 수만 디버그
   로그, `Pull::Gap`은 그 스트림을 멈춤(자식 이벤트 하나로 버린 부모를 모두 끌어오지 못하게). `Pull::Full` 따라잡기
@@ -595,13 +595,13 @@ publish_locked = author_event → ingest_locked(Source::Local) (받는 것과 �
   `reconcile` 끝의 `voice::leave_blocked`가 막힌 통화에서 나옵니다.
 - **로그**: 주소·IP는 남기지 않습니다(PeerId·쪽·오류 종류만).
 
-## 커밋 확정 노드 (`keygroup`)
+## 커밋 멤버 관리자 기기 (`keygroup`)
 
 내 기기가 `state.committer`이면 상태가 바뀔 때마다(`keygroup::on_state_changed`) 바퀴를 요청합니다. 바퀴는 묶음 창
 (`commit_batch_window`, 기본 300ms)만큼 기다렸다 돌고, 그 사이 빚(뺄 기기)이 또 늘면 `commit_batch_max`(2초)까지 한 창씩 늘려
 대량 추방을 갱신 하나로 묶습니다. 추방·밴·기기 폐기도 창을 열고 늘릴 뿐이고, 창을 건너뛰는 것은 제거 반영을 기다리는 보내는
-쪽(내가 확정 기기일 때)뿐입니다(`keygroup::urgent`).
-도는 중에 온 요청은 끝난 뒤 한 번 더 돕니다. 초대를 받아 준 확정 기기는 응답하기 전에 자기 요청이 반영될 때까지 기다립니다
+쪽(내가 멤버 관리자 기기일 때)뿐입니다(`keygroup::urgent`).
+도는 중에 온 요청은 끝난 뒤 한 번 더 돕니다. 초대를 받아 준 멤버 관리자 기기는 응답하기 전에 자기 요청이 반영될 때까지 기다립니다
 (`reconcile_batched`: 동시에 온 가입자들이 같은 `Advance`로 들어감). 바퀴 하나(`keygroup::committer::round_locked`, 그 공간 적용
 잠금 안, protocol.md "데몬 연결"):
 
@@ -609,8 +609,8 @@ publish_locked = author_event → ingest_locked(Source::Local) (받는 것과 �
 1. 표(`committer::Table`: 그룹마다 `Arc<KeyTree>`·`Arc<CoverGroup>`, 노드 캐시. 저장은 아래 "표 저장 칸")를 해소기의 크루 사슬
    끝·그룹 사슬 끝과 맞춰 봅니다. 맞지 않거나 표가 없으면(넘겨받지 못함) `key_handover_wait`(20초)를 기다린 뒤 공개 끝으로 이어받고
    (`KeyTree::recover`) 크루 전체 재키부터 합니다. 그룹 사슬 끝은 쓸 수 있는 끝이되, 넘겨받은 표의 그룹 상태가 그보다 앞서고
-   이긴 사슬에 있으면(옛 확정 기기가 낸, 새 확정 기기의 갱신이 붙기 전까지는 쓸 수 없는 갱신) 그 갱신을 끝으로 봅니다
-   (`GroupChain::winning_at`). 이긴 사슬에도 없으면(비공개 그룹 밖에서 확정 기기가 된 관리자라 그 그룹 스트림을 아직 못 받음)
+   이긴 사슬에 있으면(옛 멤버 관리자 기기가 낸, 새 멤버 관리자 기기의 갱신이 붙기 전까지는 쓸 수 없는 갱신) 그 갱신을 끝으로 봅니다
+   (`GroupChain::winning_at`). 이긴 사슬에도 없으면(비공개 그룹 밖에서 멤버 관리자 기기가 된 관리자라 그 그룹 스트림을 아직 못 받음)
    그 그룹만 건너뛰고 멤버 3곳과 따라잡은 뒤 2초 뒤 다시 돌며, `key_handover_wait`가 지나도 못 받으면 사슬 끝에서
    다시 시작합니다(`KeyGroupState::lag_since`). 넘겨받은 쪽도 넘겨준 기기와 곧바로 따라잡습니다.
 2. 크루: R 새로 하기가 남았고(`Meta::pending_refresh`: 채널이 크루를 떠남·기록 공개를 끔, 또는 24시간·가입 1,000대) 이번 갱신이
@@ -628,7 +628,7 @@ publish_locked = author_event → ingest_locked(Source::Local) (받는 것과 �
 4. 가입한 사용자마다 받은편지함 키 묶음(`share_bundles`): 상태 키(`keys::keys_for_joiner`: 바탕 체크포인트가 있으면
    `valid_state_keys`·체크포인트 이벤트 키와 크루 머리 뒤 키 가운데 최근 `keys::JOINER_STATE_KEYS` 64개, 없으면 최근
    64개. 지금 키를 마지막에, 나머지는 가입자가 `GetStateKeys`로 물음), 크루 R, 트리 가입 기기의 몫 묶음. 512개·약 192KiB씩 나눠 순서대로 냅니다(`keys::chunk_shares`). 전파는 `sync_service::deliver_scoped`: 그 사용자의
-   활성 기기, 보관 노드, 그 사용자의 전달자(`crews::inbox_relays`)에만 직접. 그때 꺼져 있던 전달자는 확정 기기와 따라잡을 때 당겨
+   활성 기기, 보관 노드, 그 사용자의 전달자(`crews::inbox_relays`)에만 직접. 그때 꺼져 있던 전달자는 멤버 관리자 기기와 따라잡을 때 당겨
    갑니다(`crews::relayed_users`).
 5. 기록 공개를 켠 채널은 비공개 시절 뿌리(뿌리 저장소에 있는 것)를 그 그룹의 지금 상태 키로 채널 스트림에 다시 봉인합니다
    (`reseal_roots`, `SharedKey::ChannelRoot`).
@@ -639,30 +639,36 @@ publish_locked = author_event → ingest_locked(Source::Local) (받는 것과 �
 표 저장 칸: 그룹마다 칸 두 개. 내기 전에 다음 상태를 지금 칸이 아닌 칸에 써 두고(`stage`), 받아들여지면 그 칸을 지금 칸으로
 삼습니다(`Table::settle`). 바퀴 끝(`flush`)에는 써 두지 못한 그룹·목록만 쓰고 빠진 그룹의 칸을 지웁니다. 저장 오류는 표를
 되돌리지 않습니다(메모리 표가 기준). 캐시가 없을 때(`load_stored`)는 그룹마다 사슬에 있는 칸, 없으면 순번이 큰 칸을 고릅니다.
-크루 트리 잎은 저장·넘기기에서 빼고 leaf_master로 다시 만듭니다(`yangpa_crypto::keytree` 스냅샷 3판). 확정 노드가 오프라인이면 다른 노드는 아무것도 하지 않고, `space.get`의 `pending_commit`이 켜집니다.
+크루 트리 잎은 저장·넘기기에서 빼고 leaf_master로 다시 만듭니다(`yangpa_crypto::keytree` 스냅샷 3판). 멤버 관리자 기기가 오프라인이면 다른 노드는 아무것도 하지 않고, `space.get`의 `pending_commit`이 켜집니다.
 
-확정 기기 바뀜(폐기·`crew.set_committer`·소유권 이전·관리자 역할 빠짐): 해소기는 확정 기기가 자격을 잃으면 결정론적으로
+멤버 관리자 기기 바뀜(폐기·`crew.set_committer`·소유권 이전·관리자 역할 빠짐): 해소기는 멤버 관리자 기기가 자격을 잃으면 결정론적으로
 넘깁니다(소유자의 가장 작은 활성 기기, 소유자에게 활성 기기가 없으면 관리자 활성 기기 중 가장 작은 것).
 
-- 표 넘기기(`maybe_handover` → `send_handover`): 옛 확정 기기는 표를 새 확정 기기(와 예비 기기)에게 `seal_handover`로 봉인해
+- 표 넘기기(`maybe_handover` → `send_handover`): 옛 멤버 관리자 기기는 표를 새 멤버 관리자 기기(와 예비 기기)에게 `seal_handover`로 봉인해
   `YpRequest::KeyTableHandover`로 보냅니다(크루와 메타데이터 하나, 그다음 그룹마다 하나, `seal_part`). 받는 쪽(`receive_handover`)은
   보낸 기기가 지금도 표를 가질 자격(`holder_ok`: 해소기의 표 보유 기기이면서 소유자·관리자의 활성 기기)이 있고 크루 전체 재키
-  요구가 없으며 내가 지금 확정 기기나 예비 기기일 때만 열고(`open_handover`: 서명 영역 `KeyTable`, 표 자체 검사), 크루 요청은 크루
+  요구가 없으며 내가 지금 멤버 관리자 기기나 예비 기기일 때만 열고(`open_handover`: 서명 영역 `KeyTable`, 표 자체 검사), 크루 요청은 크루
   사슬 끝이 내가 아는 것과 같을 때만 씁니다(이미 맞는 표가 있으면 그대로). 그룹 요청은 `committer::merge_groups`(지금 표의 크루와
   `check_private_against`, 더 뒤 순번만). 크루를 받은 뒤 `key_handover_wait` 동안은 아직 오지 않은 그룹을 기다립니다
   (`KeyGroupState::received`). 표와 함께 온 공개 메타데이터(`KeyTableHandover::meta`: 마지막 전체 재키 시각·채널 지도·R 할 일)는
-  `committer::adopt_meta`로 저장합니다(시각은 지금으로 자르고 R 할 일은 합침). 확정 기기 변경을 막 낸 옛 확정 기기의 첫 넘기기는 새 확정 기기가
+  `committer::adopt_meta`로 저장합니다(시각은 지금으로 자르고 R 할 일은 합침). 멤버 관리자 기기 변경을 막 낸 옛 멤버 관리자 기기의 첫 넘기기는 새 멤버 관리자 기기가
   아직 그 변경을 몰라 거절되기 쉬워, 받는 쪽은 거절하면서 보낸 기기와 따라잡기를 돌리고(`spawn_catch_up`) 보낸 쪽은
-  `key_handover_wait` 안에서 0.25초부터 두 배씩(4초까지) 다시 보냅니다(`handover_still_due`: 확정 기기·사슬 끝이 그대로일 때만).
+  `key_handover_wait` 안에서 0.25초부터 두 배씩(4초까지) 다시 보냅니다(`handover_still_due`: 멤버 관리자 기기·사슬 끝이 그대로일 때만).
   넘긴 기기는 표를 버리지만 보유 기기로 남아, 그 기기가 소유자·관리자의 활성 기기가 아니게 되면 다음 크루 갱신은
-  `FullRekey`입니다. 해소된 상태가 그대로이고 크루 갱신만 새로 적용돼도(`IngestReport::key_chain_moved`) 확정 기기가 아닌 기기는
+  `FullRekey`입니다. 해소된 상태가 그대로이고 크루 갱신만 새로 적용돼도(`IngestReport::key_chain_moved`) 멤버 관리자 기기가 아닌 기기는
   `keygroup::on_key_chain_moved`로 들고 있던 표가 낡았는지 봅니다(다른 기기가 이어 냈으면 버림).
-- 표 없이 확정 기기가 되면 위 1처럼 기다렸다 공개 끝으로 이어받아 전체 재키합니다(`handover_wait`).
-- 크루 밖의 확정 기기(`maybe_member_handover` → `hand_state_keys`): 확정 기기가 크루 사슬 끝 멤버가 아니면(표도 크루 키도 없이
-  확정 기기가 된 기기) 크루 사슬 끝의 가장 작은 활성 기기가 바로, 다른 기기는 `key_handover_wait` 뒤에 최근 상태 키와 지금 크루 R을 그
+- 표 없이 멤버 관리자 기기가 되면 위 1처럼 기다렸다 공개 끝으로 이어받아 전체 재키합니다(`handover_wait`).
+- 크루 밖의 멤버 관리자 기기(`maybe_member_handover` → `hand_state_keys`): 멤버 관리자 기기가 크루 사슬 끝 멤버가 아니면(표도 크루 키도 없이
+  멤버 관리자 기기가 된 기기) 크루 사슬 끝의 가장 작은 활성 기기가 바로, 다른 기기는 `key_handover_wait` 뒤에 최근 상태 키와 지금 크루 R을 그
   사용자의 받은편지함에 봉인해 넘깁니다. 받는 쪽은 그 상태 키를 저장만 하고 지금 키로 쓰지 않습니다(`state_key_handover_only`).
-  새 확정 기기는 상태를 세운 뒤 `GetGroupKeys{crew}`로 사슬 끝 T·R을 받아 전체 재키를 냅니다. (공간, 확정 기기, 크루 순번)마다 한 번.
+  새 멤버 관리자 기기는 상태를 세운 뒤 `GetGroupKeys{crew}`로 사슬 끝 T·R을 받아 전체 재키를 냅니다. (공간, 멤버 관리자 기기, 크루 순번)마다 한 번.
 - `crew.set_committer`: 소유자 기기가 `CommitterChange`를 냅니다(대상은 소유자·관리자의 활성 기기, 1:1 공간에서도 씀).
+- `crew.offer_committer`·`crew.answer_committer`(`api/crew.rs`): 소유자가 멤버에게 제안하고(`CommitterOffer`) 그 멤버가 답합니다
+  (`CommitterAccept`). 수락한 멤버는 `SpaceState::key_trusted`가 되어 위의 "소유자·관리자의 활성 기기" 자격(멤버 관리자 기기 후보,
+  `holder_ok`, 상태 키 인계를 기다릴지)을 모두 얻습니다. 또 볼 수 없는 채널의 키 그룹에도 듭니다(`holds_channel_keys`): 멤버
+  관리자 기기의 원하는 그룹 계산(`desired_groups`), 키 그룹 이벤트 직접 전달(`deliver_scoped`: 색인에는 볼 수 있는 기기만 있어
+  수락한 기기를 따로 더함), 따라잡을 키 그룹(`my_key_groups`), 제거 대기 판정(`removal_pending`)이 이 규칙을 씁니다. 채널 스트림
+  전달·읽기 권한은 그대로라 그 기기는 채널 내용을 받지 않습니다(protocol.md "멤버 관리자 기기 제안").
 - 예비 기기(`KeyBackupSet`)는 형식·해소기 검사와 표 넘기기의 받는 쪽만 있고, 정하는 로컬 API는 아직 없습니다(decisions.md "키 갱신 3부").
 
 ## 보내는 쪽 규칙과 놓친 키
@@ -673,7 +679,7 @@ publish_locked = author_event → ingest_locked(Source::Local) (받는 것과 �
 - 그 전에 `keygroup::wait_rotation`: `removal_pending`(해소기의 빚·전체 재키 요구, 그룹 사슬에 쓸 수 있는 끝이 없음, 크루 전체 재키
   뒤 그룹이 아직 새 T를 내지 않음, 또는 그룹 사슬 끝 멤버 가운데 이제 그 채널을 볼 수 없는 사용자의 기기)이면 100ms마다 다시 보며 `rotation_wait`(기본 30초, 시험 설정 2초)까지 기다리고, 크루 설정
   `strict_rotation`이면 끝없이 기다립니다. 시간이 다 되면 옛 키로 보내고 공간을 `rotation_pending`에 올려 `space.get`의
-  `key_rotation_pending`을 켭니다(`space.updated` 알림, 회전이 오면 꺼짐). 내가 확정 기기면 기다리는 동안 바퀴를 바로 돌립니다.
+  `key_rotation_pending`을 켭니다(`space.updated` 알림, 회전이 오면 꺼짐). 내가 멤버 관리자 기기면 기다리는 동안 바퀴를 바로 돌립니다.
 - 받은 뿌리(키 묶음·중계)는 뿌리 저장소(`keys::put_root`, 범위 공간‖채널)에 두고 읽기에만 씁니다.
 - 놓친 키 중계(`keygroup::relay`): 모르는 뿌리 ID의 메시지는 (작성 기기, 채널)마다 예산(`MemberState::may_look_up_root`: 한 번에
   16번, 그 뒤 10초에 한 번) 안에서만 파생해 보고, 찾지 못한 뿌리는 새 그룹 상태·뿌리를 얻을 때까지 기억합니다(`missed_root`).
@@ -787,7 +793,7 @@ publish_locked = author_event → ingest_locked(Source::Local) (받는 것과 �
 - **휴면**: 열기·보내기·직접 받은 전파가 `dormant_after`(기본 14일) 동안 없으면 주기 따라잡기에서 휴면으로 표시합니다. 휴면 공간은
   gossip 구독을 끊고, 주기·연결 직후 따라잡기에서 빠지며, 자동 내려받기를 멈춥니다. gossip으로 받은 것은 활동으로 세지 않아,
   열지 않는 바쁜 크루도 휴면이 됩니다. 열거나 직접 전파가 오면 깨어나 구독을 되살리고 인증된 멤버 기기마다 따라잡습니다.
-  휴면이 되지 않는 공간(`never_dormant`): 1:1 스페이스(친구 DM을 오프라인 동안 놓치지 않게), 내 기기가 확정 기기인 크루(키 갱신·
+  휴면이 되지 않는 공간(`never_dormant`): 1:1 스페이스(친구 DM을 오프라인 동안 놓치지 않게), 내 기기가 멤버 관리자 기기인 크루(키 갱신·
   가입 처리가 멈추지 않게), 시더 설정이 켜져 있고 모든 채널(`all_channels`)이나 채널 목록을 제공하거나 미리 받기(`prefetch`)를 켠 공간(머리 없는 시더).
   예전에 휴면으로 표시됐어도 주기 따라잡기에서 깨웁니다. `dormant_after`가 0이면 휴면을 쓰지 않습니다.
 
@@ -918,12 +924,12 @@ publish_locked = author_event → ingest_locked(Source::Local) (받는 것과 �
   1초~30초 간격으로 받아 준 노드(상태를 풀었으면 다른 인증된 멤버 노드도)에서 따라잡습니다. 대기 중에는 받아 준 노드와 공간을
   만든 사용자의 기기만 인증·동기화 상대로 믿습니다. 재시작하면 `crews::start`가 이어 갑니다.
 - 초대 가입(받는 쪽, `handle_redeem_invite`): 인증·프로필 확인 → 토큰 해시·만료·횟수, 초대 증명(`InviteProof`)을
-  초대의 검증 공개키로 확인 → `MemberJoin{invite: 증명}` 발행 → 내가 확정 기기면 묶음 창 뒤 키 그룹 바퀴(`keygroup::reconcile_batched`,
+  초대의 검증 공개키로 확인 → `MemberJoin{invite: 증명}` 발행 → 내가 멤버 관리자 기기면 묶음 창 뒤 키 그룹 바퀴(`keygroup::reconcile_batched`,
   동시에 온 가입은 `Advance` 하나와 가입자마다 받은편지함 묶음) → 공간 스트림과 가입자 받은편지함을 `InviteAccepted`로(`bootstrap_bundle`: 시작 이벤트 먼저,
   오래된 것부터 512개·어림 4MiB 안, 받은편지함은 그중 1/4까지) → 가입자와 인증. 가입자(`join`)는 토큰 키쌍으로 (공간, 토큰 해시, 시각, 내 기기 목록)에 서명하고, 같은 내용에
   기기 키로도 서명해(`InviteProof::joiner`) 보냅니다. 토큰은 상태에 실리지 않습니다.
 - 비공개 키 그룹: 볼 수 없는 멤버가 하나라도 있는 채널(`needs_channel_group`, 역할 기본 권한·멤버별 거부 포함)은 그 열람 규칙의
-  키 그룹(`ChannelSettings::key_group`)을 씁니다(확정 기기 쪽 `committer::desired_groups`, 보내는·받는 쪽 `keygroup::channel_group`).
+  키 그룹(`ChannelSettings::key_group`)을 씁니다(멤버 관리자 기기 쪽 `committer::desired_groups`, 보내는·받는 쪽 `keygroup::channel_group`).
   휘발성·카테고리 채널은 없음. 포럼 제목·태그 변경 거절도 같은 판단을 씁니다.
   `on_state_applied`는 새로 볼 수 있게 된 채널이 생기면 인증된 멤버 피어와 바로 따라잡습니다(역할을 받은 직후 지난 기록).
 - 탈퇴(`crew.leave`): `MemberLeave` 발행 → 인증된 멤버 노드에 바로 `PushEvents`(`NotMember` 답도 받은 것으로 봄), 하나도 못
@@ -942,9 +948,9 @@ publish_locked = author_event → ingest_locked(Source::Local) (받는 것과 �
   해소하며 빠진 것(`unapplied`)은 그 줄에서 빼고 남은 변경으로 다시 계산(`recompute_post`)합니다. 그래서 먼저 거부됐다가
   나중에 적용되는 변경도 잃지 않습니다. 게시글을 아직 모르면 그 줄에만 두었다가 게시글이 오면(`on_forum_post_applied`)
   계산합니다. 남의 게시글 제목·태그 변경은 적용할 때 그 사람에게 `MANAGE_MESSAGES`가 있어야 합니다(해소기는 게시글 작성자를 모름).
-- 소유권 이전(`transfer_ownership`): `OwnershipTransfer`만 발행합니다. 이전 뒤 확정 기기가 새 소유자 기기로 옮겨 가면(해소기
-  `repair_committer`) 옛 확정 기기가 표를 넘기고, 못 넘기면 새 확정 기기가 공개 끝으로 이어받아 전체 재키합니다(위 "커밋 확정
-  노드"). 확정 기기는 표만 있으면 어느 그룹이든 갱신을 낼 수 있어 새 소유자를 그룹마다 먼저 넣을 일이 없습니다.
+- 소유권 이전(`transfer_ownership`): `OwnershipTransfer`만 발행합니다. 이전 뒤 멤버 관리자 기기가 새 소유자 기기로 옮겨 가면(해소기
+  `repair_committer`) 옛 멤버 관리자 기기가 표를 넘기고, 못 넘기면 새 멤버 관리자 기기가 공개 끝으로 이어받아 전체 재키합니다(위 "커밋 확정
+  노드"). 멤버 관리자 기기는 표만 있으면 어느 그룹이든 갱신을 낼 수 있어 새 소유자를 그룹마다 먼저 넣을 일이 없습니다.
 - 탈퇴·1:1 전환(`crew.leave`, `crew.convert_request`, `crew.convert_accept`)은 파괴적 메서드라 자동화 토큰이면 사람 확인.
   `channel.update`가 과거 기록을 공개로 바꾸면 자동화 토큰은 사람 확인(`admin::confirm_when_others`).
 
@@ -998,11 +1004,11 @@ publish_locked = author_event → ingest_locked(Source::Local) (받는 것과 �
   때 다시 지웁니다. 네트워크 키는 지우므로 다시 시작하면 새 PeerId를 씁니다(폐기된 신원과 이어지지 않게). onion 서비스
   키도 지워(`NetHandle::forget_onion_keys`) 다음에 띄우면 새 onion 주소가 됩니다.
 - 남의 새 목록을 받은 노드도 함께 있는 공간에 대신 넣습니다(`relay_list`: 내가 그 공간에 쓸 수 있고, 그 사용자가 멤버이고,
-  상태의 목록을 이어받고 그 목록에서 활성인 기기가 공동 서명했을 때만). 새 기기는 확정 기기의 다음 크루 갱신(`Advance`)으로 키 그룹에 들어갑니다(상자
+  상태의 목록을 이어받고 그 목록에서 활성인 기기가 공동 서명했을 때만). 새 기기는 멤버 관리자 기기의 다음 크루 갱신(`Advance`)으로 키 그룹에 들어갑니다(상자
   키는 목록에 실려 있어 따로 받을 것이 없음).
 - 폐기(`identity::revoke_device`): 신원 잠금 안에서 새 판을 서명(내 공동 서명)·저장하고 `me`를 바꾼 뒤, 그 기기의 인증을 잊고
   (`PeerDirectory::forget_devices`) 모든 공간에 전달합니다. 나머지(키 그룹에서 빼는 `Rotate`, 묶음 창으로 다른 제거와 묶음)는
-  커밋 확정 노드의 바퀴이고, 폐기된 기기가 확정 기기였으면 위 "커밋 확정 노드"의 표 넘기기·공개 끝 이어받기가 잇습니다. 폐기할
+  커밋 멤버 관리자 기기의 바퀴이고, 폐기된 기기가 멤버 관리자 기기였으면 위 "커밋 멤버 관리자 기기"의 표 넘기기·공개 끝 이어받기가 잇습니다. 폐기할
   기기는 지금 내 목록에 있어야 합니다(없으면 `not_found`).
 - 받은 기기 목록은 서명 확인 전에 모양(항목 64개 이하, 기기 중복 없음: `DeviceList::well_formed`)부터 봅니다. 내 목록을 합친
   결과가 상한을 넘으면 채택하지 않습니다(목록은 늘기만 하므로 평생 기기 64대). 폐기한 목록을 받지 않은 공간이 있으면 경고 로그.
@@ -1061,7 +1067,7 @@ publish_locked = author_event → ingest_locked(Source::Local) (받는 것과 �
 ## 모더레이션 (W2, `moderation`)
 
 - 밴은 상태 이벤트(`MemberBan`·`MemberUnban`)라 해소기(`yangpa-sync`)가 권한·순위·재가입 거부를 정하고, 기기 제거·상태 키
-  회전은 추방과 같은 길(확정 기기)로 갑니다. `api/moderation.rs`는 미리 검사하고 이벤트를 내며 멤버였으면 `crews::tell_removed`로
+  회전은 추방과 같은 길(멤버 관리자 기기)로 갑니다. `api/moderation.rs`는 미리 검사하고 이벤트를 내며 멤버였으면 `crews::tell_removed`로
   그 기기들에 알립니다(놓친 기기는 추방처럼 나중에 멤버 기기가 알림). 초대를 받아 주는 노드는 밴된 사용자의 `RedeemInvite`를 `Forbidden`으로 거절합니다(`crews.rs`).
   `delete_recent`의 지우기는 `moderation::on_resolved`가 밴이 적용된 노드마다 `Store::messages_by_author_between`(구간 끝 = 밴
   시각) → `mark_message_deleted`로 하고(삭제 이벤트를 내지 않음), 끝내면 `mod.bandel.<공간>.<밴 이벤트>`를 남겨 시작 때 상태를
@@ -1090,7 +1096,7 @@ publish_locked = author_event → ingest_locked(Source::Local) (받는 것과 �
 설계는 protocol.md "상태 체크포인트". 상태는 `Node::checkpoints`(`CheckpointState`), 설정은 `NodeConfig::checkpoint`
 (`CheckpointOptions`: 문턱 256대·5,000개, 그 뒤 1,000개·24시간, 가라앉음 5분, 합치기 48시간, 확인 간격 60초, 두 번째 출처 기다림 1분).
 
-- 내기(`tick` → `consider` → `issue`): 크루마다 확인 간격으로 봅니다. 쓰는 기기(위임받은 기기, 아니면 소유자의 확정 기기나 가장
+- 내기(`tick` → `consider` → `issue`): 크루마다 확인 간격으로 봅니다. 쓰는 기기(위임받은 기기, 아니면 소유자의 멤버 관리자 기기나 가장
   작은 소유자 기기)만 내고, 다른 소유자 기기는 합치기 시간의 두 배를 기다립니다. 공간 잠금 안에서 해소기 초안을 만들고, 잠금 밖
   (blocking 작업)에서 스냅숏을 암호화·저장(고정)한 뒤, 다시 잠금을 쥐고 바탕이 그대로인지 본 다음 본문의 머리를 부모로
   `author::publish_with_parents_locked`로 냅니다. 바탕이 바뀌었으면 만든 블롭을 지우고 그만둡니다.
@@ -1120,7 +1126,7 @@ publish_locked = author_event → ingest_locked(Source::Local) (받는 것과 �
   (`equivocation`이나 `conflict`)를 냅니다.
 - 답하기(`inbound`): `GetCheckpoint`(멤버 기기만, 남긴 사슬·최신 이벤트·매니페스트), `GetDeviceKeys`(멤버 기기만, 512개까지,
   바탕 기기 트리 증명표는 바탕마다 한 번 만들어 둠). 받은 기기 키는 `check_device_keys`(묻은 기기, 키 약속이나 증명)로 거른 뒤
-  기기 키 표에 넣습니다. 확정 기기는 체크포인트가 있을 때 맞출 구성원 가운데 키가 없는 기기의 키를 미리 받습니다
+  기기 키 표에 넣습니다. 멤버 관리자 기기는 체크포인트가 있을 때 맞출 구성원 가운데 키가 없는 기기의 키를 미리 받습니다
   (`committer` → `prefetch_device_keys`).
 - 다시 서명(`resign`): 내 상태 이벤트가 `LateEvent`·`RetiredStateKey`로 거부되면 같은 본문을 지금 머리·지금 상태 키로 한 번
   다시 냅니다(체크포인트·이견 이벤트는 빼고). 저장소에서 다시 넣은 판정(`Source::Replay`)으로는 내지 않고, 다시 낸 이벤트 ID를
@@ -1158,7 +1164,7 @@ publish_locked = author_event → ingest_locked(Source::Local) (받는 것과 �
 `tests/core.rs`(코어 흐름), `tests/admin.rs`(관리·기기), `tests/crews.rs`(크루), `tests/blobs.rs`(블롭·정책), `tests/volatile.rs`
 (휘발성 채널·진단, 노드 3개), `tests/volatile_blobs.rs`(휘발성 첨부: 주고받기·저장 확인, 삭제·퇴장·만료 때 RAM 비움, 만료 전후로
 디스크·임시 파일에 표식 없음, 늦은 입장자, 보낸 기기가 꺼진 뒤, 크기 한도·RAM 예산, 차단, 묶지 못한 첨부의 메시지는 나가지
-않음, 받다 멈춘 첨부의 예산 줄이기·포기, 일반 첨부와 나눠 쓰는 내려받기 자리, 노드 3개), `tests/net_features.rs`(통화·Tor·위치 기록), `tests/moderation.rs`(밴·차단·신고, 노드 3~4개), `tests/storage.rs`(저장 공간 정리 순서·고정·다시 받기, 미리 받기와 한도, 동영상·음성 힌트 검사, 확정 기기 후보), `tests/tor_leak.rs`(Tor 스웜에서 미끼 수신기에 아무것도 닿지 않음과 양성
+않음, 받다 멈춘 첨부의 예산 줄이기·포기, 일반 첨부와 나눠 쓰는 내려받기 자리, 노드 3개), `tests/net_features.rs`(통화·Tor·위치 기록), `tests/moderation.rs`(밴·차단·신고, 노드 3~4개), `tests/storage.rs`(저장 공간 정리 순서·고정·다시 받기, 미리 받기와 한도, 동영상·음성 힌트 검사, 멤버 관리자 기기 후보), `tests/tor_leak.rs`(Tor 스웜에서 미끼 수신기에 아무것도 닿지 않음과 양성
 대조), `tests/perf.rs`(성능 목표·시뮬레이션은 `#[ignore]`, gossip 중계 회귀 시험만 기본), `tests/integration.rs`(영역을 넘는 시나리오: 위치 기록으로
 찾은 새 멤버와 비공개 첨부, 자동화 토큰의 추방 확인 → 통화·휘발성에서 빠짐, 연결한 기기의 크루 합류, 크루 아이콘·이모지 블롭,
 실행 중 Tor 전환의 블롭·정책 반영, 폐기한 기기가 통화·휘발성·그룹에서 빠짐, 휘발성 첨부는 저장 공간 정리·고정과
@@ -1169,9 +1175,9 @@ publish_locked = author_event → ingest_locked(Source::Local) (받는 것과 �
 따라잡기, 새 멤버의 공개 기록 읽기, 바깥 노드 거절·해제 뒤 멈춤, 다시 시작한 소유자, 권한 없이 닿는 밴, 본문을 뺀 이벤트와
 사용량 다시 세기), `tests/sfu.rs`(X2: 호스트 선출·층 넘기기·넘겨주기, 시더 호스트·참가자 아닌 노드 거절, Tor로 도는 기기에서
 맡지 않음, 참가하지 않은 호스트의 권한·수용 인원 나눠 쓰기), `tests/robustness.rs`(W3: 폐기된 기기의 기기
-추가 거절과 스스로 지우기, 시드만 가진 기기를 친구·멤버·내 기기가 받지 않음(`seed_alone_is_refused_by_friends_members_and_own_devices`), 연결한 기기의 폐기와 스스로 지우기, 내 기기가 알려 준 1:1 공간과 친구 기록, 확정 기기 표 넘기기와 잃은 뒤 전체 재키로 되살리기, 동시 가입을
+추가 거절과 스스로 지우기, 시드만 가진 기기를 친구·멤버·내 기기가 받지 않음(`seed_alone_is_refused_by_friends_members_and_own_devices`), 연결한 기기의 폐기와 스스로 지우기, 내 기기가 알려 준 1:1 공간과 친구 기록, 멤버 관리자 기기 표 넘기기와 잃은 뒤 전체 재키로 되살리기, 동시 가입을
 갱신 하나로, 실패한 휘발성 키 갱신 재전송, 4MiB를 넘는 메모, 폐기된 기기의 위조 판 바로잡기·상자 키 바꿔치기, 연결한
-기기가 폐기된 기기의 판을 무시함, 오프라인 사이 더해진 기기의 폐기로 지우기, 관리자에게 넘긴 확정 기기와 심어 둔 키 갱신,
+기기가 폐기된 기기의 판을 무시함, 오프라인 사이 더해진 기기의 폐기로 지우기, 관리자에게 넘긴 멤버 관리자 기기와 심어 둔 키 갱신,
 시작할 때 옛 OTP 비밀 지우기(`old_otp_secrets_are_wiped_on_start`))와 `tests/common`(도구). 기기 연결은 `tests/net_features.rs`가 봅니다(`new_device_joins_by_the_link_alone`,
 `refused_device_gets_no_identity`, `second_device_on_one_link_is_flagged_and_gets_nothing`, `ended_link_is_refused`, `join_reports_an_unreachable_device`,
 `first_sync_ends_with_profile_friends_and_crews_in_place`, `own_devices_link_directly_until_revoked`). 시험의 새 기기는 `common::linked`·`common::link_device_with`로
@@ -1189,7 +1195,7 @@ publish_locked = author_event → ingest_locked(Source::Local) (받는 것과 �
 - W1: 데스크톱 앱이 실제 데몬 계약을 따름(`methods.generated.json` 드리프트 검사), 모더레이션·차단 화면, 사이드카 묶음,
   실제 `yangpad` 셋을 띄우는 종단 간 시험(`apps/desktop/src/e2e`).
 - W2: 밴·차단·신고(`moderation`, `tests/moderation.rs`), CLI·MCP 도구.
-- W3: 기기 목록 공동 서명·폐기·폐기된 기기 스스로 지우기, 확정 기기 인계·그룹 다시 세우기, 동시 가입을 커밋 하나로, 휘발성 키 갱신 재전송, 4MiB를 넘는 메모 나눠 보내기(`tests/robustness.rs`).
+- W3: 기기 목록 공동 서명·폐기·폐기된 기기 스스로 지우기, 멤버 관리자 기기 인계·그룹 다시 세우기, 동시 가입을 커밋 하나로, 휘발성 키 갱신 재전송, 4MiB를 넘는 메모 나눠 보내기(`tests/robustness.rs`).
 - W4: Tor 누출 시험(`tests/tor_leak.rs`, `yangpa-net/tests/tor_leak.rs`), Arti 경유 링크 미리보기, 성능 목표 시험·시뮬레이션
   (`tests/perf.rs`), 명령 수 회귀 검사(`yangpa-bench`), 만나지 않은 멤버의 gossip 중계.
 - W5: 릴리스 파이프라인, 헤드리스 시더(Docker·systemd), 사용자 문서, Windows pipe 서버 사용자 확인.
@@ -1201,7 +1207,7 @@ publish_locked = author_event → ingest_locked(Source::Local) (받는 것과 �
   맡지 않음, `tests/sfu.rs`), 헤드리스 시더의 호스트 먼저 맡기, 데스크톱 SFU 모드(화면 simulcast·받을 층 고르기).
 - X3: 보관 전용 노드(`archive`, `tests/archive.rs`), CLI `yangpa archive …`, MCP `list_archives`·`designate_archive`·
   `revoke_archive`, 데스크톱 크루 설정 → 시더 → 보관 전용 노드.
-- X4: 받은 첨부 저장 공간 정리·고정, 헤드리스 미리 받기, 앱이 만든 동영상·음성 썸네일·길이, 데스크톱 확정 기기 화면(`tests/storage.rs`).
+- X4: 받은 첨부 저장 공간 정리·고정, 헤드리스 미리 받기, 앱이 만든 동영상·음성 썸네일·길이, 데스크톱 멤버 관리자 기기 화면(`tests/storage.rs`).
 - X5: 설치 파일이 옛 데몬 끄기(MSI WiX 조각, deb 관리 스크립트, 설치 시험 `scripts/installer-smoke.*`), 릴리스 대상 넓히기(리눅스
   ARM64·macOS 유니버설·arm64 Docker 이미지), 실제 Tor 망 검사를 크루·첨부·미리보기·통화로 넓힘, 실제 창 시험(`e2e-window`).
 - 합친 뒤 영역 경계 시험(`tests/integration.rs` 7~9번): 휘발성 첨부와 저장 공간 정리·고정, 보관 노드와 휘발성 데이터, 보관
@@ -1250,8 +1256,8 @@ publish_locked = author_event → ingest_locked(Source::Local) (받는 것과 �
   채널은 채널 그룹으로만 기록 키를 나누므로 그 멤버는 새 키를 받지 못함. 모두가 보던 채널이 나중에 일부에게 막히면, 그 전에
   공간 그룹으로 나눈 키는 이미 받은 그대로 남음.
 - 크루(B1):
-  - 새 확정 기기가 공간 그룹에 없던 기기면, 그 그룹에 든 기기 하나가 온라인이 되어 상태 키를 넘겨줘야 상태를 열고 그룹을 다시
-    세움(그 전까지 멤버 변경은 대기). 채널 그룹은 키 없이도 다시 세우지만, 지난 기록 키를 넘겨받기 전까지 새 확정 기기와 새로
+  - 새 멤버 관리자 기기가 공간 그룹에 없던 기기면, 그 그룹에 든 기기 하나가 온라인이 되어 상태 키를 넘겨줘야 상태를 열고 그룹을 다시
+    세움(그 전까지 멤버 변경은 대기). 채널 그룹은 키 없이도 다시 세우지만, 지난 기록 키를 넘겨받기 전까지 새 멤버 관리자 기기와 새로
     넣은 기기는 그 채널의 지난 기록을 못 읽음. 소유권 이전은 넘기는 쪽이 미리 넣으므로 이 길을 타지 않음.
   - 받는 쪽은 메시지·키 묶음 작성자의 권한을 받을 때의 상태로 봄. 그래서 채널을 볼 수 없게 된 사람(예: 넘긴 뒤의 옛 소유자)이
     전에 쓴 메시지는 나중에 처음 받는 노드가 거절함.
@@ -1337,7 +1343,7 @@ publish_locked = author_event → ingest_locked(Source::Local) (받는 것과 �
     운영진이 아닌 신고한 사람은 처리 결과를 받지 않습니다.
   - 운영진 기기에 그 메시지 사본이 없으면(못 받은 기록 구간 등) `dismiss`만 할 수 있습니다.
 - 앱·도구(W1, W2, W3):
-  - MCP 서버에는 기기 폐기·확정 기기 도구가 없습니다(`device.revoke`는 사람 전용이라 일부러 뺌, 확정 기기는
+  - MCP 서버에는 기기 폐기·멤버 관리자 기기 도구가 없습니다(`device.revoke`는 사람 전용이라 일부러 뺌, 멤버 관리자 기기는
     데스크톱 크루 설정·CLI `crew committer`로).
   - 차단한 사람의 새 메시지는 알림이 없어 앱은 채널을 다시 읽을 때 접힌 줄을 봅니다(위 모더레이션).
   - 데몬 없이 브라우저에서 띄우는 모의 모드는 화면 설정을 `localStorage`에 둡니다(Tauri 앱은 쓰지 않음, 휘발성 ID는 어디에도

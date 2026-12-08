@@ -464,11 +464,11 @@ pub enum CrewCmd {
         #[arg(long)]
         to: String,
     },
-    /// 확정 기기(멤버·기기 변경을 키 그룹 갱신으로 반영하는 기기) 후보 보기, `--set`이면 바꾸기(소유자만).
+    /// 멤버 관리자 기기(멤버·기기 변경을 키 그룹 갱신으로 반영하는 기기) 후보 보기, `--set`이면 바꾸기(소유자만).
     Committer {
         #[command(flatten)]
         crew: CrewArg,
-        /// 새 확정 기기(기기 ID 또는 기기 이름).
+        /// 새 멤버 관리자 기기(기기 ID 또는 기기 이름).
         #[arg(long, value_name = "기기")]
         set: Option<String>,
     },
@@ -1513,7 +1513,7 @@ mod tests {
             "노트북",
         ]);
         let Command::Crew(CrewCmd::Committer { set, .. }) = c.command else {
-            panic!("확정 기기가 아님")
+            panic!("멤버 관리자 기기가 아님")
         };
         assert_eq!(set.as_deref(), Some("노트북"));
     }

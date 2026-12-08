@@ -156,7 +156,7 @@ pub enum SharedKey {
     },
     /// 키 그룹 갱신 `seq`의 기기 몫 봉인 묶음(트리 가입자의 잎·경로, `yangpa_crypto::keytree::DeviceBundle` 인코딩).
     /// 묶음 자체가 받는 기기에게 봉인돼 있고, 받는 쪽은 그 갱신의 `bundle_root` 증명이 맞을 때만 엽니다. 그래서 누가
-    /// 실어 보냈든(확정 기기·중계한 멤버) 같습니다.
+    /// 실어 보냈든(멤버 관리자 기기·중계한 멤버) 같습니다.
     Bundle {
         group: KeyGroupId,
         seq: u64,
@@ -534,8 +534,8 @@ pub enum EventBody {
         no_edit: bool,
         no_delete: bool,
     },
-    /// 표 예비 보유 기기 지정(`None`이면 해제). 소유자만, 소유자·관리자 멤버의 활성 기기이고 확정 기기가 아니어야 하며
-    /// 지금 값과 달라야 함. 예비 기기는 확정 기기와 함께 크루 표(leaf_master·모든 그룹 키)를 받아, 확정 기기를 잃어도
+    /// 표 예비 보유 기기 지정(`None`이면 해제). 소유자만, 소유자·관리자 멤버의 활성 기기이고 멤버 관리자 기기가 아니어야 하며
+    /// 지금 값과 달라야 함. 예비 기기는 멤버 관리자 기기와 함께 크루 표(leaf_master·모든 그룹 키)를 받아, 멤버 관리자 기기를 잃어도
     /// 전체 재키 없이 이어 갈 수 있게 합니다. 지정한 기기는 다음 크루 전체 재키까지 표 보유 기기로 셉니다.
     KeyBackupSet {
         device: Option<DeviceId>,
@@ -641,6 +641,17 @@ pub enum EventBody {
     /// 빠집니다.
     InviteSeal {
         seal: crate::model::InviteSeal,
+    },
+    /// 멤버 관리자 기기 제안(코드 113). 크루에서만, 소유자만. `on`이면 멤버 `user`(소유자·관리자 아님, 아직 제안 없음,
+    /// 한도 [`crate::model::MAX_COMMITTER_OFFERS`])에게 제안하고, 아니면 그 멤버의 제안·수락을 거둡니다.
+    CommitterOffer {
+        user: UserId,
+        on: bool,
+    },
+    /// 작성자가 받은 멤버 관리자 기기 제안에 답함(코드 114). `accept`면 기다리는 제안을 수락해 작성자의 활성 기기가
+    /// 멤버 관리자 기기 후보가 되고(그룹 키를 모두 받음), 아니면 제안을 거절하거나 이미 한 수락을 물립니다.
+    CommitterAccept {
+        accept: bool,
     },
 }
 
@@ -758,6 +769,8 @@ impl EventBody {
             EventBody::CrewSubscriberRolesSet { .. } => EventKind::CrewSubscriberRolesSet,
             EventBody::CrewDoorSet { .. } => EventKind::CrewDoorSet,
             EventBody::InviteSeal { .. } => EventKind::InviteSeal,
+            EventBody::CommitterOffer { .. } => EventKind::CommitterOffer,
+            EventBody::CommitterAccept { .. } => EventKind::CommitterAccept,
         }
     }
 
@@ -1516,6 +1529,18 @@ mod tests {
             EventBody::decode(&seal.encode().unwrap(), EventKind::InviteSeal).unwrap(),
             seal
         );
+        let offer = EventBody::CommitterOffer {
+            user: UserId::random(),
+            on: true,
+        };
+        assert_eq!(index(&offer), 62);
+        assert_eq!(
+            EventBody::decode(&offer.encode().unwrap(), EventKind::CommitterOffer).unwrap(),
+            offer
+        );
+        let accept = EventBody::CommitterAccept { accept: true };
+        assert_eq!(index(&accept), 63);
+        assert!(EventBody::decode(&accept.encode().unwrap(), EventKind::CommitterOffer).is_err());
         // 2판의 MLS 종류(80·81)는 다시 쓰지 않으므로 이 판에서는 모르는 종류입니다.
         assert_eq!(EventKind::from_code(80), EventKind::Other(80));
         assert_eq!(EventKind::from_code(81), EventKind::Other(81));

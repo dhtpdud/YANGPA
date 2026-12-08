@@ -1,10 +1,10 @@
 //! 키 그룹(protocol.md "키 그룹")의 데몬 쪽.
 //!
-//! - [`committer`]: 확정 기기가 키 그룹 표를 들고 상태에 맞춰 `KeyUpdate`를 냅니다(묶음 창 뒤 한 바퀴).
+//! - [`committer`]: 멤버 관리자 기기가 키 그룹 표를 들고 상태에 맞춰 `KeyUpdate`를 냅니다(묶음 창 뒤 한 바퀴).
 //! - [`member`]: 모든 기기가 받아들인 갱신을 적용해 그룹 키(T·R)와 상태 키·채널 뿌리를 얻습니다(적용 잠금 안).
 //! - [`relay`]: 놓친 채널 뿌리·지금 T·R을 같은 공간 멤버에게 묻고 답합니다.
 //! - [`shards`]: 크루 트리 전체 재키의 기기 몫을 사용자별 조각 블롭으로 내고 받습니다.
-//! - 여기: 묶음 창(300ms, 제거가 이어지면 2초까지, 소유자·관리자의 즉시 요청은 바로), 확정 기기 표 넘기기, 보내는 쪽 규칙
+//! - 여기: 묶음 창(300ms, 제거가 이어지면 2초까지, 소유자·관리자의 즉시 요청은 바로), 멤버 관리자 기기 표 넘기기, 보내는 쪽 규칙
 //!   (제거를 반영한 갱신을 기다림), 지금 크루 상태 키.
 //!
 //! 잠금: 바퀴는 그 공간의 적용 잠금 안에서 돕니다(`ingest::lock_space`). 여기 상태는 노드 수준 잎 잠금이라 어느
@@ -27,7 +27,7 @@ use tracing::{debug, info};
 use yangpa_core::body::{EventBody, KeyShareBody, Secret32, SharedKey, state_key_id};
 use yangpa_core::event::Scope;
 use yangpa_core::ids::{ChannelId, DeviceId, EventId, KeyGroupId, SpaceId, StateKeyId, UserId};
-use yangpa_core::model::{HistoryVisibility, Permissions, SpaceState};
+use yangpa_core::model::{HistoryVisibility, SpaceState};
 use yangpa_core::wire::{KeyTableHandover, WireErrorCode, YpRequest, YpResponse};
 use yangpa_crypto::keytree::{SealedHandover, open_handover, seal_handover};
 use yangpa_net::PeerId;
@@ -39,7 +39,7 @@ use crate::error::{Error, Result};
 use crate::node::Node;
 use crate::{ingest, peers, sync_service};
 
-/// (공간, 받는 확정 기기, 크루 순번).
+/// (공간, 받는 멤버 관리자 기기, 크루 순번).
 type HandoverKey = (SpaceId, DeviceId, u64);
 
 /// 적용 잠금 없이 읽는 키 그룹 요약(`SpaceRuntime::key_summary`, 잎 잠금). 적용(`ingest::run_with`)이 끝날 때마다 새로
@@ -133,7 +133,7 @@ pub(crate) struct KeyGroupState {
     /// 소유자·관리자의 즉시 요청(추방·밴·기기 폐기)이 온 공간: 묶음 창을 기다리지 않습니다.
     urgent: Mutex<HashSet<SpaceId>>,
     flush: Notify,
-    /// 확정 기기 표 캐시(잠긴 키 저장소의 비밀값을 매 바퀴 풀지 않게).
+    /// 멤버 관리자 기기 표 캐시(잠긴 키 저장소의 비밀값을 매 바퀴 풀지 않게).
     pub(crate) tables: Mutex<HashMap<SpaceId, committer::Table>>,
     /// 표를 버린 횟수: 저장소에서 읽는 사이 버린 표를 캐시에 다시 넣지 않게 합니다(`committer::load_table`).
     pub(crate) table_drops: std::sync::atomic::AtomicU64,
@@ -141,11 +141,11 @@ pub(crate) struct KeyGroupState {
     pub(crate) force_full: Mutex<HashSet<SpaceId>>,
     /// 지금 크루 상태 키(크루 사슬 끝을 적용한 상태에서 나온 것). 상태 이벤트를 쓸 때 씁니다.
     current: Mutex<HashMap<SpaceId, (StateKeyId, Secret32)>>,
-    /// 내가 확정 기기가 됐는데 표가 없던 때(넘겨받기를 기다림).
+    /// 내가 멤버 관리자 기기가 됐는데 표가 없던 때(넘겨받기를 기다림).
     committer_since: Mutex<HashMap<(SpaceId, DeviceId), Instant>>,
     /// 표를 넘긴 (공간, 받는 기기, 크루 순번).
     handed: Mutex<HashSet<(SpaceId, DeviceId, u64)>>,
-    /// 멤버가 크루 키 그룹 밖의 확정 기기에게 상태 키를 넘기는 일: (공간, 확정 기기, 크루 순번) → (처음 본 때, 넘겼는지).
+    /// 멤버가 크루 키 그룹 밖의 멤버 관리자 기기에게 상태 키를 넘기는 일: (공간, 멤버 관리자 기기, 크루 순번) → (처음 본 때, 넘겼는지).
     member_handed: Mutex<HashMap<HandoverKey, (Instant, bool)>>,
     /// 넘겨받은 표가 그룹 사슬보다 앞서 그 사슬을 따라잡기를 기다린 처음 때. `key_handover_wait`가 지나면 사슬 끝에서
     /// 다시 시작합니다(끝없이 기다리지 않게).
@@ -162,11 +162,11 @@ pub(crate) struct KeyGroupState {
     moved: Notify,
     /// 채널마다 마지막 [`removal_pending`] 답과 그때의 상태·사슬 끝. 둘 다 그대로면 그룹 멤버 전체를 다시 훑지 않습니다.
     pending_cache: Mutex<HashMap<(SpaceId, ChannelId), PendingMemo>>,
-    /// 확정 기기가 마지막으로 다 끝낸 바퀴의 상태와 지문. 그대로면 바퀴를 쉽니다(표·상자 키·그룹 계산을 매번 하지 않게).
+    /// 멤버 관리자 기기가 마지막으로 다 끝낸 바퀴의 상태와 지문. 그대로면 바퀴를 쉽니다(표·상자 키·그룹 계산을 매번 하지 않게).
     pub(crate) last_round: Mutex<HashMap<SpaceId, committer::RoundMemo>>,
     /// 그룹 사슬이 받아들이지 않을 갱신을 내지 않고 미룬 그룹과 다음 대기(두 배씩 늘림).
     pub(crate) group_retry: Mutex<HashMap<(SpaceId, KeyGroupId), Duration>>,
-    /// 확정 기기가 적용마다 본 기록 공개 채널과 그때 쓰던 그룹(`None`은 크루). 바퀴 사이(묶음 창 안)에 만들고 공개로 쓰다
+    /// 멤버 관리자 기기가 적용마다 본 기록 공개 채널과 그때 쓰던 그룹(`None`은 크루). 바퀴 사이(묶음 창 안)에 만들고 공개로 쓰다
     /// 끈 채널을 바퀴가 놓치지 않게 합니다(RAM 전용, 비밀 없음).
     pub(crate) public_seen: Mutex<HashMap<(SpaceId, ChannelId), Option<KeyGroupId>>>,
     /// 크루 표를 넘겨받은 때. 그 뒤 `key_handover_wait` 동안은 표에 없는 그룹을 사슬 끝에서 이어받지 않고 그룹 요청을
@@ -174,7 +174,7 @@ pub(crate) struct KeyGroupState {
     pub(crate) received: Mutex<HashMap<SpaceId, Instant>>,
     /// 조각 블롭을 내주는 요청 기기마다 바이트 예산(`shards::allow_serve`).
     pub(crate) shard_budget: Mutex<HashMap<DeviceId, yangpa_sync::policy::TokenBucket>>,
-    /// 확정 기기가 상자 키를 멤버에게 물은 기기와 때(공간마다, `committer::note_key_fetch`).
+    /// 멤버 관리자 기기가 상자 키를 멤버에게 물은 기기와 때(공간마다, `committer::note_key_fetch`).
     pub(crate) key_fetch: Mutex<HashMap<SpaceId, HashMap<DeviceId, Instant>>>,
 }
 
@@ -297,9 +297,9 @@ pub(crate) fn has_crew_key(node: &Node, space: &SpaceId) -> bool {
     current_crew_key(node, space).is_some()
 }
 
-// ───────────── 확정 기기 바퀴 ─────────────
+// ───────────── 멤버 관리자 기기 바퀴 ─────────────
 
-/// 상태가 바뀐 뒤(또는 주기적으로) 부릅니다. 내가 확정 기기면 바퀴를 요청하고, 아니면 내가 든 표를 새 확정 기기에게
+/// 상태가 바뀐 뒤(또는 주기적으로) 부릅니다. 내가 멤버 관리자 기기면 바퀴를 요청하고, 아니면 내가 든 표를 새 멤버 관리자 기기에게
 /// 넘깁니다.
 pub(crate) fn on_state_changed(node: &Arc<Node>, space: SpaceId) {
     notify_moved(node);
@@ -310,7 +310,7 @@ pub(crate) fn on_state_changed(node: &Arc<Node>, space: SpaceId) {
     // 적용 잠금 밖(적용 뒤 알림)에서 부르므로 `SpaceCore` 대신 방금 쓴 요약을 읽습니다.
     let kv = summary_kv(node, &space);
     if crate::checkpoint::is_unconfirmed(node, &space) {
-        // 한 출처에서만 받은 체크포인트로 세운 상태(위조됐을 수 있음)가 지목한 확정 기기에게 표·키를 넘기지 않고, 바퀴도
+        // 한 출처에서만 받은 체크포인트로 세운 상태(위조됐을 수 있음)가 지목한 멤버 관리자 기기에게 표·키를 넘기지 않고, 바퀴도
         // 돌지 않습니다. 확인되면 다시 부릅니다(`checkpoint::confirm`).
         return;
     }
@@ -341,8 +341,8 @@ pub(crate) fn on_state_changed(node: &Arc<Node>, space: SpaceId) {
     request_round(node, space);
 }
 
-/// 크루 키 사슬만 나아갔을 때(해소된 상태는 그대로): 확정 기기가 아닌 기기가 들고 있던 표가 낡았으면 버리고, 크루 밖
-/// 확정 기기에게 상태 키를 넘길지 봅니다. 확정 기기는 자기가 낸 갱신마다 바퀴를 다시 돌 까닭이 없어 건드리지 않습니다.
+/// 크루 키 사슬만 나아갔을 때(해소된 상태는 그대로): 멤버 관리자 기기가 아닌 기기가 들고 있던 표가 낡았으면 버리고, 크루 밖
+/// 멤버 관리자 기기에게 상태 키를 넘길지 봅니다. 멤버 관리자 기기는 자기가 낸 갱신마다 바퀴를 다시 돌 까닭이 없어 건드리지 않습니다.
 pub(crate) fn on_key_chain_moved(node: &Arc<Node>, space: SpaceId) {
     notify_moved(node);
     let Some(state) = node.space_state(&space) else {
@@ -457,7 +457,7 @@ async fn round(node: &Arc<Node>, space: SpaceId) -> Result<()> {
     if !out.fetch_keys.is_empty() {
         let n = out.fetch_keys.len();
         let got = crate::checkpoint::prefetch_device_keys(node, space, out.fetch_keys).await;
-        debug!(space = %space.short(), want = n, got, "확정 기기가 봉인할 상자 키를 먼저 물음");
+        debug!(space = %space.short(), want = n, got, "멤버 관리자 기기가 봉인할 상자 키를 먼저 물음");
         request_round(node, space);
         return Ok(());
     }
@@ -477,8 +477,8 @@ async fn round(node: &Arc<Node>, space: SpaceId) -> Result<()> {
     Ok(())
 }
 
-/// 바퀴를 요청하고 그 요청이 반영될 때까지 기다립니다(초대를 받아 준 확정 기기가 응답 전에 가입자를 넣을 때). 내가
-/// 확정 기기가 아니면 바로 돌아오고, 오래 걸리면 기다리지 않습니다(가입자는 따라잡기로 받음).
+/// 바퀴를 요청하고 그 요청이 반영될 때까지 기다립니다(초대를 받아 준 멤버 관리자 기기가 응답 전에 가입자를 넣을 때). 내가
+/// 멤버 관리자 기기가 아니면 바로 돌아오고, 오래 걸리면 기다리지 않습니다(가입자는 따라잡기로 받음).
 pub(crate) async fn reconcile_batched(node: &Arc<Node>, space: SpaceId) {
     let is_committer = node
         .space_state(&space)
@@ -514,7 +514,7 @@ pub(crate) fn set_hold(node: &Node, hold: bool) {
     node.keygroup.hold.send_replace(hold);
 }
 
-/// 표 없이 확정 기기가 됐을 때 넘겨받기를 더 기다릴 시간(`None`이면 기다림이 끝나 공개 끝으로 이어받음).
+/// 표 없이 멤버 관리자 기기가 됐을 때 넘겨받기를 더 기다릴 시간(`None`이면 기다림이 끝나 공개 끝으로 이어받음).
 pub(crate) fn handover_wait(node: &Node, space: &SpaceId) -> Option<Duration> {
     let me = node.me().ok()?.device_id();
     let wait = node.cfg.key_handover_wait;
@@ -528,7 +528,7 @@ pub(crate) fn handover_wait(node: &Node, space: &SpaceId) -> Option<Duration> {
     (gone < wait).then(|| wait - gone)
 }
 
-/// 확정 기기가 키 그룹을 맞출 일이 남았는지(`space.get`의 `pending_commit`): 크루 키가 아직 없거나, 빚(뺄 기기)이
+/// 멤버 관리자 기기가 키 그룹을 맞출 일이 남았는지(`space.get`의 `pending_commit`): 크루 키가 아직 없거나, 빚(뺄 기기)이
 /// 있거나, 크루에 들지 않은 활성 기기가 있거나, 전체 재키를 요구받았거나, 내가 볼 수 있는 비공개 그룹에 아직 들지
 /// 못함(사슬 끝 멤버를 아직 모르면 든 것으로 치지 않음). 적용 잠금 없이 요약만 읽습니다.
 pub(crate) fn pending_commit(node: &Node, space: &SpaceId, state: &Arc<SpaceState>) -> bool {
@@ -556,10 +556,8 @@ pub(crate) fn pending_commit(node: &Node, space: &SpaceId, state: &Arc<SpaceStat
         if !ch.uses_group_keys() {
             continue;
         }
-        if !state
-            .channel_permissions(&me.user(), ch_id)
-            .contains(Permissions::VIEW_CHANNEL)
-        {
+        // 키를 받을 자격이 있는 채널(제안을 수락해 그룹 키를 모두 맡았으면 볼 수 없는 채널도).
+        if !state.holds_channel_keys(&me.user(), ch_id) {
             continue;
         }
         let Some(g) = channel_group(node, space, state, ch_id) else {
@@ -582,7 +580,7 @@ pub(crate) fn pending_commit(node: &Node, space: &SpaceId, state: &Arc<SpaceStat
 // ───────────── 보내는 쪽 규칙 ─────────────
 
 /// 이 채널의 키 그룹에 아직 반영되지 않은 제거가 있는지: 크루 빚·전체 재키 요구, 그룹 사슬에 지금 쓸 수 있는 끝이
-/// 없음(작성 기기가 자격을 잃어 새 확정 기기의 갱신을 기다림), 사슬 끝 멤버를 아직 모름(체크포인트 키 머리에서 세운
+/// 없음(작성 기기가 자격을 잃어 새 멤버 관리자 기기의 갱신을 기다림), 사슬 끝 멤버를 아직 모름(체크포인트 키 머리에서 세운
 /// 바닥: 누가 빠져야 하는지 셀 수 없음), 크루 전체 재키 뒤 그룹이 아직 새 T를 내지 않음(넘긴 표에 그 T가 있었음), 또는
 /// 사슬 끝 멤버 가운데 이제 채널을 볼 수 없는 사용자의 기기. 마지막 것은 그룹 멤버 수만큼 권한을 계산하므로 상태와
 /// 사슬 끝이 그대로면 앞 답을 씁니다(보낼 때마다, 기다리는 동안 다시 부름). 적용 잠금 없이 요약만 읽습니다.
@@ -633,11 +631,7 @@ pub(crate) fn removal_pending(node: &Node, space: &SpaceId, channel: &ChannelId)
             pending = true;
             break;
         };
-        if seen.insert(*u)
-            && !state
-                .channel_permissions(u, channel)
-                .contains(Permissions::VIEW_CHANNEL)
-        {
+        if seen.insert(*u) && !state.holds_channel_keys(u, channel) {
             pending = true;
             break;
         }
@@ -661,7 +655,7 @@ pub(crate) async fn wait_rotation(node: &Arc<Node>, space: SpaceId, channel: Cha
         node.keygroup.rotation_pending.lock().remove(&space);
         return false;
     }
-    // 확정 기기가 나면 바로 돌게 합니다(보내려는 사람이 기다리는 중).
+    // 멤버 관리자 기기가 나면 바로 돌게 합니다(보내려는 사람이 기다리는 중).
     if node
         .space_state(&space)
         .zip(node.me().ok())
@@ -731,10 +725,11 @@ pub(crate) fn key_rotation_pending(node: &Node, space: &SpaceId) -> bool {
     still
 }
 
-// ───────────── 확정 기기 지정·표 넘기기 ─────────────
+// ───────────── 멤버 관리자 기기 지정·표 넘기기 ─────────────
 
-/// `crew.set_committer`: 소유자의 기기가 확정 기기를 정합니다(`CommitterChange`). 대상은 소유자·관리자의 활성 기기.
-/// 옛 확정 기기는 상태가 바뀌면 표를 새 확정 기기에게 넘깁니다([`on_state_changed`]).
+/// `crew.set_committer`: 소유자의 기기가 멤버 관리자 기기를 정합니다(`CommitterChange`). 대상은 소유자·관리자, 또는 제안을
+/// 수락한 멤버의 활성 기기(`SpaceState::key_trusted`). 옛 멤버 관리자 기기는 상태가 바뀌면 표를 새 멤버 관리자 기기에게 넘깁니다
+/// ([`on_state_changed`]).
 pub(crate) async fn set_committer(
     node: &Arc<Node>,
     space: SpaceId,
@@ -745,7 +740,9 @@ pub(crate) async fn set_committer(
         .ok_or_else(|| Error::not_found("모르는 공간"))?;
     let me = node.me()?;
     if state.owner != me.user() {
-        return Err(Error::forbidden("소유자만 확정 기기를 정할 수 있습니다"));
+        return Err(Error::forbidden(
+            "소유자만 멤버 관리자 기기를 정할 수 있습니다",
+        ));
     }
     let holder = node
         .sync
@@ -753,13 +750,9 @@ pub(crate) async fn set_committer(
         .get(&space, &state)
         .device_user(&device)
         .ok_or_else(|| Error::not_found("이 공간의 활성 기기가 아닙니다"))?;
-    if holder != state.owner
-        && !state
-            .base_permissions(&holder)
-            .contains(Permissions::ADMINISTRATOR)
-    {
+    if !state.key_trusted(&holder) {
         return Err(Error::invalid(
-            "소유자·관리자의 기기만 확정 기기가 될 수 있습니다",
+            "소유자·관리자, 또는 제안을 수락한 멤버의 기기만 멤버 관리자 기기가 될 수 있습니다",
         ));
     }
     if state.committer == device {
@@ -776,9 +769,9 @@ pub(crate) async fn set_committer(
     Ok(())
 }
 
-// ───────────── 확정 기기 표 넘기기 ─────────────
+// ───────────── 멤버 관리자 기기 표 넘기기 ─────────────
 
-/// 옛 확정 기기: 표를 가졌는데 확정 기기가 바뀌었으면 새 확정 기기(와 예비 기기)에게 봉인해 넘깁니다. 다른 기기가 이미
+/// 옛 멤버 관리자 기기: 표를 가졌는데 멤버 관리자 기기가 바뀌었으면 새 멤버 관리자 기기(와 예비 기기)에게 봉인해 넘깁니다. 다른 기기가 이미
 /// 크루 사슬을 이어 냈으면 표가 낡았으므로 버립니다.
 fn maybe_handover(
     node: &Arc<Node>,
@@ -791,7 +784,7 @@ fn maybe_handover(
         return;
     };
     if table.crew.seq() != kv.crew.seq || *table.crew.root_commit() != kv.crew.root_commit {
-        info!(space = %space.short(), "다른 확정 기기가 이어 내 낡은 키 그룹 표를 버림");
+        info!(space = %space.short(), "다른 멤버 관리자 기기가 이어 내 낡은 키 그룹 표를 버림");
         committer::drop_table(node, &space);
         return;
     }
@@ -807,16 +800,16 @@ fn maybe_handover(
     }
     let target = state.committer;
     node.spawn_detached(move |node| async move {
-        // 확정 기기 변경을 낸 직후라 새 확정 기기가 아직 그 변경을 받지 못했으면 거절합니다(받는 쪽은 그때 나와 따라잡기를
+        // 멤버 관리자 기기 변경을 낸 직후라 새 멤버 관리자 기기가 아직 그 변경을 받지 못했으면 거절합니다(받는 쪽은 그때 나와 따라잡기를
         // 돌림). 넘길 까닭이 남은 동안 간격을 늘려 가며 다시 보냅니다: 다음 상태 변화가 없을 수 있어 짧게 멈추면 이
-        // 기기는 낡은 표를 계속 들고, 새 확정 기기는 공개 끝으로 이어받은 표로 전체 재키합니다(늦게 닿아도 받는 쪽이 온전한
+        // 기기는 낡은 표를 계속 들고, 새 멤버 관리자 기기는 공개 끝으로 이어받은 표로 전체 재키합니다(늦게 닿아도 받는 쪽이 온전한
         // 표로 바꿈). 주기 점검(`sync_interval`)이 다시 부를 때까지만.
         let deadline = Instant::now() + node.cfg.sync_interval;
         let mut delay = Duration::from_millis(250);
         loop {
             match send_handover(&node, space, &table, &to).await {
                 Ok(()) => {
-                    info!(space = %space.short(), "새 확정 기기에게 키 그룹 표를 넘김");
+                    info!(space = %space.short(), "새 멤버 관리자 기기에게 키 그룹 표를 넘김");
                     // 넘겼으면 이 기기는 표를 들고 있을 까닭이 없습니다(넘긴 기기는 보유 기기로 남아 빼려면 전체 재키).
                     committer::drop_table(&node, &space);
                     return;
@@ -836,7 +829,7 @@ fn maybe_handover(
     });
 }
 
-/// 넘기기를 다시 해 볼 만한지: 확정 기기가 그대로이고 표가 아직 크루 사슬 끝과 맞음(다른 기기가 이어 냈으면 다음 상태
+/// 넘기기를 다시 해 볼 만한지: 멤버 관리자 기기가 그대로이고 표가 아직 크루 사슬 끝과 맞음(다른 기기가 이어 냈으면 다음 상태
 /// 변화에서 표를 버림).
 fn handover_still_due(
     node: &Node,
@@ -859,11 +852,11 @@ fn handover_still_due(
     })
 }
 
-/// 확정 기기가 크루 키 그룹 밖이면(표도 크루 키도 없이 확정 기기가 된 기기: 옛 빌드의 복구 기기 등) 그 기기는 상태 이벤트를 열 수 없어 상태를 세우지도, 공개 끝으로 이어받아 전체 재키하지도 못합니다. 크루
-/// 멤버 기기가 지난 상태 키와 지금 크루 R을 그 사용자의 받은편지함에 봉인해 넘깁니다(확정 기기 인계: 해소기 검사가
-/// 멤버 누구에게나 허용하고, 받는 쪽은 저장만 하고 지금 키로 쓰지 않음). 확정 기기는 소유자·관리자의 기기라 이미 모든
+/// 멤버 관리자 기기가 크루 키 그룹 밖이면(표도 크루 키도 없이 멤버 관리자 기기가 된 기기: 옛 빌드의 복구 기기 등) 그 기기는 상태 이벤트를 열 수 없어 상태를 세우지도, 공개 끝으로 이어받아 전체 재키하지도 못합니다. 크루
+/// 멤버 기기가 지난 상태 키와 지금 크루 R을 그 사용자의 받은편지함에 봉인해 넘깁니다(멤버 관리자 기기 인계: 해소기 검사가
+/// 멤버 누구에게나 허용하고, 받는 쪽은 저장만 하고 지금 키로 쓰지 않음). 멤버 관리자 기기는 소유자·관리자의 기기라 이미 모든
 /// 키를 받을 자격이 있습니다. 크루 사슬 끝의 가장 작은 활성 기기가 바로 하고, 다른 기기는 `key_handover_wait`가 지나도
-/// 그대로면(주기 점검에서) 합니다. (공간, 확정 기기, 크루 순번)마다 한 번.
+/// 그대로면(주기 점검에서) 합니다. (공간, 멤버 관리자 기기, 크루 순번)마다 한 번.
 fn maybe_member_handover(
     node: &Arc<Node>,
     space: SpaceId,
@@ -895,7 +888,7 @@ fn maybe_member_handover(
     let key = (space, committer, kv.crew.seq);
     {
         let mut seen = node.keygroup.member_handed.lock();
-        // 이 공간의 다른 확정 기기·옛 순번 기록은 버립니다(상한 없이 쌓이지 않게).
+        // 이 공간의 다른 멤버 관리자 기기·옛 순번 기록은 버립니다(상한 없이 쌓이지 않게).
         seen.retain(|k, _| k.0 != space || (k.1 == committer && k.2 == kv.crew.seq));
         let entry = seen.entry(key).or_insert((Instant::now(), false));
         if entry.1 {
@@ -910,7 +903,7 @@ fn maybe_member_handover(
         match hand_state_keys(&node, space, c_user).await {
             Ok(()) => {}
             Err(e) => {
-                debug!(space = %space.short(), error = %e, "확정 기기에게 상태 키 넘기기 실패(다음에 다시)");
+                debug!(space = %space.short(), error = %e, "멤버 관리자 기기에게 상태 키 넘기기 실패(다음에 다시)");
                 if let Some(entry) = node.keygroup.member_handed.lock().get_mut(&key) {
                     entry.1 = false;
                 }
@@ -979,7 +972,7 @@ async fn hand_state_keys(node: &Arc<Node>, space: SpaceId, user: UserId) -> Resu
         )?);
     }
     drop(l);
-    info!(space = %space.short(), shares = out.len(), "크루 키 그룹 밖의 확정 기기에게 상태 키를 넘김");
+    info!(space = %space.short(), shares = out.len(), "크루 키 그룹 밖의 멤버 관리자 기기에게 상태 키를 넘김");
     sync_service::propagate(node, space, out);
     Ok(())
 }
@@ -1013,7 +1006,7 @@ fn seal_part(
 }
 
 /// 표를 크루(메타데이터와 함께) 먼저, 그다음 그룹마다 한 요청씩 넘깁니다. 4.5만 대 크루에서 표 전체는 메시지 상한
-/// (8MiB)을 넘지만 그룹 하나는 넘지 않습니다. 그래도 넘는 그룹은 보내지 않고, 새 확정 기기가 그 사슬 끝에서 이어받아
+/// (8MiB)을 넘지만 그룹 하나는 넘지 않습니다. 그래도 넘는 그룹은 보내지 않고, 새 멤버 관리자 기기가 그 사슬 끝에서 이어받아
 /// 새 T를 냅니다.
 async fn send_handover(
     node: &Arc<Node>,
@@ -1041,14 +1034,14 @@ async fn send_handover(
     let signer = &me.device.signing;
     let meta = committer::meta_bytes(node, &space);
     let crew = seal_part(space, &[&table.crew], &[], &rcpts, signer, meta)?.ok_or_else(|| {
-        Error::invalid("크루 키 표가 한 번에 보내기에 너무 큼(새 확정 기기가 전체 재키)")
+        Error::invalid("크루 키 표가 한 번에 보내기에 너무 큼(새 멤버 관리자 기기가 전체 재키)")
     })?;
     let mut groups = Vec::new();
     for t in table.privates.values() {
         match seal_part(space, &[&**t], &[], &rcpts, signer, Vec::new())? {
             Some(r) => groups.push(r),
             None => {
-                debug!(space = %space.short(), "그룹 표가 너무 커 넘기지 않음(새 확정 기기가 새 T)")
+                debug!(space = %space.short(), "그룹 표가 너무 커 넘기지 않음(새 멤버 관리자 기기가 새 T)")
             }
         }
     }
@@ -1056,7 +1049,7 @@ async fn send_handover(
         match seal_part(space, &[], &[&**c], &rcpts, signer, Vec::new())? {
             Some(r) => groups.push(r),
             None => {
-                debug!(space = %space.short(), "그룹 표가 너무 커 넘기지 않음(새 확정 기기가 새 T)")
+                debug!(space = %space.short(), "그룹 표가 너무 커 넘기지 않음(새 멤버 관리자 기기가 새 T)")
             }
         }
     }
@@ -1090,12 +1083,12 @@ async fn send_handover(
     if sent {
         Ok(())
     } else {
-        Err(Error::Network("새 확정 기기에 닿지 못함".into()))
+        Err(Error::Network("새 멤버 관리자 기기에 닿지 못함".into()))
     }
 }
 
 /// 들어온 `KeyTableHandover`: 보낸 기기가 지금도 표를 가질 자격이 있고(소유자·관리자의 활성 기기이며 해소기의 표 보유
-/// 기기), 크루 전체 재키가 필요하지 않고, 내가 지금 확정 기기나 예비 기기일 때만 엽니다. 자격을 잃은 보유 기기(강등된
+/// 기기), 크루 전체 재키가 필요하지 않고, 내가 지금 멤버 관리자 기기나 예비 기기일 때만 엽니다. 자격을 잃은 보유 기기(강등된
 /// 관리자)의 표는 받지 않습니다: 그 기기를 빼는 길은 공개 끝에서 이어받는 전체 재키입니다. 서명·표 자체 검사
 /// (`open_handover`)를 거친 뒤, 크루 요청이면 크루 사슬 끝이 내가 아는 것과 같아야 쓰고(이미 맞는 표가 있으면 그대로),
 /// 그룹 요청이면 지금 표의 크루와 맞춰 본 뒤 합칩니다. 넘겨받은 그룹의 판 정보는 믿지 않고, 크루 전체 재키 뒤에 머문
@@ -1144,10 +1137,13 @@ pub(crate) async fn receive_handover(
     }
     let target = state.committer == me.device_id() || kv.crew.backup == Some(me.device_id());
     if !target {
-        // 보유 기기가 넘기려 한다면 확정 기기 변경을 내가 아직 못 받았을 수 있습니다: 그 기기와 따라잡아 두면 보낸
+        // 보유 기기가 넘기려 한다면 멤버 관리자 기기 변경을 내가 아직 못 받았을 수 있습니다: 그 기기와 따라잡아 두면 보낸
         // 쪽이 곧 다시 보낼 때 받습니다(보낸 쪽은 표 보유 기기라 따라잡기를 남용할 수 있는 상대가 좁음).
         sync_service::spawn_catch_up(node, space, peer);
-        return YpResponse::error(WireErrorCode::Forbidden, "확정 기기·예비 기기가 아님");
+        return YpResponse::error(
+            WireErrorCode::Forbidden,
+            "멤버 관리자 기기·예비 기기가 아님",
+        );
     }
     let meta = h.meta;
     let sealed = SealedHandover {
@@ -1206,7 +1202,7 @@ pub(crate) async fn receive_handover(
     node.keygroup.received.lock().insert(space, Instant::now());
     drop(l);
     info!(space = %space.short(), "키 그룹 표를 넘겨받음");
-    // 표에는 내가 아직 사슬을 받지 못한 그룹(비공개 그룹 밖에서 확정 기기가 된 관리자 등)이 있을 수 있습니다. 넘겨준
+    // 표에는 내가 아직 사슬을 받지 못한 그룹(비공개 그룹 밖에서 멤버 관리자 기기가 된 관리자 등)이 있을 수 있습니다. 넘겨준
     // 기기와 따라잡아 그 그룹 스트림을 받아 둡니다(사슬 끝을 모르고 낸 그룹 갱신은 거부됨).
     sync_service::spawn_catch_up(node, space, peer);
     node.keygroup
@@ -1219,7 +1215,8 @@ pub(crate) async fn receive_handover(
     YpResponse::Ok
 }
 
-/// 표를 넘길·가질 자격: 해소기의 표 보유 기기이면서 지금 상태에서 소유자·관리자의 활성 기기.
+/// 표를 넘길·가질 자격: 해소기의 표 보유 기기이면서 지금 상태에서 그룹 키를 모두 맡길 수 있는 사용자(소유자·관리자·
+/// 제안을 수락한 멤버)의 활성 기기.
 fn holder_ok(
     state: &SpaceState,
     kv: &yangpa_sync::KeyView,
@@ -1228,8 +1225,5 @@ fn holder_ok(
 ) -> bool {
     kv.crew.holders.contains(device)
         && state.device_belongs(user, device)
-        && (*user == state.owner
-            || state
-                .base_permissions(user)
-                .contains(Permissions::ADMINISTRATOR))
+        && state.key_trusted(user)
 }

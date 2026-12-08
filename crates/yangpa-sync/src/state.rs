@@ -266,9 +266,9 @@ pub enum AuthError {
     RankTooLow,
     #[error("소유자만 할 수 있음")]
     NotOwner,
-    #[error("커밋 확정 기기가 아님")]
+    #[error("멤버 관리자 기기가 아님")]
     NotCommitter,
-    #[error("커밋 확정 기기가 될 수 없는 기기")]
+    #[error("멤버 관리자 기기가 될 수 없는 기기")]
     InvalidCommitter,
     #[error("소유자는 이 작업의 대상이 될 수 없음")]
     OwnerProtected,
@@ -2871,7 +2871,7 @@ impl Resolver {
 
     /// 크루 키 갱신에 넣을 수 있는 가입 기기: 활성 기기가 된 이벤트가 `parents`(갱신 머리 조각이 둘 부모) 가운데
     /// 하나이거나 그 조상인 기기만 `devices` 순서대로 돌려줍니다. 멤버는 넣은 기기마다 이것을 요구하므로(조상이 아니면
-    /// 갱신 전체를 거부), 동시 가입이 많아 머리가 부모 상한을 넘을 때 확정 기기가 닿는 것만 먼저 넣는 데 씁니다.
+    /// 갱신 전체를 거부), 동시 가입이 많아 머리가 부모 상한을 넘을 때 멤버 관리자 기기가 닿는 것만 먼저 넣는 데 씁니다.
     pub fn joins_reachable(
         &self,
         parents: &[EventId],

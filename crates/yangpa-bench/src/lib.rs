@@ -306,7 +306,7 @@ impl Workload for KeyGroup {
     }
 }
 
-/// 확정 기기와 멤버 7대의 크루 그룹(직접 인코딩). 회전 하나는 새 T를 8대에게 봉인(X-Wing 8번)하고 멤버가 엽니다.
+/// 멤버 관리자 기기와 멤버 7대의 크루 그룹(직접 인코딩). 회전 하나는 새 T를 8대에게 봉인(X-Wing 8번)하고 멤버가 엽니다.
 fn keygroup_setup() -> Result<Box<dyn Workload>> {
     let space = SpaceId([3; 16]);
     let kps: Vec<BoxKeypair> = (0..8u8)

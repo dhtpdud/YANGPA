@@ -875,6 +875,7 @@ mod tests {
             subscriber_roles: Default::default(),
             door: None,
             invite_seals: Default::default(),
+            committer_offers: Default::default(),
         };
         Fx {
             state,

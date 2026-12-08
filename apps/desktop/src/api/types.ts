@@ -519,6 +519,14 @@ export interface SpaceView {
   onboarding_langs?: Record<string, Record<string, string>>;
   /** 크루 구독자 역할(`crew.set_subscriber_roles`). 없으면 생략. */
   subscriber_roles?: SubscriberRole[];
+  /** 멤버 관리자 기기 제안(`crew.offer_committer`). 소유자에게는 모두, 그 밖의 멤버에게는 자기 것만. 없으면 생략. */
+  committer_offers?: CommitterOffer[];
+}
+
+/** 멤버 관리자 기기 제안 하나: 제안받은 멤버와 수락했는지(수락하면 그 멤버의 기기가 후보가 됩니다). */
+export interface CommitterOffer {
+  user: UserId;
+  accepted: boolean;
 }
 
 /** 크루 온보딩: 새 멤버가 답하는 질문과, 고른 선택지가 주는 역할. 질문이 없으면 꺼짐. */
@@ -1049,7 +1057,7 @@ export interface RateLimitView {
   down_bps: number | null;
 }
 
-/** crew.committer_candidates: 확정 기기가 될 수 있는 기기(소유자·관리자의 활성 기기). */
+/** crew.committer_candidates: 멤버 관리자 기기가 될 수 있는 기기(소유자·관리자·제안을 수락한 멤버의 활성 기기). */
 export interface CommitterCandidate {
   user: UserId;
   device: DeviceId;
@@ -1456,6 +1464,8 @@ export interface Methods {
   'crew.disband': [SpaceParams, Empty];
   'crew.set_committer': [{ space: SpaceId; device: DeviceId }, Empty];
   'crew.committer_candidates': [SpaceParams, CommitterCandidate[]];
+  'crew.offer_committer': [{ space: SpaceId; user: UserId; on: boolean }, Empty];
+  'crew.answer_committer': [{ space: SpaceId; accept: boolean }, Empty];
   /** 크루 STUN 서버 목록 전체를 바꿈(`manage_space`, 사람만, 8줄까지). */
   'crew.set_servers': [{ space: SpaceId; stun: string[] }, Empty];
   /** 이 기기가 그 크루의 STUN 서버를 쓸지(이 기기에만 저장, 사람만). 크루 서버가 이 기기의 공인 IP를 봅니다. */

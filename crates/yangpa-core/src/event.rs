@@ -130,6 +130,10 @@ pub enum EventKind {
     CrewDoorSet,
     /// 문에서 내줄 봉인된 초대 링크(`InviteSeal`).
     InviteSeal,
+    /// 멤버 관리자 기기 제안·거두기(`CommitterOffer`, 소유자만).
+    CommitterOffer,
+    /// 멤버 관리자 기기 제안에 답함(`CommitterAccept`, 제안받은 멤버).
+    CommitterAccept,
     // 키 합의 레인: 그룹 키 갱신. 본문은 상태 키로 암호화.
     /// 키 그룹 갱신 한 조각(`KeyUpdatePayload`). 크루 그룹은 공간 스트림, 비공개 그룹은 `KeyGroup` 스트림.
     KeyUpdate,
@@ -214,6 +218,8 @@ impl EventKind {
         (110, EventKind::CrewSubscriberRolesSet),
         (111, EventKind::CrewDoorSet),
         (112, EventKind::InviteSeal),
+        (113, EventKind::CommitterOffer),
+        (114, EventKind::CommitterAccept),
     ];
 
     pub fn code(self) -> u16 {
@@ -893,6 +899,9 @@ mod tests {
         assert_eq!(EventKind::CrewDoorSet.code(), 111);
         assert_eq!(EventKind::InviteSeal.code(), 112);
         assert_eq!(EventKind::InviteSeal.lane(), Lane::State);
+        assert_eq!(EventKind::CommitterOffer.code(), 113);
+        assert_eq!(EventKind::CommitterAccept.code(), 114);
+        assert_eq!(EventKind::CommitterAccept.lane(), Lane::State);
         // 익명 글은 메시지 레인이고 본문 종류는 원래 종류입니다.
         for (anon, base) in [
             (EventKind::AnonMessage, EventKind::Message),

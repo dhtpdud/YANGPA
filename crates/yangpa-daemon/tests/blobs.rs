@@ -978,7 +978,7 @@ async fn dormant_crew_is_skipped_until_opened() {
     let cl = Cluster::new();
     let a = cl.node_with("a", quick_dormancy).await;
     let b = cl.node_with("b", quick_dormancy).await;
-    // 1:1 스페이스(친구 DM)와 A가 만든(A가 확정 기기인) 크루.
+    // 1:1 스페이스(친구 DM)와 A가 만든(A가 멤버 관리자 기기인) 크루.
     let dm = befriend(&a, &b).await;
     let dm_channel = a.first_channel(dm).await;
     let (crew, channel) = testkit::blobs::create_group_space(&a.node, &[&b.node])
@@ -1026,10 +1026,10 @@ async fn dormant_crew_is_skipped_until_opened() {
         "휴면 중에는 따라잡지 않음"
     );
     assert!(testkit::blobs::is_dormant(&b.node, &crew));
-    // 그동안 확정 기기(A)의 크루와 양쪽의 1:1 스페이스는 휴면이 되지 않았습니다.
+    // 그동안 멤버 관리자 기기(A)의 크루와 양쪽의 1:1 스페이스는 휴면이 되지 않았습니다.
     assert!(
         !testkit::blobs::is_dormant(&a.node, &crew),
-        "확정 기기의 크루"
+        "멤버 관리자 기기의 크루"
     );
     assert!(
         !testkit::blobs::is_dormant(&a.node, &dm) && !testkit::blobs::is_dormant(&b.node, &dm),

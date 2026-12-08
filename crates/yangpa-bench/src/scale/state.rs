@@ -162,7 +162,7 @@ impl Person {
     }
 }
 
-/// 크루 시작과 만료 없는 초대(`token`). 소유자 기기가 확정 기기입니다.
+/// 크루 시작과 만료 없는 초대(`token`). 소유자 기기가 멤버 관리자 기기입니다.
 pub(super) fn genesis_bodies(owner: &Person, token: &LinkToken) -> Result<Vec<EventBody>> {
     Ok(vec![
         EventBody::SpaceCreate {

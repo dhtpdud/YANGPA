@@ -864,7 +864,7 @@ fn ingest(
             StreamId::Channel(c) => roster.channel(&c).is_some(),
             StreamId::Space => lane != Lane::Message,
             // 받은편지함은 쓴 기기가 직접 밀어 넣은 것만(멤버는 보관 노드에 내주지 않음). 명단에 없는 사용자 것은 권한자
-            // (확정 기기는 소유자·관리자의 기기)가 민 것만 받습니다: 가입 키 묶음은 명단이 가입자를 싣기 전에 오고, 다시
+            // (멤버 관리자 기기는 소유자·관리자의 기기)가 민 것만 받습니다: 가입 키 묶음은 명단이 가입자를 싣기 전에 오고, 다시
             // 밀어 주는 이가 없습니다. 내줄 때는 명단에 오른 그 사용자의 기기에게만 줍니다(`archive_may_read_scoped`).
             StreamId::Inbox(u) => pusher
                 .is_some_and(|(pu, _)| roster.member(&u).is_some() || roster.is_authority(&pu)),

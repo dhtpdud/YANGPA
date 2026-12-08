@@ -174,7 +174,7 @@ pub struct SpaceView {
     pub kind: SpaceKind,
     pub settings: SpaceSettings,
     pub owner: UserId,
-    /// 키 그룹 갱신(`KeyUpdate`)을 내는 확정 기기.
+    /// 키 그룹 갱신(`KeyUpdate`)을 내는 멤버 관리자 기기.
     pub committer: DeviceId,
     #[serde(default)]
     pub members: Vec<MemberView>,
@@ -191,7 +191,7 @@ pub struct SpaceView {
     /// 이 공간에서 내 권한 이름(`manage_channels` …). 소유자는 전부.
     #[serde(default)]
     pub my_permissions: Vec<String>,
-    /// 확정 기기가 오프라인이라 멤버·기기 변경이 아직 키 그룹에 반영되지 않음.
+    /// 멤버 관리자 기기가 오프라인이라 멤버·기기 변경이 아직 키 그룹에 반영되지 않음.
     #[serde(default)]
     pub pending_commit: bool,
     /// 나간·내보낸 기기를 뺀 키 갱신을 기다리다(`rotation_wait`) 옛 키로 보냈고 아직 갱신이 오지 않음. 그 사이 보낸 글은
@@ -240,6 +240,16 @@ pub struct SpaceView {
     /// 크루 구독자 역할(`crew.set_subscriber_roles`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subscriber_roles: Vec<yangpa_core::model::SubscriberRole>,
+    /// 멤버 관리자 기기 제안(`crew.offer_committer`). 소유자에게는 모두, 그 밖의 멤버에게는 자기 것만 채웁니다.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub committer_offers: Vec<CommitterOfferView>,
+}
+
+/// 멤버 관리자 기기 제안 하나: 제안받은 멤버와 수락했는지(수락하면 그 멤버의 기기가 멤버 관리자 기기 후보).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommitterOfferView {
+    pub user: UserId,
+    pub accepted: bool,
 }
 
 /// 채널 보기.
@@ -1303,7 +1313,7 @@ pub struct RateLimitView {
     pub down_bps: Option<u64>,
 }
 
-/// `crew.committer_candidates`의 한 줄: 확정 기기가 될 수 있는 기기(소유자·관리자의 활성 기기).
+/// `crew.committer_candidates`의 한 줄: 멤버 관리자 기기가 될 수 있는 기기(소유자·관리자의 활성 기기).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommitterCandidate {
     pub user: UserId,
@@ -1313,7 +1323,7 @@ pub struct CommitterCandidate {
     /// 지금 연결돼 인증된 기기인지(이 기기면 true).
     #[serde(default)]
     pub online: bool,
-    /// 지금 확정 기기인지.
+    /// 지금 멤버 관리자 기기인지.
     #[serde(default)]
     pub current: bool,
     /// 이 데몬의 기기인지.

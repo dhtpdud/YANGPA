@@ -1,5 +1,5 @@
 // 크루 설정: 개요(이 크루 신뢰 스위치, 크루 STUN 서버와 그 서버 쓰기 스위치, 엄격한 키 회전 포함), 역할·권한(순위·표시·템플릿), 멤버, 초대, 온보딩, 커스텀 이모지, 시더 커버리지, 모더레이션(한계 안내·신고·밴).
-// 관리자를 볼 수 없는 사람(`admins_hidden`)에게는 소유자 표시와 확정 기기 후보(소유자·관리자의 기기)를 보이지 않습니다.
+// 관리자를 볼 수 없는 사람(`admins_hidden`)에게는 소유자 표시와 멤버 관리자 기기 후보(소유자·관리자의 기기)를 보이지 않습니다.
 
 import {
   AlertTriangle,
@@ -172,7 +172,7 @@ function Overview({ space }: { space: string }) {
         <Field
           label={t('엄격한 키 회전')}
           hint={t(
-            '켜면 나간·내보낸 기기를 뺀 키 갱신이 올 때까지 메시지를 보내지 않고 기다립니다(확정 기기가 오프라인이면 보내기가 멈춤). 끄면 잠시 기다린 뒤 옛 키로 보내고 ‘키 회전 대기 중’을 표시합니다.',
+            '켜면 나간·내보낸 기기를 뺀 키 갱신이 올 때까지 메시지를 보내지 않고 기다립니다(멤버 관리자 기기가 오프라인이면 보내기가 멈춤). 끄면 잠시 기다린 뒤 옛 키로 보내고 ‘키 회전 대기 중’을 표시합니다.',
           )}
         >
           <Toggle
@@ -192,7 +192,7 @@ function Overview({ space }: { space: string }) {
         </span>
         <span>{t('멤버')}</span>
         <span>{t('{n}명', { n: view.members.length })}</span>
-        <span>{t('확정 노드')}</span>
+        <span>{t('멤버 관리자 기기')}</span>
         <span className="mono small">{view.committer.slice(0, 16)}…</span>
         {!view.admins_hidden && (
           <>
@@ -201,7 +201,7 @@ function Overview({ space }: { space: string }) {
           </>
         )}
       </div>
-      {!view.admins_hidden && <CommitterSection space={space} />}
+      <CommitterSection space={space} />
       {view.owner === me && (
         <Field label={<span className="row gap-s"><Crown size={13} /> {t('소유권 넘기기')}</span>} hint={t('넘기면 되돌릴 수 없습니다. 새 소유자가 크루의 최종 권한을 갖습니다.')}>
           <div className="row gap">

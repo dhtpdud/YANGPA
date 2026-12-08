@@ -293,7 +293,7 @@ pub(crate) enum EventClass {
     Join,
 }
 
-/// 제한 없이 받는 작성 기기: 지금 확정 기기, 소유자의 기기, 관리 권한(추방·밴·역할 관리·채널 관리·관리자)이 있는
+/// 제한 없이 받는 작성 기기: 지금 멤버 관리자 기기, 소유자의 기기, 관리 권한(추방·밴·역할 관리·채널 관리·관리자)이 있는
 /// 멤버의 기기.
 pub(crate) fn event_exempt(state: &SpaceState, user: &UserId, device: &DeviceId) -> bool {
     if *device == state.committer {
@@ -564,7 +564,7 @@ mod tests {
             event_author(&st, &plain, &device_of(&st, &plain), None),
             EventAuthor::Device(device_of(&st, &plain))
         );
-        // 지금 확정 기기.
+        // 지금 멤버 관리자 기기.
         st.committer = device_of(&st, &users[1]);
         assert!(event_exempt(&st, &users[1], &st.committer.clone()));
         // 소유자의 기기.

@@ -3,8 +3,8 @@
 //! 무작위 작업열(가입·제거·묶음·시간 회전·R 회전·leaf_master 보유 기기 제거·크루에 남는 보유 기기를 비공개/덮개에서
 //! 빼기·비공개/덮개 멤버 바꾸기)에서 다음을 봅니다.
 //!
-//! - I1: 모든 현재 멤버(크루·비공개·덮개)가 확정 기기와 같은 T·R을 계산하고, 빠진 기기는 적용하지 못합니다.
-//! - I2: 그 순번에 멤버가 아닌 기기들이 함께 가진 것(멤버였던 모든 순번의 상태, 넘겨받은 확정 기기 상태, 모든 공개
+//! - I1: 모든 현재 멤버(크루·비공개·덮개)가 멤버 관리자 기기와 같은 T·R을 계산하고, 빠진 기기는 적용하지 못합니다.
+//! - I2: 그 순번에 멤버가 아닌 기기들이 함께 가진 것(멤버였던 모든 순번의 상태, 넘겨받은 멤버 관리자 기기 상태, 모든 공개
 //!   페이로드)으로 그 순번의 T를 끌어낼 수 없습니다. 같은 값이 다른 순번에 있어도 봐주지 않습니다. 연합에는 이미
 //!   빠진 기기와 나중에 들어올 기기가 함께 들어가므로 제거 뒤 비밀과 가입 전 비밀을 한 번에 봅니다.
 //! - I3: R은 "R 구간"(새 R을 낸 갱신부터 다음 새 R 전까지) 단위로 판정합니다. 연합 기기 하나라도 멤버였던 구간의 R만
@@ -38,7 +38,7 @@ fn dev(i: u32) -> DeviceId {
     DeviceId(b)
 }
 
-/// 넘기기에 서명하는 확정 기기 키와 그 기기 ID.
+/// 넘기기에 서명하는 멤버 관리자 기기 키와 그 기기 ID.
 fn committer_key() -> (SigningKeypair, DeviceId) {
     let k = SigningKeypair::generate();
     let id = DeviceId(k.public());
@@ -97,7 +97,7 @@ impl Rng {
     }
 }
 
-/// 한 갱신 뒤의 참값(확정 기기 쪽).
+/// 한 갱신 뒤의 참값(멤버 관리자 기기 쪽).
 struct Truth {
     t: Secret32,
     r: Secret32,
@@ -193,7 +193,7 @@ impl GroupSim {
         }
     }
 
-    /// 갱신을 나누고·디코딩하고·합쳐(I4) 모든 기기에 적용하고 확정 기기 참값과 맞춰 봅니다(I1).
+    /// 갱신을 나누고·디코딩하고·합쳐(I4) 모든 기기에 적용하고 멤버 관리자 기기 참값과 맞춰 봅니다(I1).
     fn deliver(
         &mut self,
         env: &Env,
@@ -299,10 +299,10 @@ impl GroupSim {
     }
 }
 
-/// leaf_master를 가졌던(확정 기기였던) 기기가 아는 것.
+/// leaf_master를 가졌던(멤버 관리자 기기였던) 기기가 아는 것.
 struct Holder {
     device: DeviceId,
-    /// 그룹마다 이 기기가 확정 기기 상태를 가졌던 마지막 순번.
+    /// 그룹마다 이 기기가 멤버 관리자 기기 상태를 가졌던 마지막 순번.
     until: [u64; 3],
     nodes: Vec<(usize, NodeIdx, Secret32)>,
     leaf_master: Option<(u64, Secret32)>,
@@ -510,7 +510,7 @@ impl Sim {
         cover.deliver(&self.env, out, sites, truth, Some(&crew.members));
     }
 
-    /// 지금 확정 기기 상태 전체를 가진 기기(넘겨받았던 기기)라고 치고 표시합니다.
+    /// 지금 멤버 관리자 기기 상태 전체를 가진 기기(넘겨받았던 기기)라고 치고 표시합니다.
     fn make_holder(&mut self, device: DeviceId) {
         let mut nodes = Vec::new();
         for (g, k) in [(0usize, &self.crew), (1, &self.private)] {
@@ -766,7 +766,7 @@ impl<'a> Adv<'a> {
                 self.rs.insert(r.0);
             }
             // 직접 인코딩·덮개 그룹의 다음 T가 전진으로 나왔는지는 종류와 상관없이 계산해 봅니다(설계상 가입만이지만,
-            // 확정 기기가 제거에도 전진을 쓰는 실수를 잡으려고).
+            // 멤버 관리자 기기가 제거에도 전진을 쓰는 실수를 잡으려고).
             if let Some(nx) = self.rec(g, s + 1)
                 && (nx.p.depth == 0 || g == 2)
             {
@@ -784,7 +784,7 @@ impl<'a> Adv<'a> {
         self.see_t(&key);
         let group = self.sim.g[g].group;
         // 공개 배치를 따라 앞으로: 그대로면 계속, 전진이면 새 키, 새로 뽑혔으면 끝. 새로 뽑혔어야 할 노드도 전진을
-        // 계산해 봅니다(확정 기기가 제거 경로를 전진으로 바꾸는 실수를 잡으려고. 맞지 않으면 아무것도 열지 못함).
+        // 계산해 봅니다(멤버 관리자 기기가 제거 경로를 전진으로 바꾸는 실수를 잡으려고. 맞지 않으면 아무것도 열지 못함).
         if node.level > 0 {
             let mut s = from + 1;
             while let Some(rec) = self.rec(g, s) {
@@ -1285,7 +1285,7 @@ fn tags_differ_across_seqs_groups_and_nodes() {
     assert_ne!(cx.tag(&k, site), cx.tag(&Secret32::random(), site));
 }
 
-/// 직접 인코딩 묶음 하나를 손으로 만들어 넣어 확정 기기가 기기마다 다른 키를 주는 경우를 흉내 냅니다.
+/// 직접 인코딩 묶음 하나를 손으로 만들어 넣어 멤버 관리자 기기가 기기마다 다른 키를 주는 경우를 흉내 냅니다.
 #[test]
 fn root_commit_and_chain_checks() {
     let mut env = Env::new();
@@ -1646,7 +1646,7 @@ fn committer_state_debug_hides_keys() {
     assert_eq!(m.len(), 10);
 }
 
-/// 넘겨받지 못한 새 확정 기기: 공개 정보(사슬 끝·멤버)로 이어받아 전체 재키부터 합니다.
+/// 넘겨받지 못한 새 멤버 관리자 기기: 공개 정보(사슬 끝·멤버)로 이어받아 전체 재키부터 합니다.
 #[test]
 fn lost_committer_recovers_from_public_tip() {
     let mut sim = Sim::new(71);
@@ -1839,7 +1839,7 @@ fn planted_bundle_is_rejected() {
     assert_eq!(join(&real).expect("진짜 묶음").t(), sim.crew.t());
 }
 
-/// 같은 순번 다른 갈래의 묶음은 증명에서 걸러집니다(확정 기기의 부정 증거인 `RootCommitMismatch`로 보이지 않음).
+/// 같은 순번 다른 갈래의 묶음은 증명에서 걸러집니다(멤버 관리자 기기의 부정 증거인 `RootCommitMismatch`로 보이지 않음).
 #[test]
 fn bundle_from_other_branch_is_rejected() {
     let mut sim = Sim::new(8);
@@ -1879,7 +1879,7 @@ fn bundle_from_other_branch_is_rejected() {
     assert_eq!(join(&out_b.payload, &bb).expect("B").t(), b.t());
 }
 
-/// 확정 기기가 가입자에게만 다른 R을 줘도(묶음은 `bundle_root`에 넣음) 뿌리 약속에 R이 들어 있어 드러납니다.
+/// 멤버 관리자 기기가 가입자에게만 다른 R을 줘도(묶음은 `bundle_root`에 넣음) 뿌리 약속에 R이 들어 있어 드러납니다.
 #[test]
 fn joiner_with_a_different_r_is_caught() {
     // 트리: 묶음 안의 R.
@@ -1978,7 +1978,7 @@ fn tree_mut(k: &mut KeyTree) -> &mut super::tree::Tree {
     }
 }
 
-/// 넘기기: 보낸 확정 기기의 서명이 아니거나, 서명은 맞아도 표가 스스로 맞지 않으면 받지 않습니다.
+/// 넘기기: 보낸 멤버 관리자 기기의 서명이 아니거나, 서명은 맞아도 표가 스스로 맞지 않으면 받지 않습니다.
 #[test]
 fn forged_or_inconsistent_handover_is_rejected() {
     let mut sim = Sim::new(37);
@@ -1998,17 +1998,17 @@ fn forged_or_inconsistent_handover_is_rejected() {
     // 받는 기기 공개키로는 누구나 봉인할 수 있음: 다른 키의 서명.
     let (mallory, _) = committer_key();
     let forged = seal_handover(&[&sim.crew], &[], &to, &mallory).expect("봉인");
-    rejected(open(&forged), "보낸 확정 기기의 서명이 아님");
+    rejected(open(&forged), "보낸 멤버 관리자 기기의 서명이 아님");
     // 진짜 서명을 다른 블롭·봉투에 붙여도 안 됨.
     let swapped = SealedHandover {
         sig: good.sig.clone(),
         ..forged.clone()
     };
-    rejected(open(&swapped), "보낸 확정 기기의 서명이 아님");
+    rejected(open(&swapped), "보낸 멤버 관리자 기기의 서명이 아님");
     // 보낸 기기를 다르게 알고 있으면 안 됨.
     rejected(
         open_handover(&to_dev, kp, &good, &dev(1)),
-        "보낸 확정 기기의 서명이 아님",
+        "보낸 멤버 관리자 기기의 서명이 아님",
     );
 
     // 서명은 맞지만 표가 맞지 않음.

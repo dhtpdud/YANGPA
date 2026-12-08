@@ -549,7 +549,7 @@ fn space_create_validation() {
     let mut t = base();
     t.6.push(x.list());
     check(&o, make(t), AuthError::BadDeviceList);
-    // 확정 기기가 소유자 기기가 아님.
+    // 멤버 관리자 기기가 소유자 기기가 아님.
     let mut t = base();
     t.3 = a.dev();
     check(&o, make(t), AuthError::InvalidCommitter);
@@ -3326,7 +3326,7 @@ fn crew_disband_freezes_state() {
     assert_rejected(&c.resolve(), dm, AuthError::WrongSpaceKind);
 }
 
-// ---- 크루 전환·소유권·확정 기기 ----
+// ---- 크루 전환·소유권·멤버 관리자 기기 ----
 
 #[test]
 fn crew_conversion() {
@@ -3391,7 +3391,7 @@ fn crew_conversion() {
         Permissions::DEFAULT_EVERYONE
     );
     assert_eq!(st.pending_crew_conversion, None);
-    // 확정 기기는 여전히 o의 기기(관리자라 자격 유지).
+    // 멤버 관리자 기기는 여전히 o의 기기(관리자라 자격 유지).
     assert_eq!(st.committer, o.dev());
     // 채널 그대로.
     assert!(st.channels.contains_key(&ch(1)));
@@ -3630,6 +3630,112 @@ fn ownership_and_committer() {
     assert_eq!(state(&r).committer, cr.a.dev());
 }
 
+/// 멤버 관리자 기기 제안: 소유자가 제안하고 그 멤버가 수락해야 멤버의 기기를 멤버 관리자 기기로 정할 수 있습니다. 거두거나
+/// 수락을 물리거나 멤버가 나가면 자격이 사라져 멤버 관리자 기기가 소유자 기기로 돌아옵니다.
+#[test]
+fn committer_offer_and_accept() {
+    let offer = |u: &User, on| EventBody::CommitterOffer { user: u.id(), on };
+    let answer = |accept| EventBody::CommitterAccept { accept };
+    let choose = |u: &User| EventBody::CommitterChange { device: u.dev() };
+    let mut cr = crew();
+    let (o, a, b) = (&cr.o, &cr.a, &cr.b);
+    let not_owner = cr.c.push(a, offer(b, true));
+    let to_owner = cr.c.push(o, offer(o, true));
+    let outsider = cr.c.push(o, offer(&User::new(40), true));
+    let nothing_to_drop = cr.c.push(o, offer(a, false));
+    let no_offer = cr.c.push(a, answer(true));
+    let offered = cr.c.push(o, offer(a, true));
+    let twice = cr.c.push(o, offer(a, true));
+    let before_accept = cr.c.push(o, choose(a));
+    let accepted = cr.c.push(a, answer(true));
+    let again = cr.c.push(a, answer(true));
+    let chosen = cr.c.push(o, choose(a));
+    let declined = [cr.c.push(o, offer(b, true)), cr.c.push(b, answer(false))];
+    let r = cr.c.resolve();
+    assert_rejected(&r, not_owner, AuthError::NotOwner);
+    let has = AuthError::Invalid("이미 멤버 관리자 기기를 맡을 수 있거나 제안받은 멤버");
+    assert_rejected(&r, to_owner, has.clone());
+    assert_rejected(&r, outsider, AuthError::UnknownMember);
+    assert_rejected(
+        &r,
+        nothing_to_drop,
+        AuthError::Invalid("거둘 멤버 관리자 기기 제안이 없음"),
+    );
+    assert_rejected(
+        &r,
+        no_offer,
+        AuthError::Invalid("받은 멤버 관리자 기기 제안이 없음"),
+    );
+    assert_rejected(&r, twice, has);
+    assert_rejected(&r, before_accept, AuthError::InvalidCommitter);
+    assert_rejected(
+        &r,
+        again,
+        AuthError::Invalid("이미 수락한 멤버 관리자 기기 제안"),
+    );
+    for id in [offered, accepted, chosen, declined[0], declined[1]] {
+        assert_applied(&r, id);
+    }
+    let st = state(&r);
+    assert_eq!(st.committer, a.dev());
+    assert_eq!(st.committer_offers, BTreeMap::from([(a.id(), true)]));
+    assert!(st.key_trusted(&a.id()) && !st.key_trusted(&b.id()));
+    // 정규 인코딩: 제안이 없으면 예전 바이트, 있으면 꼬리에 붙고 그대로 되살아납니다.
+    let mut res = Resolver::with_genesis(cr.genesis);
+    res.insert_events(cr.c.events.clone());
+    let m = res.machine.as_ref().expect("해소기 상태").clone();
+    let mut plain = m.clone();
+    plain.st.committer_offers.clear();
+    let (with, without) = (m.encode(), plain.encode());
+    assert!(with.len() > without.len() && with.starts_with(&without));
+    let back = Machine::decode(&with, Limits::default()).unwrap();
+    assert_eq!(back.st.committer_offers, m.st.committer_offers);
+    assert!(back.st.door.is_none() && back.st.invite_seals.is_empty());
+    let none = Machine::decode(&without, Limits::default()).unwrap();
+    assert!(none.st.committer_offers.is_empty());
+
+    // 소유자가 거두면 멤버 관리자 기기가 소유자 기기로 돌아오고, 다시 정할 수 없습니다.
+    let withdrawn = cr.c.push(o, offer(a, false));
+    let late = cr.c.push(o, choose(a));
+    let r = cr.c.resolve();
+    assert_applied(&r, withdrawn);
+    assert_rejected(&r, late, AuthError::InvalidCommitter);
+    assert_eq!(state(&r).committer, o.dev());
+    assert!(state(&r).committer_offers.is_empty());
+
+    // 멤버가 수락을 물려도 같습니다.
+    for (by, body) in [
+        (o, offer(a, true)),
+        (a, answer(true)),
+        (o, choose(a)),
+        (a, answer(false)),
+    ] {
+        cr.c.push(by, body);
+    }
+    let r = cr.c.resolve();
+    assert_eq!(state(&r).committer, o.dev());
+    assert!(state(&r).committer_offers.is_empty());
+
+    // 소유권을 넘기면 옛 소유자가 맡긴 제안도 사라지고, 새 소유자가 다시 맡길 수 있습니다. 맡은 멤버가 나가면 끝납니다.
+    for (by, body) in [(o, offer(a, true)), (a, answer(true)), (o, choose(a))] {
+        cr.c.push(by, body);
+    }
+    assert_eq!(state(&cr.c.resolve()).committer, a.dev());
+    cr.c.push(o, transfer(o, b.id()));
+    let r = cr.c.resolve();
+    assert!(state(&r).committer_offers.is_empty());
+    assert_eq!((state(&r).owner, state(&r).committer), (b.id(), b.dev()));
+    for (by, body) in [(b, offer(a, true)), (a, answer(true)), (b, choose(a))] {
+        cr.c.push(by, body);
+    }
+    assert_eq!(state(&cr.c.resolve()).committer, a.dev());
+    let left = cr.c.push(a, EventBody::MemberLeave { user: a.id() });
+    let r = cr.c.resolve();
+    assert_applied(&r, left);
+    assert_eq!(state(&r).committer, b.dev());
+    assert!(state(&r).committer_offers.is_empty());
+}
+
 #[test]
 fn device_list_updates_and_committer_repair() {
     let mut cr = crew();
@@ -3673,7 +3779,7 @@ fn device_list_updates_and_committer_repair() {
         );
         cr.c.push_event(e)
     };
-    // 새 기기에서 원래 기기(확정 기기)를 폐기.
+    // 새 기기에서 원래 기기(멤버 관리자 기기)를 폐기.
     let revoke = {
         let mut old = User::entry(&o.device);
         old.revoked_at = Some(Timestamp(10));
@@ -3701,7 +3807,7 @@ fn device_list_updates_and_committer_repair() {
     assert_rejected(&r, by_revoked, AuthError::UnknownDevice);
     let st = state(&r);
     assert_eq!(st.devices[&o.id()].version, 3);
-    // 확정 기기가 폐기되어 소유자의 남은 활성 기기로 넘어감.
+    // 멤버 관리자 기기가 폐기되어 소유자의 남은 활성 기기로 넘어감.
     assert_eq!(st.committer, DeviceId(d2.public()));
 }
 
@@ -4008,7 +4114,7 @@ fn committer_falls_back_to_an_admin_when_owner_has_no_device() {
             nickname: None,
         },
     );
-    // 소유자의 유일한 기기(확정 기기)를 폐기.
+    // 소유자의 유일한 기기(멤버 관리자 기기)를 폐기.
     let mut old = User::entry(&o.device);
     old.revoked_at = Some(Timestamp(10));
     let revoke = cr.c.push(
@@ -4020,7 +4126,7 @@ fn committer_falls_back_to_an_admin_when_owner_has_no_device() {
     let r = cr.c.resolve();
     assert_applied(&r, revoke);
     assert_eq!(state(&r).committer, a.dev());
-    // 소유자가 아닌 멤버는 확정 기기를 지정하지 못합니다.
+    // 소유자가 아닌 멤버는 멤버 관리자 기기를 지정하지 못합니다.
     let by_b =
         cr.c.push(&cr.b, EventBody::CommitterChange { device: cr.b.dev() });
     let r = cr.c.resolve();
@@ -5583,7 +5689,7 @@ fn key_share_rules() {
         ),
         Ok(())
     );
-    // 공간 수준: 여러 채널의 기록 키(새 멤버에게), 상태 키는 확정 기기·소유자·관리자만.
+    // 공간 수준: 여러 채널의 기록 키(새 멤버에게), 상태 키는 멤버 관리자 기기·소유자·관리자만.
     assert_eq!(
         auth(a, None, share(vec![hist(TEXT), hist(NO_FILES)])),
         Ok(())
@@ -5610,7 +5716,7 @@ fn key_share_rules() {
         Err(AuthError::MissingPermission(Permissions::ADMINISTRATOR))
     );
     assert_eq!(auth(o, None, share(vec![skey.clone()])), Ok(()));
-    // 확정 기기의 사용자(여기서는 소유자 o)에게 봉인해 넘기는 인계는 멤버 누구나. 다른 사용자 앞이거나 봉인이 아니면 거부.
+    // 멤버 관리자 기기의 사용자(여기서는 소유자 o)에게 봉인해 넘기는 인계는 멤버 누구나. 다른 사용자 앞이거나 봉인이 아니면 거부.
     let handover = |to: &User, key: KeyRef| {
         let body = EventBody::KeyShare(KeyShareBody {
             keys: vec![skey.clone()],
@@ -6142,7 +6248,7 @@ fn key_churn(
     friend: bool,
 ) {
     let users = churn_users();
-    // 대개 처음 확정 기기(소유자의 기기), 가끔 다른 사람.
+    // 대개 처음 멤버 관리자 기기(소유자의 기기), 가끔 다른 사람.
     let author = &users[if rng.below(4) == 0 {
         1 + rng.below(3)
     } else {
@@ -7261,10 +7367,10 @@ fn scoped_events_are_checked_at_anchor_state() {
         e.header
     };
     let check = |h: &EventHeader| authorize_scoped(&st, &SPACE, h);
-    // 확정 기기(소유자)는 누구의 받은편지함에나 씁니다.
+    // 멤버 관리자 기기(소유자)는 누구의 받은편지함에나 씁니다.
     let h = header(&mut cr.c.w, o, Scope::Inbox(b.id()));
     assert_eq!(check(&h), Ok(()));
-    // 나눌 권한이 없는 멤버는 남의 받은편지함에 못 쓰고, 확정 기기 주인에게 넘기는 것(인계)만 됩니다.
+    // 나눌 권한이 없는 멤버는 남의 받은편지함에 못 쓰고, 멤버 관리자 기기 주인에게 넘기는 것(인계)만 됩니다.
     let h = header(&mut cr.c.w, a, Scope::Inbox(b.id()));
     assert_eq!(
         check(&h),
@@ -7277,7 +7383,7 @@ fn scoped_events_are_checked_at_anchor_state() {
     assert_eq!(check(&h), Err(AuthError::UnknownMember));
     let h = header(&mut cr.c.w, &stranger, Scope::Inbox(b.id()));
     assert_eq!(check(&h), Err(AuthError::NotMember));
-    // 키 그룹은 확정 기기만, 그 상태에 있는 그룹에만.
+    // 키 그룹은 멤버 관리자 기기만, 그 상태에 있는 그룹에만.
     let h = header(&mut cr.c.w, o, Scope::KeyGroup(group));
     assert_eq!(check(&h), Ok(()));
     let h = header(&mut cr.c.w, a, Scope::KeyGroup(group));

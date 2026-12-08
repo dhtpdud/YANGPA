@@ -253,13 +253,15 @@ describe('역할 순위 옮기기', () => {
 });
 
 describe('관리자를 볼 수 없을 때', () => {
-  it('멤버 목록·개요에서 소유자 표시와 확정 기기 후보를 숨긴다', async () => {
+  it('멤버 목록·개요에서 소유자 표시와 멤버 관리자 기기 후보를 숨긴다', async () => {
     setup({ admins_hidden: true, my_permissions: ['view_channel'] });
     const { el } = await render(<CrewSettingsModal space={SPACE} tab="members" onClose={() => undefined} />);
     expect(el.querySelector('.gold')).toBeNull();
     await click(button(el, '개요'));
     expect(el.textContent).not.toContain('소유자');
-    expect(el.textContent).not.toContain('확정 기기');
+    // 기기 ID 한 줄은 그대로 보이고, 후보 목록(곧 관리자 목록)과 그 설명만 숨깁니다.
+    expect(el.querySelector('.committer-list')).toBeNull();
+    expect(el.textContent).not.toContain('멤버 관리자 기기로 정하기');
   });
 
   it('보통은 소유자에게 왕관을 붙인다', async () => {

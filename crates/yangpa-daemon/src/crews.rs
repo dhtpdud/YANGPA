@@ -10,7 +10,7 @@
 //! 초대 가입(가입자 쪽, [`join`]):
 //! 1. 링크를 풀고 대기 기록을 남긴 뒤, 접속 정보의 노드(받아 주는 노드)에 `RedeemInvite`를 보냅니다.
 //! 2. `InviteAccepted`의 공간 스트림 이벤트를 링크의 시작 이벤트로 고정해 적용합니다. 받아 준 노드가 커밋 확정
-//!    기기면 크루 키 갱신과 봉인 키 묶음까지 들어 있어 바로 가입이 끝나고, 아니면 확정 기기가 크루 키 그룹에 넣어 줄 때까지
+//!    기기면 크루 키 갱신과 봉인 키 묶음까지 들어 있어 바로 가입이 끝나고, 아니면 멤버 관리자 기기가 크루 키 그룹에 넣어 줄 때까지
 //!    기다립니다.
 //! 3. 기다리는 동안에는 받아 준 노드와 공간을 만든 사용자의 기기만 믿고(상태를 못 풀어 멤버를 모름), 받아 준 노드에서
 //!    공간 스트림을 되풀이해 따라잡습니다(간격을 늘려 가며).
@@ -106,7 +106,7 @@ pub struct CrewState {
 }
 
 /// 받은편지함 전달자: 그 사용자의 기기를 더한 상태 이벤트(가입 `MemberJoin`, 기기 목록 갱신 `DeviceListUpdate`)를 쓴
-/// 기기. 가입자·연결한 기기는 상태를 풀기 전에는 받아 준 기기(연결이면 쓰던 기기)만 믿으므로, 확정 기기는 그 사용자의
+/// 기기. 가입자·연결한 기기는 상태를 풀기 전에는 받아 준 기기(연결이면 쓰던 기기)만 믿으므로, 멤버 관리자 기기는 그 사용자의
 /// 받은편지함 묶음을 전달자에게도 보내고, 전달자는 저장해 그 사용자의 기기에게 넘깁니다(시더 규칙도 전달자에게는 내줌).
 ///
 /// 해소기가 **적용한** 이벤트로만 정합니다: 거부될 가짜 가입 하나로 전달자를 가로채지 못하고, 같은 이벤트 집합을 가진
@@ -117,7 +117,7 @@ pub(crate) struct InboxRelay {
     /// 전달자 기기와 그 사용자.
     pub(crate) user: UserId,
     pub(crate) device: DeviceId,
-    /// 그 상태 이벤트(확정 기기가 받은편지함 묶음의 기준점에 넣음).
+    /// 그 상태 이벤트(멤버 관리자 기기가 받은편지함 묶음의 기준점에 넣음).
     pub(crate) event: EventId,
     /// 그 이벤트의 작성 시각(전달자가 최근 것만 당겨 옴).
     pub(crate) at: Timestamp,
@@ -234,8 +234,8 @@ pub(crate) fn is_inbox_relay(
         .is_some_and(|l| l.iter().any(|x| x.device == *device))
 }
 
-/// `device`가 `since` 뒤에 전달자가 된 사용자(최근 것부터 `max`명). 전달자는 확정 기기에게서 이들의 받은편지함을
-/// 당겨 옵니다(확정 기기가 직접 보낼 때 꺼져 있었을 수 있음).
+/// `device`가 `since` 뒤에 전달자가 된 사용자(최근 것부터 `max`명). 전달자는 멤버 관리자 기기에게서 이들의 받은편지함을
+/// 당겨 옵니다(멤버 관리자 기기가 직접 보낼 때 꺼져 있었을 수 있음).
 pub(crate) fn relayed_users(
     node: &Node,
     space: &SpaceId,
@@ -425,9 +425,9 @@ pub(crate) fn needs_channel_group(state: &SpaceState, c: &ChannelId, ch: &Channe
 
 // ───────────── 소유권 이전 ─────────────
 
-/// 소유권을 넘깁니다. 넘긴 뒤 확정 기기가 새 소유자 기기로 옮겨 가면(해소기 `repair_committer`) 옛 확정 기기가 키
-/// 그룹 표를 새 확정 기기에게 봉인해 넘기고(`keygroup` 표 넘기기), 넘겨받지 못하면 새 확정 기기가 공개 끝으로 이어받아
-/// 전체 재키합니다. 그래서 새 소유자를 그룹마다 먼저 넣을 일이 없습니다(키 그룹은 확정 기기가 표만 있으면 어느 그룹이든
+/// 소유권을 넘깁니다. 넘긴 뒤 멤버 관리자 기기가 새 소유자 기기로 옮겨 가면(해소기 `repair_committer`) 옛 멤버 관리자 기기가 키
+/// 그룹 표를 새 멤버 관리자 기기에게 봉인해 넘기고(`keygroup` 표 넘기기), 넘겨받지 못하면 새 멤버 관리자 기기가 공개 끝으로 이어받아
+/// 전체 재키합니다. 그래서 새 소유자를 그룹마다 먼저 넣을 일이 없습니다(키 그룹은 멤버 관리자 기기가 표만 있으면 어느 그룹이든
 /// 갱신을 낼 수 있음).
 pub(crate) async fn transfer_ownership(node: &Arc<Node>, space: SpaceId, to: UserId) -> Result<()> {
     let me = node.me()?;
@@ -470,7 +470,7 @@ pub(crate) async fn transfer_ownership(node: &Arc<Node>, space: SpaceId, to: Use
 
 // ───────────── 초대: 받아 주는 쪽 ─────────────
 
-/// 초대 링크 사용 요청. 토큰 해시·만료·사용 횟수를 확인하고 `MemberJoin`을 발행합니다. 내가 확정 기기면 응답 전에
+/// 초대 링크 사용 요청. 토큰 해시·만료·사용 횟수를 확인하고 `MemberJoin`을 발행합니다. 내가 멤버 관리자 기기면 응답 전에
 /// 키 그룹을 맞춰(`KeyUpdate{Advance}`와 가입자 받은편지함 키 묶음), 가입자가 키까지 한 번에 받게 합니다.
 pub(crate) async fn handle_redeem_invite(
     node: &Arc<Node>,
@@ -607,8 +607,8 @@ pub(crate) async fn accept_invite(
 
 /// `InviteAccepted`에 담을 공간 스트림 이벤트: 시작 이벤트를 맨 앞에 꼭 넣고, 오래된 것부터 개수·크기 한도 안에서.
 /// 응답이 전송 한도를 넘으면 가입이 통째로 실패하므로(이미 `MemberJoin`을 낸 뒤라 멤버로만 남음) 크기를 어림해
-/// 자르고, 나머지는 가입자가 대기 중 따라잡기로 받습니다. 가입자의 받은편지함 이벤트(내가 확정 기기라 바로 낸 키 묶음,
-/// 또는 확정 기기가 보내 준 것)가 있으면 몫을 떼어 함께 넣습니다: 그 키가 있어야 공간 스트림을 엽니다.
+/// 자르고, 나머지는 가입자가 대기 중 따라잡기로 받습니다. 가입자의 받은편지함 이벤트(내가 멤버 관리자 기기라 바로 낸 키 묶음,
+/// 또는 멤버 관리자 기기가 보내 준 것)가 있으면 몫을 떼어 함께 넣습니다: 그 키가 있어야 공간 스트림을 엽니다.
 fn bootstrap_bundle(node: &Node, space: &SpaceId, joiner: &UserId) -> Result<Vec<SignedEvent>> {
     let inbox = take_within(
         node.store.stream_events(
@@ -791,7 +791,7 @@ pub(crate) fn redeem_error(code: WireErrorCode, message: &str) -> Error {
     }
 }
 
-/// 초대 링크로 가입합니다. 반환: (공간, 가입이 끝났는지). 끝나지 않았으면 확정 기기가 내 기기를 넣은 크루 키 갱신
+/// 초대 링크로 가입합니다. 반환: (공간, 가입이 끝났는지). 끝나지 않았으면 멤버 관리자 기기가 내 기기를 넣은 크루 키 갱신
 /// (`KeyUpdate`)을 내기를 기다리는 중입니다. `Error::Network`는 링크를 만든 노드에 닿지 못했다는 뜻입니다.
 pub(crate) async fn join(node: &Arc<Node>, url: &str) -> Result<(SpaceId, bool)> {
     // 문 링크는 멤버 기기가 띄운 크루 문에서 긴 링크를 받고, 가입 요청도 그 스트림으로 보냅니다.
@@ -1226,7 +1226,7 @@ fn remember_leaving(
         .flat_map(|u| st.member_active_devices(u).map(|d| (*u, d.device)))
         .filter(|(_, d)| *d != mine)
         .collect();
-    // 확정 기기(나를 그룹에서 빼는 키 갱신을 냄)와 소유자 기기를 앞에 둡니다.
+    // 멤버 관리자 기기(나를 그룹에서 빼는 키 갱신을 냄)와 소유자 기기를 앞에 둡니다.
     devices.sort_by_key(|(u, d)| (*d != st.committer, *u != st.owner));
     // shortcut: 큰 크루는 앞의 64대에만 남김(받은 멤버가 평소 동기화로 퍼뜨림). 그 기기들이 다 사라진 크루가 문제 되면 늘릴 것.
     devices.truncate(LEAVING_MAX_DEVICES);
@@ -2173,6 +2173,7 @@ pub(crate) mod tests_support {
             subscriber_roles: Default::default(),
             door: None,
             invite_seals: Default::default(),
+            committer_offers: Default::default(),
         }
     }
 }
@@ -2186,7 +2187,7 @@ mod tests {
     #[test]
     fn relay_survives_a_transient_rejection_and_reapply() {
         use yangpa_sync::AuthError;
-        // 확정 기기가 꺼진 사이 받은 가입은 다시 켜진 확정 기기에서 먼저 거부되고(초대 생성이 아직 안 옴) 다시 해소하면
+        // 멤버 관리자 기기가 꺼진 사이 받은 가입은 다시 켜진 멤버 관리자 기기에서 먼저 거부되고(초대 생성이 아직 안 옴) 다시 해소하면
         // 적용됩니다. 예전에는 거부 때 후보를 지워, 적용된 뒤에도 받아 준 기기가 전달자가 되지 않았습니다.
         let space = SpaceId::random();
         let joiner = UserId::random();

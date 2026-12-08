@@ -299,7 +299,7 @@ pub(crate) async fn ingest_live(
     r
 }
 
-/// 잠금을 푼 뒤: 상태가 바뀌었고 내가 확정 기기면 키 그룹을 맞춥니다(아니면 들고 있던 표를 넘김). 새로 멤버 기기가
+/// 잠금을 푼 뒤: 상태가 바뀌었고 내가 멤버 관리자 기기면 키 그룹을 맞춥니다(아니면 들고 있던 표를 넘김). 새로 멤버 기기가
 /// 된 피어와는 따라잡기를 돌려, 그 기기의 이벤트가 상태보다 먼저 와서 보류됐거나 거절됐던 것을 받아 옵니다.
 pub(crate) fn after_unlock(node: &Arc<Node>, space: SpaceId, r: &IngestReport) {
     // 추방·밴·기기 폐기도 묶음 창을 엽니다(늘어나는 빚이 창을 2초까지 늘림). 한 건마다 바로 돌면 대량 추방이 추방
@@ -473,7 +473,7 @@ pub(crate) async fn offer_keys<T: Default + Send>(
 }
 
 /// 시작 때: 저장된 키 그룹 스트림 갱신으로 그룹 사슬(RAM 전용)을 다시 세우고 정리를 한 번 돌립니다. 저장할 때 기준점
-/// 상태로 권한을 확인한 것들이고, 사슬은 기준점의 확정 기기·순번 규칙을 다시 봅니다.
+/// 상태로 권한을 확인한 것들이고, 사슬은 기준점의 멤버 관리자 기기·순번 규칙을 다시 봅니다.
 pub(crate) fn replay_key_groups_locked(
     node: &Arc<Node>,
     l: &Locked<'_>,
@@ -617,9 +617,9 @@ enum At {
 /// 키 묶음의 상태 키를 지금 상태 키 후보로 삼을지(`keys::put_state_key`).
 #[derive(Clone, Copy)]
 enum Promote {
-    /// 공간 스트림 묶음: 확정 기기 인계로만 통과한 것이 아니면 후보.
+    /// 공간 스트림 묶음: 멤버 관리자 기기 인계로만 통과한 것이 아니면 후보.
     ByShare,
-    /// 확정 기기가 받은편지함으로 보낸 묶음: 마지막 상태 키만, 이 순위(묶음의 논리 시계)로 후보.
+    /// 멤버 관리자 기기가 받은편지함으로 보낸 묶음: 마지막 상태 키만, 이 순위(묶음의 논리 시계)로 후보.
     Ranked(u64),
     /// 저장만.
     Never,
@@ -1224,7 +1224,7 @@ impl Cx<'_> {
                                 if may_settle_later(self.node, &e, ks, &state)) =>
                     {
                         // 내 앞으로 봉인한 묶음인데 지금 상태로는 작성자를 모름: 상태를 아직 다 받지 못했을 수
-                        // 있으므로(멤버가 확정 기기에게 넘긴 키로 상태를 세우는 중 등) 임시 키로 두고 상태가 바뀌면
+                        // 있으므로(멤버가 멤버 관리자 기기에게 넘긴 키로 상태를 세우는 중 등) 임시 키로 두고 상태가 바뀌면
                         // 다시 봅니다.
                         let EventBody::KeyShare(ks) = body else {
                             unreachable!()
@@ -1265,7 +1265,7 @@ impl Cx<'_> {
         basis: Option<&SpaceState>,
         promote: Promote,
     ) -> Result<()> {
-        // 확정 기기 인계로만 통과한 묶음(나눌 권한 없는 멤버가 봉인)의 상태 키는 저장만 하고 지금 키로 쓰지 않습니다.
+        // 멤버 관리자 기기 인계로만 통과한 묶음(나눌 권한 없는 멤버가 봉인)의 상태 키는 저장만 하고 지금 키로 쓰지 않습니다.
         let handover_only = basis.is_some_and(|st| state_key_handover_only(st, header));
         let last_state = ks
             .keys
@@ -1352,7 +1352,7 @@ impl Cx<'_> {
     }
 
     /// 지금 상태가 이 기준점을 모두 담고 빈 구간(빠진 부모·키를 기다리는 상태 이벤트)도 없는지. 그러면 지금 상태로 갈린
-    /// 거부를 기억해도 됩니다(아직 받지 못한 확정 기기 변경 때문에 맞는 묶음을 영영 거부하지 않게).
+    /// 거부를 기억해도 됩니다(아직 받지 못한 멤버 관리자 기기 변경 때문에 맞는 묶음을 영영 거부하지 않게).
     fn current_settled(&self, anchor: &[EventId]) -> bool {
         anchor.iter().all(|a| self.core.resolver.contains(a))
             && self.core.resolver.missing().is_empty()
@@ -1373,7 +1373,7 @@ impl Cx<'_> {
         self.reject_auth(id, what, e);
     }
 
-    /// 부분 전달 이벤트. 이 기기가 받을 것(내 받은편지함, 지금 볼 수 있는 키 그룹의 지금 확정 기기 것), 내가 쓴 것, 내가
+    /// 부분 전달 이벤트. 이 기기가 받을 것(내 받은편지함, 지금 볼 수 있는 키 그룹의 지금 멤버 관리자 기기 것), 내가 쓴 것, 내가
     /// 전달자인 사용자의 받은편지함(`crews::InboxRelay`)만 다룹니다. 권한은 기준점 상태로 확인한 뒤에만 저장합니다
     /// ([`Self::settle_scoped`]). 가입·기기 연결 중 믿는 피어에게서 받은 내 받은편지함의 키 묶음은 그 전에 열어 임시 키로
     /// 둡니다: 가입자는 이 키가 있어야 기준점까지의 상태 이벤트를 열 수 있습니다.
@@ -1400,8 +1400,8 @@ impl Cx<'_> {
                     u == me.user()
                         || crews::is_inbox_relay(self.node, &self.space, &u, &me.device_id())
                 }
-                // 지금 볼 수 있는 그룹의 것만, 실시간 전파로는 지금 확정 기기가 쓴 것만(아무 멤버나 키 그룹 이벤트로
-                // 대기열·기준점 계산을 쓰지 못하게). 따라잡기로 받은 옛 확정 기기의 갱신은 받습니다: 새로 자격을 얻은
+                // 지금 볼 수 있는 그룹의 것만, 실시간 전파로는 지금 멤버 관리자 기기가 쓴 것만(아무 멤버나 키 그룹 이벤트로
+                // 대기열·기준점 계산을 쓰지 못하게). 따라잡기로 받은 옛 멤버 관리자 기기의 갱신은 받습니다: 새로 자격을 얻은
                 // 기기는 그룹 사슬을 처음부터 이어야 하고, 쓸 수 있는지는 사슬이 지금 상태로 정합니다. 키 그룹은 상태가
                 // 생긴 뒤에만 따라잡습니다.
                 Scope::KeyGroup(g) => self.state.as_ref().is_some_and(|s| {
@@ -1422,7 +1422,7 @@ impl Cx<'_> {
         }
         let trusted = self.trusted_bootstrap();
         // 믿는 피어에게서 받은 것이 아니면 기준점 상태를 세우기 전에 지금 상태로 먼저 거릅니다(싸게): 지금 자격이 없는
-        // 작성자(강등된 관리자·바뀐 확정 기기·폐기된 기기)는 옛 기준점을 적어도 대기열과 기준점 계산을 쓰지 못합니다.
+        // 작성자(강등된 관리자·바뀐 멤버 관리자 기기·폐기된 기기)는 옛 기준점을 적어도 대기열과 기준점 계산을 쓰지 못합니다.
         // 그룹 사슬 갱신은 빼고(위), 사슬이 지금 상태로 쓸 수 있는지를 정합니다.
         if !trusted
             && !mine
@@ -1639,8 +1639,8 @@ impl Cx<'_> {
     /// 적으면 그때의 권한이 되살아납니다. 그래서 믿는 피어에게서 받은 가입·기기 연결 묶음(`trusted`, 그 피어가 지금 상태로
     /// 확인함)이 아니면 지금 상태로도 확인합니다(scoped_event에서 먼저 걸렀지만 그새 상태가 바뀌었을 수 있음).
     ///
-    /// 받은 상태 키는 작성자가 기준점 상태(와 지금 상태)의 확정 기기일 때만 지금 키 후보가 되고, 그 가운데 논리 시계가 큰
-    /// 묶음의 마지막 상태 키가 지금 키가 됩니다(확정 기기는 지난 키를 오래된 것부터 담고 지금 키를 마지막에 둠).
+    /// 받은 상태 키는 작성자가 기준점 상태(와 지금 상태)의 멤버 관리자 기기일 때만 지금 키 후보가 되고, 그 가운데 논리 시계가 큰
+    /// 묶음의 마지막 상태 키가 지금 키가 됩니다(멤버 관리자 기기는 지난 키를 오래된 것부터 담고 지금 키를 마지막에 둠).
     fn finish_scoped(
         &mut self,
         ev: &SignedEvent,
@@ -2431,7 +2431,7 @@ fn floor_link(id: EventId, lamport: u64) -> LinkEvent {
 }
 
 /// 키 그룹 사슬의 갱신(`KeyGroup` 범위의 `KeyUpdate`). 작성 기기의 권한은 기준점 상태로만 보고, 지금 상태로 쓸 수
-/// 있는지는 그룹 사슬(`GroupChain`)이 정합니다(옛 확정 기기의 정직한 갱신도 사슬을 잇는 데 필요).
+/// 있는지는 그룹 사슬(`GroupChain`)이 정합니다(옛 멤버 관리자 기기의 정직한 갱신도 사슬을 잇는 데 필요).
 fn chain_update(h: &EventHeader) -> bool {
     matches!(h.scope, Some(Scope::KeyGroup(_))) && h.kind == EventKind::KeyUpdate
 }
@@ -2452,9 +2452,10 @@ fn depends_on_state(e: &AuthError) -> bool {
     )
 }
 
-/// 상태를 더 받으면 통과할 수 있는 권한 오류인지(작성자·채널을 아직 모르거나 확정 기기 인계를 아직 모름). 내 사용자
-/// 앞으로 봉인한 묶음만이며, 권한 부족은 상태 키만 담은 묶음을 내가 소유자·관리자일 때(확정 기기가 될 수 있어 인계를 받을
-/// 수 있음)만 봅니다. 그 밖의 묶음은 거부해 남이 끝내 통과하지 못할 묶음으로 저장소·임시 목록을 채우지 못하게 합니다.
+/// 상태를 더 받으면 통과할 수 있는 권한 오류인지(작성자·채널을 아직 모르거나 멤버 관리자 기기 인계를 아직 모름). 내 사용자
+/// 앞으로 봉인한 묶음만이며, 권한 부족은 상태 키만 담은 묶음을 내가 소유자·관리자·제안을 수락한 멤버일 때(멤버 관리자 기기가
+/// 될 수 있어 인계를 받을 수 있음)만 봅니다. 그 밖의 묶음은 거부해 남이 끝내 통과하지 못할 묶음으로 저장소·임시 목록을
+/// 채우지 못하게 합니다.
 fn may_settle_later(node: &Node, e: &AuthError, ks: &KeyShareBody, state: &SpaceState) -> bool {
     let Ok(me) = node.me() else { return false };
     let me = me.user();
@@ -2464,11 +2465,7 @@ fn may_settle_later(node: &Node, e: &AuthError, ks: &KeyShareBody, state: &Space
     match e {
         AuthError::NotMember | AuthError::UnknownDevice | AuthError::UnknownChannel => true,
         AuthError::MissingPermission(_) => {
-            ks.keys.iter().all(|k| matches!(k, SharedKey::State { .. }))
-                && (state.owner == me
-                    || state
-                        .base_permissions(&me)
-                        .contains(Permissions::ADMINISTRATOR))
+            ks.keys.iter().all(|k| matches!(k, SharedKey::State { .. })) && state.key_trusted(&me)
         }
         _ => false,
     }

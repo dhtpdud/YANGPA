@@ -100,7 +100,7 @@ pub struct Node {
     pub(crate) sync: sync_service::SyncState,
     /// 상태 체크포인트(내기·받기·가입).
     pub(crate) checkpoints: crate::checkpoint::CheckpointState,
-    /// 키 그룹(확정 기기 표·묶음 창·지금 크루 상태 키, `keygroup`).
+    /// 키 그룹(멤버 관리자 기기 표·묶음 창·지금 크루 상태 키, `keygroup`).
     pub(crate) keygroup: keygroup::KeyGroupState,
     shutdown_tx: watch::Sender<bool>,
     /// 종료가 끝났는지(동시에 부른 쪽들이 함께 기다림).

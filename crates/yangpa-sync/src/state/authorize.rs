@@ -23,7 +23,7 @@ use super::limits::*;
 ///   메시지의 작성자이며, 모르면 [`AuthError::UnknownTarget`]을 돌려줘 데몬이 대상을 받은 뒤 다시 검사합니다.
 ///   1대1 스페이스에서는 두 친구가 동등하므로 소유자라도 상대 메시지를 지울 수 없습니다.
 /// - 키 레인(`KeyShare`): 멤버여야 하고, 채널 키면 그 채널을 볼 수 있어야 합니다. 상태 키·크루 그룹 R 배포는
-///   확정 기기·소유자·ADMINISTRATOR만 할 수 있습니다(가짜 상태 키로 다른 노드의 키를 덮어쓰는 것 방지).
+///   멤버 관리자 기기·소유자·ADMINISTRATOR만 할 수 있습니다(가짜 상태 키로 다른 노드의 키를 덮어쓰는 것 방지).
 ///   비공개 그룹 R은 그 그룹 자격이 있는 사람만 나누고 받습니다.
 ///   키 묶음은 봉인 상자나 상태 키로만 암호화하고, 휘발성 세션 키는 그 휘발성 채널 스트림(RAM 전용)에서
 ///   봉인 상자로만 나눠야 합니다(디스크로 가는 공간 스트림에 실리지 않게).
@@ -177,28 +177,25 @@ fn need(perms: Permissions, p: Permissions) -> Result<(), AuthError> {
     }
 }
 
-/// 이 작성자가 상태 키를 나눌 권한(확정 기기·소유자·관리자)이 없어, 상태 키 묶음이 확정 기기 인계 예외로만 통과하는지.
-/// 그렇게 받은 키는 저장만 하고 지금 상태 키로 쓰지 않습니다(멤버가 지어낸 새 키로 상태를 쓰게 하지 않음).
+/// 이 작성자가 상태 키를 나눌 권한(멤버 관리자 기기, 또는 그룹 키를 모두 맡은 소유자·관리자·제안을 수락한 멤버)이 없어, 상태
+/// 키 묶음이 멤버 관리자 기기 인계 예외로만 통과하는지. 그렇게 받은 키는 저장만 하고 지금 상태 키로 쓰지 않습니다(멤버가
+/// 지어낸 새 키로 상태를 쓰게 하지 않음).
 pub fn state_key_handover_only(state: &SpaceState, header: &EventHeader) -> bool {
-    !(header.author == state.committer
-        || header.user == state.owner
-        || state
-            .base_permissions(&header.user)
-            .contains(Permissions::ADMINISTRATOR))
+    !(header.author == state.committer || state.key_trusted(&header.user))
 }
 
 /// 부분 전달 이벤트(받은편지함·키 그룹)를 주어진 상태로 검사합니다.
 ///
-/// 이 스트림들은 해소기에 들어가지 않아 노드마다 상태가 갈릴 일은 없지만, 보낼 자격이 없는 기기(확정 기기가 아닌
+/// 이 스트림들은 해소기에 들어가지 않아 노드마다 상태가 갈릴 일은 없지만, 보낼 자격이 없는 기기(멤버 관리자 기기가 아닌
 /// 멤버 등)가 보낸 키를 받아들이면 안 됩니다. 받는 데몬은 이것을 기준점 상태([`super::Resolver::state_at`], 어느
 /// 노드에서나 같은 답)와 자기 지금 상태 둘 다로 부릅니다. 기준점은 작성자가 고르므로 기준점 상태만 보면 강등된
-/// 관리자·바뀐 확정 기기가 옛 기준점으로 그때 권한을 되살립니다. 가입·기기 연결 중 믿는 피어에게서 받은 것만 기준점
+/// 관리자·바뀐 멤버 관리자 기기가 옛 기준점으로 그때 권한을 되살립니다. 가입·기기 연결 중 믿는 피어에게서 받은 것만 기준점
 /// 상태로만 봅니다(protocol.md "부분 전달 스트림").
 ///
 /// - 작성자는 멤버이고 작성 기기는 그 사용자의 활성 기기.
-/// - 받은편지함(u): u가 멤버. 작성 기기가 확정 기기이거나 작성자가 소유자·관리자(키를 나눌 수 있음)이거나, u가 확정
-///   기기의 주인(확정 기기 인계: 멤버 누구나 확정 기기의 사용자에게 키를 넘김).
-/// - 키 그룹(g): 작성 기기가 확정 기기이고 그 상태에 g를 쓰는 채널이 있음.
+/// - 받은편지함(u): u가 멤버. 작성 기기가 멤버 관리자 기기이거나 작성자가 소유자·관리자(키를 나눌 수 있음)이거나, u가 확정
+///   기기의 주인(멤버 관리자 기기 인계: 멤버 누구나 멤버 관리자 기기의 사용자에게 키를 넘김).
+/// - 키 그룹(g): 작성 기기가 멤버 관리자 기기이고 그 상태에 g를 쓰는 채널이 있음.
 ///
 /// 본문(키 묶음) 검사는 받는 사람이 열어 본 뒤 같은 상태로 [`authorize_message`]를 따로 부릅니다.
 pub fn authorize_scoped(
@@ -283,19 +280,24 @@ fn authorize_key_share(
                 .channel_permissions(&user, c)
                 .contains(Permissions::VIEW_CHANNEL)
     };
+    // 채널 뿌리는 그룹 키를 모두 맡은 멤버도 나눕니다(멤버 관리자 기기는 볼 수 없는 채널의 뿌리도 다시 봉인해 줌).
+    // 휘발성 세션 키는 그대로 볼 수 있는 멤버만.
+    let holds =
+        |c: &ChannelId| state.channels.contains_key(c) && state.holds_channel_keys(&user, c);
     if let Some(c) = &header.channel {
         if !state.channels.contains_key(c) {
             return Err(AuthError::UnknownChannel);
         }
-        if !can_view(c) {
+        let volatile = state.channels.get(c).is_some_and(|ch| ch.is_volatile());
+        if !(if volatile { can_view(c) } else { holds(c) }) {
             return Err(AuthError::MissingPermission(Permissions::VIEW_CHANNEL));
         }
     }
     for k in &ks.keys {
         match k {
             SharedKey::State { .. } => {
-                // 상태 키는 공간 스트림으로만, 그리고 확정 기기·소유자·관리자만 배포합니다. 예외로 멤버 누구나 확정
-                // 기기의 사용자에게 봉인해 넘길 수 있습니다(확정 기기가 바뀌었는데 새 확정 기기가 아직 공간 그룹에 없을
+                // 상태 키는 공간 스트림으로만, 그리고 멤버 관리자 기기·소유자·관리자만 배포합니다. 예외로 멤버 누구나 확정
+                // 기기의 사용자에게 봉인해 넘길 수 있습니다(멤버 관리자 기기가 바뀌었는데 새 멤버 관리자 기기가 아직 공간 그룹에 없을
                 // 때의 인계, 그 사용자는 소유자·관리자라 이미 모든 키를 받을 자격이 있음). 어느 경우든 ID가 키에서 나온
                 // 것이어야 해서([`yangpa_core::body::state_key_id`]) 쓰는 ID에 다른 키를 끼워 넣지 못하고, 인계로만 받은
                 // 키는 받는 쪽이 지금 키로 쓰지 않습니다([`state_key_handover_only`]).
@@ -379,10 +381,14 @@ fn authorize_key_share(
                 if !state.channels.contains_key(channel) {
                     return Err(AuthError::UnknownChannel);
                 }
-                if !can_view(channel) {
+                let volatile_key = matches!(k, SharedKey::Volatile { .. });
+                if !(if volatile_key {
+                    can_view(channel)
+                } else {
+                    holds(channel)
+                }) {
                     return Err(AuthError::MissingPermission(Permissions::VIEW_CHANNEL));
                 }
-                let volatile_key = matches!(k, SharedKey::Volatile { .. });
                 if state
                     .channels
                     .get(channel)

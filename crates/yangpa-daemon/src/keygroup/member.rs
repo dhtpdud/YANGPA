@@ -13,7 +13,7 @@
 //!   이어 갑니다(`keys::save_chain_bases`).
 //! - 상태는 잠긴 키 저장소에 그룹마다 비밀값 하나와 목록 행(`keys::save_member_row`)으로 둡니다. 바뀐 그룹만 다시
 //!   씁니다(그룹 하나의 갱신이 모든 그룹의 64개 상태를 다시 쓰지 않게). 휘발성 키는 여기 오지 않습니다.
-//! - 계산한 T·R이 뿌리 약속과 다르면(`RootCommitMismatch`) 확정 기기가 기기마다 다른 키를 줬다는 증거라, 그 갱신의
+//! - 계산한 T·R이 뿌리 약속과 다르면(`RootCommitMismatch`) 멤버 관리자 기기가 기기마다 다른 키를 줬다는 증거라, 그 갱신의
 //!   위치만 설정에 남기고 경고합니다(키·내용은 로그에 남기지 않음).
 
 use std::collections::{HashMap, HashSet};
@@ -112,7 +112,7 @@ pub(crate) struct MemberState {
     /// 상태 키를 기다리는 키 그룹 이벤트, 기준점을 기다리는 키 그룹 이벤트.
     waiting_key: HashMap<StateKeyId, Vec<EventId>>,
     waiting_anchor: Vec<(EventId, EventHeader, KeyUpdatePayload)>,
-    /// 받은편지함으로 받은 그룹 R(가입 때 확정 기기가 넣어 줌): T 없이도 그 R의 공개 채널 뿌리와 상태 키를 얻습니다.
+    /// 받은편지함으로 받은 그룹 R(가입 때 멤버 관리자 기기가 넣어 줌): T 없이도 그 R의 공개 채널 뿌리와 상태 키를 얻습니다.
     rs: Vec<(KeyGroupId, Secret32)>,
     /// 묶다가 막힌 그룹을 다시 볼 때가 됐는지(묶음·중계 키가 옴).
     retry: bool,
@@ -397,7 +397,7 @@ impl MemberState {
         self.retry = true;
     }
 
-    /// 멤버가 알려 준(또는 확정 기기 표의) 그룹 사슬 바닥 (순번, 뿌리 약속) 뒤 멤버 목록([`GroupChain::learn_members`]:
+    /// 멤버가 알려 준(또는 멤버 관리자 기기 표의) 그룹 사슬 바닥 (순번, 뿌리 약속) 뒤 멤버 목록([`GroupChain::learn_members`]:
     /// 머리의 멤버 요약과 맞을 때만). 받아들였으면 참이고 다음 정리에서 사슬을 다시 판정합니다.
     pub(crate) fn learn_members(
         &mut self,
@@ -416,7 +416,7 @@ impl MemberState {
         ok
     }
 
-    /// 이 그룹의 순번 `seq` 키가 있어야 하는데 없다고 적습니다(중계로 받아 오게). 크루 키 그룹 밖에서 확정 기기가 된
+    /// 이 그룹의 순번 `seq` 키가 있어야 하는데 없다고 적습니다(중계로 받아 오게). 크루 키 그룹 밖에서 멤버 관리자 기기가 된
     /// 기기는 사슬 끝 갱신을 그 전에 이미 '내 몫 없음'으로 넘겼을 수 있습니다.
     pub(crate) fn mark_stuck(&mut self, group: KeyGroupId, seq: u64) {
         self.groups.entry(group).or_default().stuck = Some(seq);
@@ -752,7 +752,7 @@ impl MemberState {
                 continue;
             };
             let last = merged.seq == kv.crew.seq && merged.root_commit == kv.crew.root_commit;
-            // 크루 키 그룹 밖에서 확정 기기가 된 기기도 사슬 끝 키를 가져야 합니다(멤버에게 중계받아 전체 재키를 냄).
+            // 크루 키 그룹 밖에서 멤버 관리자 기기가 된 기기도 사슬 끝 키를 가져야 합니다(멤버에게 중계받아 전체 재키를 냄).
             let committer = resolver
                 .state()
                 .is_some_and(|s| s.committer == me.device_id());
@@ -815,7 +815,7 @@ impl MemberState {
     }
 
     /// 마지막 조각 `last`로 끝난 크루 갱신의 조각을 합칩니다. 해소기가 받아들인 조각 목록(`accepted`, 그 순번의 이긴
-    /// 갱신)이 `last`로 끝나면 정확히 그 조각들을 합칩니다: 같은 자리에 다른 조각이 있어도(확정 기기가 두 판을 냄)
+    /// 갱신)이 `last`로 끝나면 정확히 그 조각들을 합칩니다: 같은 자리에 다른 조각이 있어도(멤버 관리자 기기가 두 판을 냄)
     /// 노드마다 도착 순서와 상관없이 같은 갱신을 얻습니다. 목록이 없으면(보관 폭 밖) 같은 자리에 다른 조각이 있을 때
     /// 합치지 않습니다.
     fn merge_crew(
@@ -1091,7 +1091,7 @@ fn keep_evidence(
         seq,
         event = %head.short(),
         reason = %e,
-        "키 갱신의 뿌리 약속이 맞지 않음: 확정 기기가 기기마다 다른 키를 줬을 수 있음"
+        "키 갱신의 뿌리 약속이 맞지 않음: 멤버 관리자 기기가 기기마다 다른 키를 줬을 수 있음"
     );
     put_evidence(node, space, group, seq, head, e.to_string());
 }
@@ -1109,7 +1109,7 @@ fn keep_equivocation(
         device = %eq.author.short(),
         first = %eq.heads[0].short(),
         second = %eq.heads[1].short(),
-        "확정 기기가 같은 순번에 다른 키 갱신 두 개를 냄"
+        "멤버 관리자 기기가 같은 순번에 다른 키 갱신 두 개를 냄"
     );
     put_evidence(
         node,
@@ -1148,7 +1148,7 @@ fn put_evidence(
 }
 
 /// 채널이 쓰는 키 그룹(`None`이면 크루 그룹): 보기 덮어쓰기가 없고 @everyone이 보는 채널은 크루 키로, 아니면 그
-/// 보기 규칙의 비공개 그룹으로(`SpaceState::channel_key_group`, 받는 쪽 검사·확정 기기와 같은 구조 규칙).
+/// 보기 규칙의 비공개 그룹으로(`SpaceState::channel_key_group`, 받는 쪽 검사·멤버 관리자 기기와 같은 구조 규칙).
 pub(crate) fn channel_group(
     _node: &Node,
     space: &SpaceId,

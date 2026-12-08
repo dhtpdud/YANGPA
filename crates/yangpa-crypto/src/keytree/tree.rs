@@ -1,4 +1,4 @@
-//! 확정 기기 쪽 트리 배치(칸 → 기기)와 노드 키 표.
+//! 멤버 관리자 기기 쪽 트리 배치(칸 → 기기)와 노드 키 표.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -9,7 +9,7 @@ use yangpa_core::keyupdate::NodeIdx;
 use super::Node;
 
 /// 깊이가 고정된 이진 트리. `levels[l][p]`가 노드 (l, p)의 키이고, 아래에 기기가 하나도 없으면 `None`입니다.
-/// (`Clone`은 확정 기기가 받아들여지기 전 상태를 남겨 둘 때 씁니다. 키는 `Secret32`라 복제본도 버릴 때 지워짐.)
+/// (`Clone`은 멤버 관리자 기기가 받아들여지기 전 상태를 남겨 둘 때 씁니다. 키는 `Secret32`라 복제본도 버릴 때 지워짐.)
 #[derive(Clone)]
 pub(crate) struct Tree {
     pub depth: u8,

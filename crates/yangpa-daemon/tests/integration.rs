@@ -657,7 +657,7 @@ async fn automation_kick_needs_human_then_member_leaves_call_and_volatile() {
 
 // ───────────── 3. 연결한 새 기기가 크루에 들어옴 ─────────────
 
-/// A1이 승인해 들인 A2는 A1을 통해 크루를 받아들이고, 커밋 확정 기기가 A2를 공간 그룹과 비공개 채널
+/// A1이 승인해 들인 A2는 A1을 통해 크루를 받아들이고, 멤버 관리자 기기가 A2를 공간 그룹과 비공개 채널
 /// 그룹에 넣어 A2가 B의 새 비공개 메시지를 읽고 답할 수 있습니다. 예전 프로필은 그대로입니다.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn linked_device_joins_crew_with_private_channel() {

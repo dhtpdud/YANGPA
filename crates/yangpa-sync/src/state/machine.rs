@@ -24,11 +24,11 @@ use yangpa_core::links::ContactInfo;
 use yangpa_core::model::{
     BanInfo, ChannelKind, ChannelSettings, ChannelTransport, ChatTtl, CrewAi, CrewAiProfile,
     CrewServers, EditRules, EmojiLimits, HistoryVisibility, InviteSeal, InviteState, MAX_AI_ID,
-    MAX_AI_MODEL, MAX_AI_NAME, MAX_AI_PROFILES, MAX_AI_ROLES, MAX_AI_URL, MAX_CREW_SERVER_LEN,
-    MAX_CREW_SERVERS, MAX_INVITE_SEAL, MAX_SUBSCRIBER_ROLES, MAX_VOLATILE_CAP, MIN_VOLATILE_CAP,
-    Member, Onboarding, OnboardingLangs, OverwriteTarget, PermissionOverwrite, Permissions, Role,
-    RoleDisplay, SharedMap, SpaceKind, SpaceSettings, SpaceState, SubscriberRole,
-    valid_attach_limit,
+    MAX_AI_MODEL, MAX_AI_NAME, MAX_AI_PROFILES, MAX_AI_ROLES, MAX_AI_URL, MAX_COMMITTER_OFFERS,
+    MAX_CREW_SERVER_LEN, MAX_CREW_SERVERS, MAX_INVITE_SEAL, MAX_SUBSCRIBER_ROLES, MAX_VOLATILE_CAP,
+    MIN_VOLATILE_CAP, Member, Onboarding, OnboardingLangs, OverwriteTarget, PermissionOverwrite,
+    Permissions, Role, RoleDisplay, SharedMap, SpaceKind, SpaceSettings, SpaceState,
+    SubscriberRole, valid_attach_limit,
 };
 
 pub(super) mod keys;
@@ -378,6 +378,7 @@ impl Machine {
                 subscriber_roles: Default::default(),
                 door: None,
                 invite_seals: Default::default(),
+                committer_offers: Default::default(),
             },
             deleted_channels: imbl::OrdSet::new(),
             deleted_roles: imbl::OrdSet::new(),
@@ -595,14 +596,19 @@ impl Machine {
             }
             EventBody::CrewDoorSet { prev, seed } => self.crew_door_set(&user, prev.as_ref(), seed),
             EventBody::InviteSeal { seal } => self.invite_seal(&user, seal),
+            EventBody::CommitterOffer { user: target, on } => {
+                self.committer_offer(&user, target, *on)
+            }
+            EventBody::CommitterAccept { accept } => self.committer_accept(&user, *accept),
         };
         self.settle(eff)
     }
 
-    /// 상태를 바꾼 적용 뒤의 정리(확정 기기 고치기, 떠난 멤버의 보관 허가 빼기, 표 보유 기기 자격).
+    /// 상태를 바꾼 적용 뒤의 정리(멤버 관리자 기기 고치기, 떠난 멤버의 보관 허가 빼기, 표 보유 기기 자격).
     fn settle(&mut self, eff: R) -> R {
         let eff = eff?;
         if eff.changed {
+            self.drop_member_offers();
             self.repair_committer();
             self.drop_member_archives();
             self.check_holders();
@@ -773,17 +779,15 @@ impl Machine {
         self.rank_changed(user);
     }
 
-    /// 확정 기기는 소유자나 ADMINISTRATOR 멤버의 활성 기기여야 합니다. 폐기·탈퇴·강등으로 자격을 잃으면
-    /// 결정론적으로 넘깁니다: 소유자의 가장 작은 활성 기기, 소유자에게 활성 기기가 없으면 ADMINISTRATOR 멤버의 활성
-    /// 기기 중 가장 작은 것. 둘 다 없으면 그대로 두고 소유자의 조치를 기다립니다.
+    /// 멤버 관리자 기기는 소유자나 ADMINISTRATOR 멤버, 또는 멤버 관리자 기기 제안을 수락한 멤버의 활성 기기여야 합니다
+    /// ([`SpaceState::key_trusted`]). 폐기·탈퇴·강등·제안 거두기로 자격을 잃으면 결정론적으로 넘깁니다: 소유자의 가장
+    /// 작은 활성 기기, 소유자에게 활성 기기가 없으면 ADMINISTRATOR 멤버의 활성 기기 중 가장 작은 것. 둘 다 없으면
+    /// 그대로 두고 소유자의 조치를 기다립니다.
     fn repair_committer(&mut self) {
-        let valid = self.device_owner.get(&self.st.committer).is_some_and(|u| {
-            *u == self.st.owner
-                || self
-                    .st
-                    .base_permissions(u)
-                    .contains(Permissions::ADMINISTRATOR)
-        });
+        let valid = self
+            .device_owner
+            .get(&self.st.committer)
+            .is_some_and(|u| self.st.key_trusted(u));
         if valid {
             return;
         }
@@ -1885,7 +1889,7 @@ impl Machine {
             return Err(AuthError::Invalid("본인만 탈퇴할 수 있음"));
         }
         if *user == self.st.owner {
-            // 1:1 공간에서 나가기(친구 삭제)는 소유자도 할 수 있고, 남은 사람이 소유자가 됩니다(확정 기기도
+            // 1:1 공간에서 나가기(친구 삭제)는 소유자도 할 수 있고, 남은 사람이 소유자가 됩니다(멤버 관리자 기기도
             // `repair_committer`가 넘김). 크루 소유자는 먼저 소유권을 넘겨야 합니다.
             let other = (self.st.kind == SpaceKind::Space)
                 .then(|| self.st.members.keys().find(|u| *u != user).copied())
@@ -2168,8 +2172,10 @@ impl Machine {
         }
         self.st.owner = *new_owner;
         self.owner_certs.push(cert.clone());
-        // 위임은 그 소유자의 것이라 소유자가 바뀌면 사라집니다.
+        // 위임은 그 소유자의 것이라 소유자가 바뀌면 사라집니다. 멤버 관리자 기기 제안도 옛 소유자가 믿고 맡긴 것이라
+        // 함께 거둡니다(새 소유자가 다시 제안).
         self.delegation = None;
+        self.st.committer_offers.clear();
         self.rank_changed(user);
         self.rank_changed(new_owner);
         Ok(Effect::changed())
@@ -2183,16 +2189,68 @@ impl Machine {
             .device_owner
             .get(device)
             .ok_or(AuthError::InvalidCommitter)?;
-        if *holder != self.st.owner
-            && !self
-                .st
-                .base_permissions(holder)
-                .contains(Permissions::ADMINISTRATOR)
-        {
+        if !self.st.key_trusted(holder) {
             return Err(AuthError::InvalidCommitter);
         }
         self.st.committer = *device;
         Ok(Effect::changed())
+    }
+
+    /// 멤버 관리자 기기 제안(크루, 소유자만). 수락한 멤버는 그룹 키를 모두 받으므로 누구에게 맡길지는 소유자만 정합니다.
+    /// 거두면 기다리는 제안도 이미 한 수락도 사라지고, 그 멤버의 기기가 멤버 관리자 기기·표 보유 기기였으면 뒤처리가
+    /// ([`Self::settle`]) 멤버 관리자 기기를 넘기고 전체 재키를 요구합니다.
+    fn committer_offer(&mut self, user: &UserId, target: &UserId, on: bool) -> R {
+        self.need_kind(SpaceKind::Crew)?;
+        if *user != self.st.owner {
+            return Err(AuthError::NotOwner);
+        }
+        if !on {
+            return match self.st.committer_offers.remove(target) {
+                Some(_) => Ok(Effect::changed()),
+                None => Err(AuthError::Invalid("거둘 멤버 관리자 기기 제안이 없음")),
+            };
+        }
+        if !self.st.is_member(target) {
+            return Err(AuthError::UnknownMember);
+        }
+        if self.st.key_trusted(target) || self.st.committer_offers.contains_key(target) {
+            return Err(AuthError::Invalid(
+                "이미 멤버 관리자 기기를 맡을 수 있거나 제안받은 멤버",
+            ));
+        }
+        if self.st.committer_offers.len() >= MAX_COMMITTER_OFFERS {
+            return Err(AuthError::Limit("멤버 관리자 기기 제안 수"));
+        }
+        self.st.committer_offers.insert(*target, false);
+        Ok(Effect::changed())
+    }
+
+    /// 작성자가 받은 멤버 관리자 기기 제안에 답합니다: 수락하면 작성자의 활성 기기가 멤버 관리자 기기 후보가 되고, 거절하면
+    /// 제안(이미 한 수락 포함)이 사라집니다.
+    fn committer_accept(&mut self, user: &UserId, accept: bool) -> R {
+        let Some(accepted) = self.st.committer_offers.get(user).copied() else {
+            return Err(AuthError::Invalid("받은 멤버 관리자 기기 제안이 없음"));
+        };
+        if accept {
+            if accepted {
+                return Err(AuthError::Invalid("이미 수락한 멤버 관리자 기기 제안"));
+            }
+            self.st.committer_offers.insert(*user, true);
+        } else {
+            self.st.committer_offers.remove(user);
+        }
+        Ok(Effect::changed())
+    }
+
+    /// 떠난 멤버의 멤버 관리자 기기 제안을 뺍니다.
+    fn drop_member_offers(&mut self) {
+        if self.st.committer_offers.is_empty() {
+            return;
+        }
+        let members = &self.st.members;
+        self.st
+            .committer_offers
+            .retain(|u, _| members.contains_key(u));
     }
 
     /// 멤버의 새 기기 목록. 대상은 목록의 사용자이고, 그 사용자의 기기뿐 아니라 다른 멤버도 전할 수 있습니다(신원 키
@@ -2485,6 +2543,7 @@ pub(super) mod synthetic {
                 subscriber_roles: Default::default(),
                 door: None,
                 invite_seals: Default::default(),
+                committer_offers: Default::default(),
             },
             deleted_channels: imbl::OrdSet::new(),
             deleted_roles: imbl::OrdSet::new(),

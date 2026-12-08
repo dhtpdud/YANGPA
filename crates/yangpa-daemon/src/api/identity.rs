@@ -64,7 +64,7 @@ pub(crate) async fn device_rename(
     Ok(super::empty())
 }
 
-/// 기기 폐기: 새 서명 목록을 모든 공간에 넣고(확정 기기가 키 그룹에서 빼고 곧바로 회전), 그 기기의 인증을
+/// 기기 폐기: 새 서명 목록을 모든 공간에 넣고(멤버 관리자 기기가 키 그룹에서 빼고 곧바로 회전), 그 기기의 인증을
 /// 끊고 다시 받지 않습니다(`identity::revoke_device`).
 pub(crate) async fn device_revoke(
     node: &Arc<Node>,

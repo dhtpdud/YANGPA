@@ -1,4 +1,4 @@
-//! 키 그룹(`KeyUpdate`) 통합 시험(키 갱신 3부). 데몬의 실제 경로(확정 기기 바퀴, 멤버 적용, 중계, 보내는 쪽 규칙,
+//! 키 그룹(`KeyUpdate`) 통합 시험(키 갱신 3부). 데몬의 실제 경로(멤버 관리자 기기 바퀴, 멤버 적용, 중계, 보내는 쪽 규칙,
 //! 표 넘기기)로 protocol.md "키 그룹"·"기록 키"의 약속을 확인합니다.
 //!
 //! 1. 새 멤버는 회전 전 공개 기록의 뿌리를 멤버에게 물어(`GetChannelRoots`) 읽음. 처음 묻기가 막혔으면 다음
@@ -8,21 +8,21 @@
 //! 4. 기록 공개를 끄면 그 그룹의 R을 새로 해(`RRefresh`), 그 뒤 들어온 사람이 공개 시절 뿌리를 파생하지 못함.
 //! 5. 중계받은 뿌리는 키에서 계산한 ID가 물은 ID일 때만 씀(틀린 키·다른 ID·다른 채널은 버림).
 //! 6. 보내는 쪽은 제거를 반영한 회전을 기다리고(`rotation_wait`), 엄격한 키 회전이면 끝없이 기다림.
-//! 7. 확정 기기를 넘기면 표가 함께 가고(전체 재키 없음), 옛 확정 기기는 표를 버림.
-//! 8. 관리자에서 내려온 옛 확정 기기(표 보유 기기)는 크루 전체 재키로 끊김: 그 기기가 남긴 표의 키는 지금 키가 아님.
+//! 7. 멤버 관리자 기기를 넘기면 표가 함께 가고(전체 재키 없음), 옛 멤버 관리자 기기는 표를 버림.
+//! 8. 관리자에서 내려온 옛 멤버 관리자 기기(표 보유 기기)는 크루 전체 재키로 끊김: 그 기기가 남긴 표의 키는 지금 키가 아님.
 //! 9. 기기 256대를 넘는 크루(트리 인코딩): 지어낸 멤버로 크기를 채워 가입·회전·새 실제 멤버를 확인.
 //! 10. 가입 묶음보다 오래된 상태 키는 가입자가 멤버에게 물어(`GetStateKeys`) 상태를 끝까지 세움(묶음 크기는 크루 나이와
 //!     상관없음). 멤버가 아니면 받지 못함.
 //! 11. 보기 규칙이 있는 채널은 처음부터 비공개 그룹. 크루 채널의 기록 공개 끄기와 같은 바퀴의 가입: 가입 전진보다 크루 R
 //!     새로 하기가 먼저(`crew_flip_with_a_join_in_the_same_round_refreshes_crew_r_first`).
 //! 12. 기록 공개 끄기와 같은 바퀴의 가입: 그룹 R을 먼저 새로 하고 가입은 다음 바퀴.
-//! 13. 자격을 잃은 옛 확정 기기의 표는 받지 않음(전체 재키로 이어받음).
-//! 14. 다시 띄운 확정 기기는 사슬에 있는 저장 칸을 골라 이어 감(내기 전에 써 둔 칸은 고르지 않음).
+//! 13. 자격을 잃은 옛 멤버 관리자 기기의 표는 받지 않음(전체 재키로 이어받음).
+//! 14. 다시 띄운 멤버 관리자 기기는 사슬에 있는 저장 칸을 골라 이어 감(내기 전에 써 둔 칸은 고르지 않음).
 //!     표가 사슬 끝보다 앞서면(낸 크루 갱신이 늦음) 사슬 끝 칸에서 다시 냄(전체 재키 없음).
 //! 15. 전체 재키 몫은 `GetKeyShard`로 기기 몫만, 멤버에게만, 예산 안에서.
 //! 16. 역할을 잃은 멤버는 Rotate 전이라도 그룹의 지금 T·R을 중계받지 못함(`GetGroupKeys`는 지금 자격을 봄).
 //!
-//! 확정 기기를 잃고 표 없이 전체 재키로 이어받는 경우는 robustness.rs 5번이 봅니다.
+//! 멤버 관리자 기기를 잃고 표 없이 전체 재키로 이어받는 경우는 robustness.rs 5번이 봅니다.
 
 use crate::common;
 
@@ -310,7 +310,7 @@ async fn newcomer_reads_public_history_through_channel_roots() {
 }
 
 /// 처음 물을 때 답을 받지 못한 뿌리(재시작 직후 다시 넣을 때는 연결된 멤버가 없음)는 다음 따라잡기에서 다시 묻습니다.
-/// 예전에는 놓친 뿌리를 다시 묻는 길이 없어, 확정 기기가 꺼져 그룹에 들지 못한 새 멤버가 다른 멤버 기기가 켜져 있어도
+/// 예전에는 놓친 뿌리를 다시 묻는 길이 없어, 멤버 관리자 기기가 꺼져 그룹에 들지 못한 새 멤버가 다른 멤버 기기가 켜져 있어도
 /// 그 채널의 지난 글을 영영 열지 못했습니다.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn missed_root_is_asked_again_on_catch_up() {
@@ -502,7 +502,7 @@ async fn private_channel_joiner_cannot_read_pre_join_history() {
 
 // ───────────── 4. 기록 공개 → 비공개 ─────────────
 
-/// 크루 키를 쓰는 기록 공개 채널의 기록 공개를 끄면 확정 기기가 크루 그룹의 R만 새로 합니다(`r_refresh`, T는 그대로).
+/// 크루 키를 쓰는 기록 공개 채널의 기록 공개를 끄면 멤버 관리자 기기가 크루 그룹의 R만 새로 합니다(`r_refresh`, T는 그대로).
 /// 그 뒤 들어온 D는 새 R만 받아 공개 시절 뿌리를 파생하지 못하고, 중계도 `HistoryPrivate`로 거절됩니다. 이 회전이 없으면
 /// 가입은 R을 그대로 두므로 D가 끈 뒤에도 지난 기록을 읽게 됩니다.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -622,7 +622,7 @@ async fn relayed_root_with_wrong_key_is_rejected_by_id() {
 
 // ───────────── 6. 보내는 쪽 규칙 ─────────────
 
-/// 확정 기기(A)가 회전을 미루는 동안 C를 추방하면, B는 보내기 전에 `rotation_wait`(시험 2초)만큼 회전을 기다렸다가 옛
+/// 멤버 관리자 기기(A)가 회전을 미루는 동안 C를 추방하면, B는 보내기 전에 `rotation_wait`(시험 2초)만큼 회전을 기다렸다가 옛
 /// 키로 보내고 `key_rotation_pending`을 켭니다(그 메시지는 나간 C도 읽을 수 있음: 문서의 남는 위험). 엄격한 키 회전을
 /// 켜면 회전이 올 때까지 보내지 않고, 회전 뒤 새 키로 보내 C가 읽지 못합니다.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -704,9 +704,9 @@ async fn sender_waits_for_pending_rotation_and_strict_mode_blocks() {
     .await;
 }
 
-// ───────────── 7. 확정 기기 넘기기 ─────────────
+// ───────────── 7. 멤버 관리자 기기 넘기기 ─────────────
 
-/// 소유자가 관리자 B의 기기를 확정 기기로 정하면 A가 표를 B에게 넘기고(전체 재키 없이 이어 감) 표를 버립니다. B는
+/// 소유자가 관리자 B의 기기를 멤버 관리자 기기로 정하면 A가 표를 B에게 넘기고(전체 재키 없이 이어 감) 표를 버립니다. B는
 /// 넘겨받은 표로 새 멤버 C를 넣고(가입 전진), 모두 계속 주고받습니다.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn committer_handover_keeps_the_table_without_full_rekey() {
@@ -739,7 +739,7 @@ async fn committer_handover_keeps_the_table_without_full_rekey() {
     })
     .await;
 
-    // 새 확정 기기 B가 C를 넣습니다(넘겨받은 표로 이어서: 전체 재키 없음).
+    // 새 멤버 관리자 기기 B가 C를 넣습니다(넘겨받은 표로 이어서: 전체 재키 없음).
     join(&b, &c, space).await;
     meet(&a, &c, space).await;
     wait_same_crew_key(&[&a, &b, &c], space).await;
@@ -757,14 +757,14 @@ async fn committer_handover_keeps_the_table_without_full_rekey() {
     );
     let tip = testkit::crew_tip(&b.node, &space).expect("크루 사슬");
     assert!(tip.holders.contains(&dev(&a)), "넘긴 A는 보유 기기로 남음");
-    send_when_ready(&c, space, ch, "새 확정 기기 아래").await;
-    sees_text(&a, space, ch, "새 확정 기기 아래").await;
-    sees_text(&b, space, ch, "새 확정 기기 아래").await;
+    send_when_ready(&c, space, ch, "새 멤버 관리자 기기 아래").await;
+    sees_text(&a, space, ch, "새 멤버 관리자 기기 아래").await;
+    sees_text(&b, space, ch, "새 멤버 관리자 기기 아래").await;
 }
 
-// ───────────── 8. 내려온 옛 확정 기기 ─────────────
+// ───────────── 8. 내려온 옛 멤버 관리자 기기 ─────────────
 
-/// 관리자 B가 확정 기기였다가 소유자에게 확정 기기를 돌려준 뒤 관리자에서 내려오면, B는 표 보유 기기 자격을 잃어
+/// 관리자 B가 멤버 관리자 기기였다가 소유자에게 멤버 관리자 기기를 돌려준 뒤 관리자에서 내려오면, B는 표 보유 기기 자격을 잃어
 /// 다음 크루 갱신이 전체 재키여야 합니다(`rekey_required`). 재키 뒤 보유 기기에서 B가 빠지고, B가 몰래 남겨 둔 표의 크루·
 /// 비공개 그룹 키는 지금 키가 아니며, B(멤버로는 남음)는 볼 수 없게 된 비공개 채널의 새 메시지를 읽지 못합니다. D는
 /// 비밀방을 못 보는 멤버라 비밀방이 크루와 다른 그룹을 씁니다(모두가 보면 크루 키를 씀).
@@ -795,7 +795,7 @@ async fn demoted_ex_committer_is_cut_off_by_full_rekey() {
     })
     .await;
 
-    // B가 확정 기기가 되어 표를 받고, 다시 A에게 돌려줍니다.
+    // B가 멤버 관리자 기기가 되어 표를 받고, 다시 A에게 돌려줍니다.
     a.ok::<m::CrewSetCommitter>(CommitterSetParams { space, device: db })
         .await;
     // 넘기기는 크루 하나 + 그룹마다 하나라, 크루가 먼저 닿은 뒤 비밀방 그룹이 따로 옵니다.
@@ -868,7 +868,7 @@ async fn demoted_ex_committer_is_cut_off_by_full_rekey() {
 
 // ───────────── 9. 256대를 넘는 크루(트리) ─────────────
 
-/// 지어낸 사용자 5명(사용자마다 기기 52대)을 넣어 크루가 직접 인코딩 상한(256대)을 넘게 하면 확정 기기가 트리로
+/// 지어낸 사용자 5명(사용자마다 기기 52대)을 넣어 크루가 직접 인코딩 상한(256대)을 넘게 하면 멤버 관리자 기기가 트리로
 /// 다시 세우고(기기 몫은 페이로드 밖: 받은편지함·조각 블롭), 실제 멤버 B가 트리에서 자기 몫을 받아 계속 주고받습니다.
 /// 지어낸 사용자 하나를 추방하면 트리 회전, 실제 새 멤버 C는 트리 가입으로 들어옵니다.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -996,7 +996,7 @@ async fn joiner_fetches_older_state_keys_from_members() {
 
 // ───────────── 11. 부모 상한을 넘는 동시 가입 ─────────────
 
-/// 서로 모르는 가입 40개(공간 스트림 머리 40개, 부모 상한 16개)가 한꺼번에 오면 확정 기기는 갱신 머리에서 닿는 가입만
+/// 서로 모르는 가입 40개(공간 스트림 머리 40개, 부모 상한 16개)가 한꺼번에 오면 멤버 관리자 기기는 갱신 머리에서 닿는 가입만
 /// 넣고 나머지를 다음 바퀴에 넣어, 모두 크루 키 그룹에 듭니다(예전에는 갱신마다 "가입 기기를 넣은 이벤트가 갱신의
 /// 조상이 아님"으로 거부되어 크루 키가 멈췄음). 실제 멤버 B는 같은 크루 키를 얻습니다.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1032,7 +1032,7 @@ async fn concurrent_joins_beyond_parent_limit_all_get_the_crew_key() {
 
 /// 보기 규칙이 있는 채널은 지금 모든 멤버가 보더라도 처음부터 자기 비공개 키 그룹을 씁니다(상태만 보는 구조 규칙,
 /// `SpaceState::channel_key_group`). 그래서 그 채널을 볼 수 없는 D가 들어와도 채널이 크루를 떠나는 일이 없고, D가 받는
-/// 크루 R로는 가입 전 모드방 뿌리를 파생할 수 없습니다. 예전(모두가 보는 동안 크루 키) 규칙에서는 확정 기기가 D의 가입
+/// 크루 R로는 가입 전 모드방 뿌리를 파생할 수 없습니다. 예전(모두가 보는 동안 크루 키) 규칙에서는 멤버 관리자 기기가 D의 가입
 /// 전진보다 크루 R을 먼저 새로 해야 했습니다.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn restricted_channel_viewed_by_all_keeps_its_private_group() {
@@ -1068,7 +1068,7 @@ async fn restricted_channel_viewed_by_all_keeps_its_private_group() {
     );
 }
 
-/// 크루 채널의 기록 공개를 끄는 것과 가입이 한 바퀴에 오면, 확정 기기는 가입 전진보다 크루 R을 먼저 새로 합니다
+/// 크루 채널의 기록 공개를 끄는 것과 가입이 한 바퀴에 오면, 멤버 관리자 기기는 가입 전진보다 크루 R을 먼저 새로 합니다
 /// (`pending_refresh`). 순서가 뒤바뀌면 같은 바퀴에 든 D가 공개 시절 크루 뿌리를 파생합니다.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn crew_flip_with_a_join_in_the_same_round_refreshes_crew_r_first() {
@@ -1109,7 +1109,7 @@ async fn crew_flip_with_a_join_in_the_same_round_refreshes_crew_r_first() {
 
 // ───────────── 12. 기록 공개 끄기와 같은 바퀴의 가입 ─────────────
 
-/// 기록 공개를 끄는 것과 그 그룹의 가입이 한 바퀴에 오면, 확정 기기는 먼저 그룹 R을 새로 하고 가입은 다음 바퀴에
+/// 기록 공개를 끄는 것과 그 그룹의 가입이 한 바퀴에 오면, 멤버 관리자 기기는 먼저 그룹 R을 새로 하고 가입은 다음 바퀴에
 /// 넣습니다. 가입 전진이 R 새로 하기를 삼키면(예전) C와 그 뒤 들어온 D가 공개 시절 뿌리를 파생했습니다.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn private_flip_with_a_join_in_the_same_round_still_refreshes_r() {
@@ -1178,7 +1178,7 @@ async fn private_flip_with_a_join_in_the_same_round_still_refreshes_r() {
 
 // ───────────── 13. 자격을 잃은 기기의 표 넘기기 ─────────────
 
-/// 관리자에서 내려와 표 보유 자격을 잃은 옛 확정 기기 B가 표를 넘겨도 새 확정 기기 A는 받지 않습니다(넘기는 기기가
+/// 관리자에서 내려와 표 보유 자격을 잃은 옛 멤버 관리자 기기 B가 표를 넘겨도 새 멤버 관리자 기기 A는 받지 않습니다(넘기는 기기가
 /// 지금 소유자·관리자의 기기이자 보유 기기여야 하고, 크루 전체 재키가 요구된 동안은 누구의 표도 받지 않음). A는 표
 /// 없이 전체 재키로 이어받습니다.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1212,10 +1212,10 @@ async fn handover_from_a_demoted_holder_is_refused() {
         .count();
     let seq0 = testkit::crew_tip(&a.node, &space).expect("크루 사슬").seq;
 
-    // A의 바퀴를 멈춘 채 B를 관리자에서 내립니다(소유자 A가 확정 기기가 됨). B는 아직 표를 가지고 넘기려 합니다.
+    // A의 바퀴를 멈춘 채 B를 관리자에서 내립니다(소유자 A가 멤버 관리자 기기가 됨). B는 아직 표를 가지고 넘기려 합니다.
     testkit::hold_commits(&a.node, true);
     set_roles(&a, space, b.user(), Vec::new()).await;
-    eventually("A가 확정 기기", || async {
+    eventually("A가 멤버 관리자 기기", || async {
         (testkit::committer_of(&a.node, &space) == Some(da)
             && testkit::committer_of(&b.node, &space) == Some(da))
         .then_some(())
@@ -1247,10 +1247,10 @@ async fn handover_from_a_demoted_holder_is_refused() {
     assert!(rekeys > rekeys_before);
 }
 
-// ───────────── 14. 다시 띄운 확정 기기와 저장 칸 ─────────────
+// ───────────── 14. 다시 띄운 멤버 관리자 기기와 저장 칸 ─────────────
 
 /// 표는 그룹마다 저장 칸 두 개에 둡니다(크루 잎은 leaf_master에서 다시 만들어 빼고 저장). 갱신은 내기 전에 다음 상태를
-/// 다른 칸에 써 두므로, 내기 직전에 멈춘 확정 기기를 다시 띄우면 사슬에 있는 칸(앞 상태)을 골라 그대로 이어 갑니다(전체
+/// 다른 칸에 써 두므로, 내기 직전에 멈춘 멤버 관리자 기기를 다시 띄우면 사슬에 있는 칸(앞 상태)을 골라 그대로 이어 갑니다(전체
 /// 재키 없음). 예전에는 표 하나를 덮어써 사슬과 어긋난 표를 읽고 전체 재키했습니다.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn restarted_committer_resumes_from_the_slot_on_the_chain() {
@@ -1306,7 +1306,7 @@ async fn restarted_committer_resumes_from_the_slot_on_the_chain() {
     assert_eq!(digests[&crew_g].0, tip.seq, "사슬에 없는 써 둔 칸을 고름");
     assert!(digests.contains_key(&secret_g), "비밀방 그룹도 이어 감");
 
-    // 다시 띄운 확정 기기가 C를 가입 전진으로 넣고(전체 재키 없음), 비밀방도 그대로 씁니다.
+    // 다시 띄운 멤버 관리자 기기가 C를 가입 전진으로 넣고(전체 재키 없음), 비밀방도 그대로 씁니다.
     join(&a, &c, space).await;
     meet(&a, &b, space).await;
     wait_same_crew_key(&[&a, &b, &c], space).await;
@@ -1324,7 +1324,7 @@ async fn restarted_committer_resumes_from_the_slot_on_the_chain() {
     sees_text(&b, space, secret, "다시 띄운 뒤 비밀").await;
 }
 
-/// 확정 기기가 낸 크루 갱신이 사슬에 들지 못하면(체크포인트 경계 아래로 늦음, 경쟁에서 짐) 메모리 표가 사슬 끝보다
+/// 멤버 관리자 기기가 낸 크루 갱신이 사슬에 들지 못하면(체크포인트 경계 아래로 늦음, 경쟁에서 짐) 메모리 표가 사슬 끝보다
 /// 앞섭니다. 다음 바퀴는 저장 칸에서 사슬 끝과 맞는 앞 상태를 다시 읽어 그 위에서 이어 내고(전체 재키 없음), 표의 크루
 /// 순번은 사슬 끝과 같아집니다.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1446,7 +1446,7 @@ async fn full_rekey_share_is_fetched_per_device_within_a_budget() {
 
 // ───────────── 16. 역할을 잃은 멤버의 그룹 키 묻기 ─────────────
 
-/// 역할을 잃어 비공개 채널을 볼 수 없게 된 B는, 확정 기기의 Rotate가 아직 오지 않아 그룹 사슬 끝에 남아 있어도 다른
+/// 역할을 잃어 비공개 채널을 볼 수 없게 된 B는, 멤버 관리자 기기의 Rotate가 아직 오지 않아 그룹 사슬 끝에 남아 있어도 다른
 /// 멤버에게 그 그룹의 지금 T·R을 받지 못합니다(`GetGroupKeys`는 지금 볼 자격을 봄).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn group_keys_are_not_relayed_after_losing_the_role() {

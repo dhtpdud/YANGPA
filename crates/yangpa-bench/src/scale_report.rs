@@ -57,7 +57,7 @@ pub struct ScaleArgs {
     /// `--keytree-real`의 밴 물결 기기 수(사용자 단위로 채움, 기기 수의 1/5까지).
     #[arg(long, default_value_t = 1_500)]
     keytree_ban: usize,
-    /// 데몬 노드를 띄워 키 그룹을 잴 크루 기기 수(쉼표로 여럿). 지어낸 멤버로 채우고 확정 기기·실제 멤버·실제 가입자는
+    /// 데몬 노드를 띄워 키 그룹을 잴 크루 기기 수(쉼표로 여럿). 지어낸 멤버로 채우고 멤버 관리자 기기·실제 멤버·실제 가입자는
     /// 로컬 TCP로 잇습니다.
     #[arg(long, value_delimiter = ',')]
     keytree_daemon: Vec<usize>,
@@ -531,7 +531,7 @@ fn keytree_real_table(args: &ScaleArgs, model: &CostModel) -> Result<Vec<RealRun
         );
         println!();
         println!(
-            "| 작업 | 실제 | 모형 | 차이 | 목표 | 판정 | 확정 기기 CPU 실제 / 모형 | 멤버 적용 | 비고 |"
+            "| 작업 | 실제 | 모형 | 차이 | 목표 | 판정 | 멤버 관리자 기기 CPU 실제 / 모형 | 멤버 적용 | 비고 |"
         );
         println!("| --- | ---: | ---: | ---: | ---: | --- | ---: | ---: | --- |");
         let secs = |v: Option<f64>| v.map_or_else(|| "-".into(), dur);
@@ -586,7 +586,7 @@ fn keytree_daemon_table(args: &ScaleArgs) -> Result<Vec<DaemonRun>> {
             dur(started.elapsed().as_secs_f64())
         );
         println!();
-        println!("| 작업 | 바이트 | 목표 | 판정 | 확정 기기 벽시계 | 비고 |");
+        println!("| 작업 | 바이트 | 목표 | 판정 | 멤버 관리자 기기 벽시계 | 비고 |");
         println!("| --- | ---: | ---: | --- | ---: | --- |");
         for row in &r.rows {
             println!(
@@ -684,7 +684,7 @@ fn print_key_run(r: &KeyRun, kind: SchemeKind) {
         println!("- {e}");
     }
     println!(
-        "확정 기기 CPU(기록 전체, 처음 구성 제외): X-Wing {}회, 서명 {}회 → 명령 {:.2}G, 약 {:.1}초 (가장 무거운 작업 {:.2}초)",
+        "멤버 관리자 기기 CPU(기록 전체, 처음 구성 제외): X-Wing {}회, 서명 {}회 → 명령 {:.2}G, 약 {:.1}초 (가장 무거운 작업 {:.2}초)",
         r.cpu.xwing,
         r.cpu.signatures,
         r.cpu.instructions as f64 / 1e9,

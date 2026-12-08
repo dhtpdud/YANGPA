@@ -45,7 +45,7 @@ use crate::{checkpoint, crews, keygroup, locator, peers, policy};
 
 /// 부모 따라가기 최대 단계(넘으면 지문 비교로).
 const CHASE_ROUNDS: usize = 8;
-/// 확정 기기와 따라잡을 때 전달자로서 받은편지함을 당겨 올 사용자: 이만큼 지난 가입·기기 목록 갱신까지, 최근 것부터
+/// 멤버 관리자 기기와 따라잡을 때 전달자로서 받은편지함을 당겨 올 사용자: 이만큼 지난 가입·기기 목록 갱신까지, 최근 것부터
 /// 이만큼. 가입자·연결한 기기는 처음 며칠 안에 그 묶음을 받아 가므로 오래된 것까지 매번 맞추지 않습니다.
 const RELAY_PULL_WINDOW_MS: u64 = 24 * 60 * 60 * 1000;
 const RELAY_PULL_USERS: usize = 4;
@@ -435,10 +435,17 @@ pub(crate) fn deliver_scoped(node: &Arc<Node>, space: SpaceId, events: Vec<Signe
                 };
                 let index = node.sync.index.get(&space, &state);
                 let view = channel_view(&index, &c);
+                // 제안을 수락해 그룹 키를 모두 맡은 멤버의 기기는 볼 수 없는 채널의 그룹에도 들어 있어, 색인(볼 수 있는
+                // 기기)에 없어도 직접 보냅니다.
+                let trusted: Vec<(UserId, DeviceId)> = state.committer_accepted_devices().collect();
                 if !view.everyone
                     && view.viewer_devices > node.cfg.group_topic_min
                     && crate::topics::subscribed(node, &space, &g)
                 {
+                    let trusted: Vec<_> = trusted.into_iter().filter(|(_, d)| *d != me).collect();
+                    if !trusted.is_empty() {
+                        push_to(node, space, trusted, evs.clone());
+                    }
                     let to = GroupSend {
                         topic: GossipTopic::Group(space, g),
                         state: state.clone(),
@@ -452,7 +459,7 @@ pub(crate) fn deliver_scoped(node: &Arc<Node>, space: SpaceId, events: Vec<Signe
                 }
                 let salt = evs[0].id();
                 let connected = node.peers.authed_peers();
-                if view.everyone && view.few.is_none() {
+                let mut t = if view.everyone && view.few.is_none() {
                     // 모두 볼 수 있는데 많으면 목록·비트가 없으므로 활성 기기 전체에서 고릅니다.
                     let live = connected_targets(&state, me, &connected, &salt, |_| true);
                     pick_targets(
@@ -474,7 +481,9 @@ pub(crate) fn deliver_scoped(node: &Arc<Node>, space: SpaceId, events: Vec<Signe
                         &salt,
                         || index.devices(),
                     )
-                }
+                };
+                t.extend(trusted);
+                t
             }
             StreamId::Space | StreamId::Channel(_) => continue,
         };
@@ -1172,7 +1181,7 @@ async fn catch_up(node: &Arc<Node>, space: SpaceId, peer: PeerId, pull: Pull) ->
         debug!(error = %e, "받은편지함 따라잡기 실패");
     }
     let state = node.space_state(&space);
-    // 상대가 확정 기기이면 내가 전달자인 최근 가입자·연결한 기기의 받은편지함도 당겨 옵니다(확정 기기가 보낼 때 내가 꺼져
+    // 상대가 멤버 관리자 기기이면 내가 전달자인 최근 가입자·연결한 기기의 받은편지함도 당겨 옵니다(멤버 관리자 기기가 보낼 때 내가 꺼져
     // 있었으면 가입자는 그 묶음을 받을 길이 없음: 처음에는 나만 믿음).
     if let (Some(st), Ok(me), Some((_, device))) =
         (&state, node.me(), node.peers.identity_of(&peer))
@@ -1267,7 +1276,7 @@ fn retry_refused(node: &Arc<Node>, space: SpaceId, peer: PeerId, refused: bool) 
     });
 }
 
-/// 따라잡을 키 그룹: 내가 볼 수 있는 채널 가운데 모두가 볼 수 있지는 않은 채널의 그룹(모두가 보는 채널의 키는 크루
+/// 따라잡을 키 그룹: 내가 키를 받는 채널 가운데 모두가 볼 수 있지는 않은 채널의 그룹(모두가 보는 채널의 키는 크루
 /// 그룹으로 충분하고 그 갱신은 공간 스트림이라 키 그룹 스트림을 쓸 일이 없음).
 fn my_key_groups(
     node: &Node,
@@ -1283,13 +1292,8 @@ fn my_key_groups(
     let mut out: Vec<_> = state
         .channels
         .iter()
-        .filter(|(c, ch)| {
-            !ch.is_volatile()
-                && !state.is_p2p(c)
-                && state
-                    .channel_permissions(&me, c)
-                    .contains(Permissions::VIEW_CHANNEL)
-        })
+        // 제안을 수락해 그룹 키를 모두 맡았으면 볼 수 없는 채널의 그룹도 따라잡습니다(`holds_channel_keys`).
+        .filter(|(c, ch)| !ch.is_volatile() && !state.is_p2p(c) && state.holds_channel_keys(&me, c))
         .filter_map(|(_, ch)| state.channel_key_group(space, ch))
         .collect();
     out.sort_unstable();

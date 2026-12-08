@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// 사이드바 커밋 대기 표시: 이 기기가 확정 기기면 진행 중으로, 아니면 확정 기기를 기다리는 것으로 보입니다. 옛 키로
+// 사이드바 커밋 대기 표시: 이 기기가 멤버 관리자 기기면 진행 중으로, 아니면 멤버 관리자 기기를 기다리는 것으로 보입니다. 옛 키로
 // 보낸 글이 있으면(키 회전 대기) 그 경고가 먼저 보입니다.
 // 채널 줄: P2P 전용 채널은 이름 앞에 ‘P2P 전용 채널’ 표시를 붙입니다. 익명 채널은 ‘익명 채널’ 표시를 붙이고,
 // 음성 참가자를 '익명 N'으로(참가자 목록이 없으면 수만큼 '익명') 보입니다.
@@ -24,17 +24,17 @@ describe('커밋 대기 표시', () => {
     expect(el.textContent).toBe('');
   });
 
-  it('이 기기가 확정 기기면 진행 중으로 보인다', async () => {
+  it('이 기기가 멤버 관리자 기기면 진행 중으로 보인다', async () => {
     useStore.setState({ myDevice: 'd1' });
     const { el } = await render(<CommitNote space={view(true, 'd1')} />);
     expect(el.textContent).toContain('키 그룹에 반영하는 중');
-    expect(el.querySelector('.sb-note')?.getAttribute('title')).toContain('확정 기기');
+    expect(el.querySelector('.sb-note')?.getAttribute('title')).toContain('멤버 관리자 기기');
   });
 
-  it('다른 기기가 확정 기기면 기다린다고만 보이고 돌아가는 표시가 없다', async () => {
+  it('다른 기기가 멤버 관리자 기기면 기다린다고만 보이고 돌아가는 표시가 없다', async () => {
     useStore.setState({ myDevice: 'd1' });
     const { el } = await render(<CommitNote space={view(true, 'd2')} />);
-    expect(el.textContent).toContain('확정 기기가 접속하면');
+    expect(el.textContent).toContain('멤버 관리자 기기가 접속하면');
     expect(el.querySelector('.sb-note')?.children.length).toBe(0);
   });
 

@@ -456,11 +456,11 @@ async fn new_member_reads_public_history_from_archive() {
             .then_some(())
     })
     .await;
-    // 가입자 받은편지함의 키 묶음은 명단이 가입자를 싣기 전에 와도 보관합니다(확정 기기가 한 번만 밀어 줌).
+    // 가입자 받은편지함의 키 묶음은 명단이 가입자를 싣기 전에 와도 보관합니다(멤버 관리자 기기가 한 번만 밀어 줌).
     let inbox = testkit::stream_events(&a.node, &space, StreamId::Inbox(c.user())).unwrap();
     assert!(
         !inbox.is_empty(),
-        "확정 기기가 가입자 받은편지함에 키를 봉인함"
+        "멤버 관리자 기기가 가입자 받은편지함에 키를 봉인함"
     );
     for e in &inbox {
         wait_archived(&r, e.id(), "보관 노드가 가입자 받은편지함을 받음").await;
@@ -922,7 +922,7 @@ async fn archive_withholds_stripped_events_and_recounts_usage() {
 // ───────────── 체크포인트·키 그룹과 함께 ─────────────
 
 /// 체크포인트가 있는 크루: 권한자는 바탕 명단 위 차이만 보내고, 가입을 받아 준 멤버의 차이로 가입자가 바로 명단에
-/// 들며, 스냅숏 알림으로 보관 노드가 스냅숏 블롭을 받아 둡니다. 확정 기기가 가입자 받은편지함에 넣은 키 묶음도 보관
+/// 들며, 스냅숏 알림으로 보관 노드가 스냅숏 블롭을 받아 둡니다. 멤버 관리자 기기가 가입자 받은편지함에 넣은 키 묶음도 보관
 /// 노드가 받아 두고(명단에 든 사용자의 받은편지함), 가입한 뒤 꺼졌던 가입자는 보관 노드에서만 그 묶음과 체크포인트 뒤
 /// 기록을 따라잡아 지금 크루 키로 읽습니다.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

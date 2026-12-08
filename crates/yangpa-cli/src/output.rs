@@ -258,7 +258,7 @@ pub fn space(v: &SpaceView) -> String {
     if v.pending_commit {
         let _ = writeln!(
             out,
-            "주의: 커밋 확정 기기가 오프라인이라 멤버·권한 변경이 대기 중입니다."
+            "주의: 멤버 관리자 기기가 오프라인이라 멤버·권한 변경이 대기 중입니다."
         );
     }
     if let Some(u) = v.pending_crew_conversion {

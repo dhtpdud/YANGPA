@@ -257,16 +257,48 @@ impl SpaceState {
             .any(|ch| self.channel_key_group_with(space, ch, everyone).as_ref() == Some(group))
     }
 
-    /// 이 사용자가 키 그룹 `group`의 스트림을 받을 자격이 있는지: 멤버이고 그 그룹의 채널 하나라도 볼 수 있으면.
+    /// 이 사용자가 키 그룹 `group`의 스트림을 받을 자격이 있는지: 멤버이고 그 그룹의 채널 하나라도 키를 받을 수 있으면
+    /// ([`Self::holds_channel_keys`]).
     pub fn can_view_key_group(&self, space: &SpaceId, group: &KeyGroupId, user: &UserId) -> bool {
         let everyone = self.everyone_views();
         self.is_member(user)
             && self.channels.iter().any(|(c, ch)| {
                 self.channel_key_group_with(space, ch, everyone).as_ref() == Some(group)
-                    && self
-                        .channel_permissions(user, c)
-                        .contains(Permissions::VIEW_CHANNEL)
+                    && self.holds_channel_keys(user, c)
             })
+    }
+
+    /// 멤버 관리자 기기 제안을 수락한 멤버인지(`CommitterAccept`).
+    pub fn committer_accepted(&self, user: &UserId) -> bool {
+        self.committer_offers.get(user) == Some(&true) && self.is_member(user)
+    }
+
+    /// 제안을 수락한 멤버들의 활성 기기. 볼 수 없는 채널의 키 그룹에도 들어 그 그룹의 갱신을 받습니다.
+    pub fn committer_accepted_devices(&self) -> impl Iterator<Item = (UserId, DeviceId)> + '_ {
+        self.committer_offers
+            .iter()
+            .filter(|(_, accepted)| **accepted)
+            .flat_map(|(u, _)| self.member_active_devices(u).map(|d| (*u, d.device)))
+    }
+
+    /// 그룹 키를 모두 맡길 수 있는 사용자: 소유자, ADMINISTRATOR 멤버, 멤버 관리자 기기 제안을 수락한 멤버. 이 사용자의
+    /// 활성 기기만 멤버 관리자 기기(코드 이름 committer)·표 보유 기기가 될 수 있습니다.
+    pub fn key_trusted(&self, user: &UserId) -> bool {
+        *user == self.owner
+            || self
+                .base_permissions(user)
+                .contains(Permissions::ADMINISTRATOR)
+            || self.committer_accepted(user)
+    }
+
+    /// 채널 키를 받을 자격: 채널을 볼 수 있거나(VIEW_CHANNEL), 제안을 수락해 그룹 키를 모두 맡은 멤버. 멤버 관리자
+    /// 기기는 모든 그룹의 키 갱신을 내야 해서 볼 수 없는 채널의 그룹에도 듭니다. 글을 읽고 쓰는 권한은 그대로
+    /// [`Self::channel_permissions`]입니다.
+    pub fn holds_channel_keys(&self, user: &UserId, channel: &ChannelId) -> bool {
+        self.committer_accepted(user)
+            || self
+                .channel_permissions(user, channel)
+                .contains(Permissions::VIEW_CHANNEL)
     }
 }
 
@@ -566,7 +598,7 @@ pub use imbl::ordmap::DiffItem;
 pub struct SpaceState {
     pub kind: SpaceKind,
     pub owner: UserId,
-    /// 키 그룹 갱신(`KeyUpdate`)을 내는 기기(확정 기기).
+    /// 키 그룹 갱신(`KeyUpdate`)을 내는 기기(멤버 관리자 기기).
     pub committer: DeviceId,
     pub settings: SpaceSettings,
     pub members: SharedMap<UserId, Arc<Member>>,
@@ -645,7 +677,14 @@ pub struct SpaceState {
     /// 문에서 내줄 봉인된 초대 링크(`InviteSeal`). 문 뒤 꼬리에 비지 않았을 때만 싣습니다.
     #[serde(skip)]
     pub invite_seals: Vec<InviteSeal>,
+    /// 멤버 관리자 기기 제안(`CommitterOffer`·`CommitterAccept`): 제안받은 멤버 → 수락했는지. 봉인된 초대 뒤 꼬리에 비지
+    /// 않았을 때만 싣습니다.
+    #[serde(skip)]
+    pub committer_offers: BTreeMap<UserId, bool>,
 }
+
+/// 멤버 관리자 기기 제안 수 상한(기다리는 것과 수락한 것을 합쳐).
+pub const MAX_COMMITTER_OFFERS: usize = 16;
 
 /// 문에서 내줄 봉인된 초대 링크. 봉인 키와 찾기 값은 초대 링크에만 있는 비밀에서 나와(`yangpa_crypto::door`), 상태를
 /// 읽는 멤버도 링크 원문(토큰)을 보지 못합니다.
@@ -1486,6 +1525,7 @@ mod tests {
                 subscriber_roles: Default::default(),
                 door: None,
                 invite_seals: Default::default(),
+                committer_offers: Default::default(),
             },
             owner,
             bob,
@@ -1961,6 +2001,7 @@ mod tests {
             subscriber_roles: Default::default(),
             door: None,
             invite_seals: Default::default(),
+            committer_offers: Default::default(),
         }
     }
 

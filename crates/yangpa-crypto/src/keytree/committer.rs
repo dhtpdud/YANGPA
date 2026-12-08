@@ -1,4 +1,4 @@
-//! 확정 기기 쪽 키 그룹 표([`KeyTree`]): 크루 그룹과 비공개 그룹(자기 트리).
+//! 멤버 관리자 기기 쪽 키 그룹 표([`KeyTree`]): 크루 그룹과 비공개 그룹(자기 트리).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -28,7 +28,7 @@ pub(crate) enum Enc {
     Tree(Box<Tree>),
 }
 
-/// 확정 기기가 가진 키 그룹 하나의 전체 상태(모든 노드 키). 확정 기기 밖으로는 [`super::seal_handover`]로만 나갑니다.
+/// 멤버 관리자 기기가 가진 키 그룹 하나의 전체 상태(모든 노드 키). 멤버 관리자 기기 밖으로는 [`super::seal_handover`]로만 나갑니다.
 ///
 /// 작업은 상태를 제자리에서 바꿉니다. 발행한 갱신이 받아들여질 때까지 작업 전 복제본(`clone`)을 남겨 두었다가 진
 /// 갈래·발행 실패면 그것으로 돌아갑니다(키는 `Secret32`라 복제본도 버릴 때 지워짐).
@@ -58,7 +58,7 @@ pub struct KeyTree {
     pub(crate) last_sites: Vec<WrapSite>,
 }
 
-/// 갱신 사슬의 공개 끝. 넘겨받지 못한 새 확정 기기가 마지막 `KeyUpdate`에서 읽어 [`KeyTree::recover`]에 넘깁니다.
+/// 갱신 사슬의 공개 끝. 넘겨받지 못한 새 멤버 관리자 기기가 마지막 `KeyUpdate`에서 읽어 [`KeyTree::recover`]에 넘깁니다.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChainTip {
     pub seq: u64,
@@ -226,7 +226,7 @@ impl KeyTree {
         }
     }
 
-    /// 넘겨받지 못한 새 확정 기기가 공개 정보(사슬 끝, 지금 멤버 기기)로 이어받습니다. 노드 키·leaf_master·T를 모르므로
+    /// 넘겨받지 못한 새 멤버 관리자 기기가 공개 정보(사슬 끝, 지금 멤버 기기)로 이어받습니다. 노드 키·leaf_master·T를 모르므로
     /// 다음 작업은 [`Self::full_rekey`]여야 하고, 다른 작업은 [`KeyUpdateError::NeedFullRekey`]입니다.
     pub fn recover(
         space: SpaceId,
@@ -341,7 +341,7 @@ impl KeyTree {
         self.tree()?.dev_slot.get(device).copied()
     }
 
-    /// 확정 기기가 이 그룹의 다음 `KeyUpdate`를 앞 이벤트에 잇도록, 발행한 첫 조각의 이벤트 ID를 알려 줍니다.
+    /// 멤버 관리자 기기가 이 그룹의 다음 `KeyUpdate`를 앞 이벤트에 잇도록, 발행한 첫 조각의 이벤트 ID를 알려 줍니다.
     pub fn set_last_event(&mut self, id: EventId) {
         self.last_event = Some(id);
     }
@@ -352,14 +352,14 @@ impl KeyTree {
         &self.holders
     }
 
-    /// 해소기가 아는 표 보유 기기(넘겨준 옛 확정 기기, `KeyBackupSet` 예비 기기 등)를 더합니다. 크루 그룹에만 뜻이
+    /// 해소기가 아는 표 보유 기기(넘겨준 옛 멤버 관리자 기기, `KeyBackupSet` 예비 기기 등)를 더합니다. 크루 그룹에만 뜻이
     /// 있습니다. 이 기기들은 크루 전체 재키로만 뺄 수 있습니다.
     pub fn add_holders(&mut self, devices: impl IntoIterator<Item = DeviceId>) {
         debug_assert_eq!(self.kind, GroupKind::Crew, "표 보유 기기는 크루 그룹에 둠");
         self.holders.extend(devices);
     }
 
-    /// 이 비공개 그룹이 크루 전체 재키(표 보유 기기 제거, 확정 기기 잃음)나 크루 트리 재구성 뒤에 머물러 있어 다음
+    /// 이 비공개 그룹이 크루 전체 재키(표 보유 기기 제거, 멤버 관리자 기기 잃음)나 크루 트리 재구성 뒤에 머물러 있어 다음
     /// 작업이 새 T를 내야 하는지. 크루 전체 재키와 같은 묶음에서 불러야 표를 가졌던 기기가 비공개 키를 따라가지 못합니다.
     pub fn needs_rebuild(&self, crew: &KeyTree) -> bool {
         self.stale(crew)
@@ -543,7 +543,7 @@ impl KeyTree {
     }
 
     /// 전체 재키: 트리면 새 leaf_master(크루) 또는 새 크루 잎(비공개)으로 모든 노드를 새로 만들고, 직접 인코딩이면 새 T를
-    /// 모두에게 봉인합니다. 표 보유 기기(확정 기기였던 기기·넘겨받은 기기)를 뺄 때와 확정 기기를 잃었을 때 씁니다.
+    /// 모두에게 봉인합니다. 표 보유 기기(멤버 관리자 기기였던 기기·넘겨받은 기기)를 뺄 때와 멤버 관리자 기기를 잃었을 때 씁니다.
     /// 크루 그룹이면 표 보유 기기 목록을 비우고 재키 판을 올려, 같은 공간의 비공개·덮개 그룹이 다음 작업에서 새 T를
     /// 내게 합니다. 직접 인코딩이어도 종류는 `FullRekey`(깊이 0, 세대 그대로)라, 해소기가 이 갱신을 표 보유 기기를 비우는
     /// 재키로 알아봅니다(같은 모양의 보통 회전과 가리려고).

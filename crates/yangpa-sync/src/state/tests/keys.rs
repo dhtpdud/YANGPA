@@ -197,7 +197,7 @@ fn crew_key_chain_rules() {
     assert_eq!(res.key_view(), r.keys);
 }
 
-/// 가입 기기는 그 기기를 활성으로 만든 이벤트가 갱신의 조상이어야 넣습니다(확정 기기가 본 가입만).
+/// 가입 기기는 그 기기를 활성으로 만든 이벤트가 갱신의 조상이어야 넣습니다(멤버 관리자 기기가 본 가입만).
 #[test]
 fn joined_device_needs_an_ancestor_join() {
     let mut cr = crew();
@@ -325,7 +325,7 @@ fn removals_must_cover_lost_devices() {
     assert_eq!(k.joined_at.get(&carol.dev()), Some(&2));
 }
 
-/// 강등된 옛 확정 기기는 크루 키 표를 가지므로, 그 뒤 첫 크루 갱신은 전체 재키여야 합니다.
+/// 강등된 옛 멤버 관리자 기기는 크루 키 표를 가지므로, 그 뒤 첫 크루 갱신은 전체 재키여야 합니다.
 #[test]
 fn demoted_ex_committer_forces_full_rekey() {
     let mut cr = crew();
@@ -454,7 +454,7 @@ fn key_backup_set_rules() {
     assert_rejected(
         &r,
         committer,
-        AuthError::Invalid("확정 기기는 예비 기기가 될 수 없음"),
+        AuthError::Invalid("멤버 관리자 기기는 예비 기기가 될 수 없음"),
     );
     let same_err = AuthError::Invalid("예비 기기가 이미 그대로임");
     assert_rejected(&r, unchanged, same_err.clone());
@@ -479,7 +479,7 @@ fn key_backup_set_rules() {
     cr.c.push(o, set_roles(a, vec![]));
     assert!(crew_keys(&cr.c.resolve()).rekey_required);
 
-    // 예비 기기가 확정 기기가 되면 예비 자리는 풀립니다.
+    // 예비 기기가 멤버 관리자 기기가 되면 예비 자리는 풀립니다.
     let mut cr = crew();
     let (o, a) = (&cr.o, &cr.a);
     make_admin(&mut cr.c, o, a);
@@ -1290,9 +1290,9 @@ fn group_same_seq_winner_in_any_order() {
     }
 }
 
-/// 확정 기기가 바뀌어도 표를 가질 자격(소유자·관리자의 활성 기기)이 남은 옛 확정 기기의 갱신은 그대로 씁니다. 자격을
-/// 잃은 작성 기기의 갱신은 쓰지 않다가(그 앞까지만 씀), 새 확정 기기의 갱신이 이어 붙으면 씁니다. 옛 기준점으로 낸
-/// 갈래는 새 확정 기기가 먼저 낸 크루 갱신에 기댄 갱신에 집니다.
+/// 멤버 관리자 기기가 바뀌어도 표를 가질 자격(소유자·관리자의 활성 기기)이 남은 옛 멤버 관리자 기기의 갱신은 그대로 씁니다. 자격을
+/// 잃은 작성 기기의 갱신은 쓰지 않다가(그 앞까지만 씀), 새 멤버 관리자 기기의 갱신이 이어 붙으면 씁니다. 옛 기준점으로 낸
+/// 갈래는 새 멤버 관리자 기기가 먼저 낸 크루 갱신에 기댄 갱신에 집니다.
 #[test]
 fn group_usable_follows_holder_eligibility() {
     let mut fx = group_fx();
@@ -1319,7 +1319,7 @@ fn group_usable_follows_holder_eligibility() {
     assert_eq!(put(&mut gc, &g1, &res), accepted(&[g1.id]));
     let t1 = gc.tip();
 
-    // 소유자 기기 o는 확정 기기가 아니게 돼도 자격이 남아 g1을 그대로 씁니다.
+    // 소유자 기기 o는 멤버 관리자 기기가 아니게 돼도 자격이 남아 g1을 그대로 씁니다.
     let cc = fx
         .cr
         .c
@@ -1329,7 +1329,7 @@ fn group_usable_follows_holder_eligibility() {
     assert_eq!(gc.winners(), &[g1.id]);
     assert_eq!(gc.send_tip(), Some(t1.clone()));
 
-    // 새 확정 기기 a의 갱신, 그 뒤 a가 관리자에서 내려옴: a의 갱신은 쓸 수 없고 그 앞(g1)까지만 씀. 사슬 끝은 그대로.
+    // 새 멤버 관리자 기기 a의 갱신, 그 뒤 a가 관리자에서 내려옴: a의 갱신은 쓸 수 없고 그 앞(g1)까지만 씀. 사슬 끝은 그대로.
     let g2 = group_ev(
         &mut fx.cr.c.w,
         a,

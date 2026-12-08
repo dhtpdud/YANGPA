@@ -71,7 +71,7 @@ api_methods! {
     DeviceList = "device.list" [Read, Global] (Empty) -> Vec<DeviceView>;
     /// 내 기기 이름을 바꿉니다(새 서명 목록으로 알림).
     DeviceRename = "device.rename" [Owner, Global, human_only] (DeviceRenameParams) -> Empty;
-    /// 폐기 이벤트로 모든 키 그룹에서 해당 기기를 뺍니다(확정 기기의 키 갱신).
+    /// 폐기 이벤트로 모든 키 그룹에서 해당 기기를 뺍니다(멤버 관리자 기기의 키 갱신).
     DeviceRevoke = "device.revoke" [Owner, Global, human_only] (DeviceRevokeParams) -> Empty;
     /// 새 기기를 들일 QR·링크를 띄웁니다(앞서 띄운 것은 끝남).
     DeviceLinkCreate = "device.link.create" [Owner, Global, human_only] (Empty) -> DeviceLinkOffer;
@@ -205,10 +205,15 @@ api_methods! {
     CrewTransferOwnership = "crew.transfer_ownership" [Admin, Required, destructive] (TransferOwnershipParams) -> Empty;
     /// 크루 해산(소유자만). 모든 멤버에게서 크루가 끝나고 이 기기의 크루 데이터를 지움(자동화 토큰이면 사람 확인).
     CrewDisband = "crew.disband" [Admin, Required, destructive] (SpaceParams) -> Empty;
-    /// 커밋 확정 기기 지정(소유자 기기만, 대상은 소유자·관리자의 활성 기기).
+    /// 멤버 관리자 기기 지정(소유자 기기만, 대상은 소유자·관리자, 또는 제안을 수락한 멤버의 활성 기기).
     CrewSetCommitter = "crew.set_committer" [Admin, Required] (CommitterSetParams) -> Empty;
-    /// 확정 기기가 될 수 있는 기기(소유자·관리자의 활성 기기)와 지금 확정 기기.
+    /// 멤버 관리자 기기가 될 수 있는 기기(소유자·관리자·제안을 수락한 멤버의 활성 기기)와 지금 멤버 관리자 기기.
     CrewCommitterCandidates = "crew.committer_candidates" [Read, Required] (SpaceParams) -> Vec<CommitterCandidate>;
+    /// 멤버 관리자 기기 제안(소유자만): `on`이면 그 멤버에게 제안하고, 아니면 제안·수락을 거둡니다. 수락한 멤버의 기기는
+    /// 그룹 키를 모두 받으므로 사람만.
+    CrewOfferCommitter = "crew.offer_committer" [Admin, Required, human_only] (CommitterOfferParams) -> Empty;
+    /// 내가 받은 멤버 관리자 기기 제안에 답합니다(수락·거절, 수락한 뒤 그만두기). 그룹 키를 모두 맡는 일이라 사람만.
+    CrewAnswerCommitter = "crew.answer_committer" [Write, Required, human_only] (CommitterAnswerParams) -> Empty;
     MemberList = "member.list" [Read, Required] (SpaceParams) -> Vec<MemberView>;
     /// 큰 크루용 멤버 목록 쪽: 온라인·최근 거르기와 이름 검색.
     MemberSearch = "member.search" [Read, Required] (MemberSearchParams) -> MemberPage;

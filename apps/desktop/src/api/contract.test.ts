@@ -11,7 +11,7 @@ type Spec = (typeof generated.methods)[number];
 
 /**
  * 데몬 쪽 구현이 함께 들어오는 중인 계약. 앱이 먼저 타입을 갖고 데몬이 뒤따를 때만 여기 적습니다(생성 파일에 아직 없어도
- * 되지만, 들어오면 적은 범위·공간 규칙과 같아야 함). 모더레이션·확정 기기 지정은 모두 데몬에 들어와 비었습니다.
+ * 되지만, 들어오면 적은 범위·공간 규칙과 같아야 함). 모더레이션·멤버 관리자 기기 지정은 모두 데몬에 들어와 비었습니다.
  */
 const PENDING_METHODS: Record<string, { scope: string; space: string; destructive: boolean }> = {};
 const PENDING_NOTIFICATIONS: string[] = [];

@@ -40,7 +40,7 @@ pub enum SignDomain {
     InviteJoiner,
     /// 보관 노드에 보내는 멤버 명단(`archive::SignedArchiveRoster`).
     ArchiveRoster,
-    /// 확정 기기가 다음 확정 기기에게 넘기는 키 그룹 표(`yangpa_crypto::keytree::seal_handover`).
+    /// 멤버 관리자 기기가 다음 멤버 관리자 기기에게 넘기는 키 그룹 표(`yangpa_crypto::keytree::seal_handover`).
     KeyTable,
     /// 소유자 신원이 상태 체크포인트 본문에 하는 서명(`checkpoint::SignedCheckpoint::owner_sig`).
     Checkpoint,

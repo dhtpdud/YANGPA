@@ -1,4 +1,4 @@
-//! 키 그룹(`KeyUpdate`)의 암호 계산: 확정 기기 쪽 [`KeyTree`]·[`CoverGroup`]과 멤버 쪽 [`MemberKeys`].
+//! 키 그룹(`KeyUpdate`)의 암호 계산: 멤버 관리자 기기 쪽 [`KeyTree`]·[`CoverGroup`]과 멤버 쪽 [`MemberKeys`].
 //!
 //! 전송 형식은 [`yangpa_core::keyupdate`], 키 일정(T·R에서 나오는 키)은 [`crate::keysched`]에 있습니다.
 //!
@@ -7,7 +7,7 @@
 //! - **직접(깊이 0)**: 기기 [`DIRECT_MAX`](=256)대 이하. 제거·시간 회전이면 새 T를 남은 기기 모두에게 봉인 상자 하나
 //!   (수신자 여럿, X-Wing)로 보내고, 가입이면 T' = [`crate::keysched::advance`]\(T)를 가입 기기에만 봉인합니다.
 //! - **트리**: 256대 초과(그러다 [`DIRECT_BACK`](=160)대 이하가 되면 직접으로). 깊이 D가 고정된 이진 트리(칸 2^D개)에
-//!   확정 기기가 가장 왼쪽 빈 칸으로 넣고, 가득 차면 위에 뿌리를 하나 얹습니다(감싸기 1개). 노드 키는 새 무작위 값이고
+//!   멤버 관리자 기기가 가장 왼쪽 빈 칸으로 넣고, 가득 차면 위에 뿌리를 하나 얹습니다(감싸기 1개). 노드 키는 새 무작위 값이고
 //!   노드마다 판(그 키를 정한 `seq`)이 있습니다. 뿌리 키가 T입니다.
 //!   - 크루 잎 L_d = derive_key("yangpa/v3/lkh-leaf", leaf_master ‖ 그룹 ‖ 기기 ‖ 세대). 가입 기기는 잎과 경로를 X-Wing으로
 //!     한 번 받습니다([`DeviceBundle`], Inbox).
@@ -49,12 +49,12 @@
 //! 순번 다른 갈래의 묶음은 열기 전에 [`KeyUpdateError::BadBundle`]로 걸러지고, 어느 길로 받아도 됩니다. 봉투 AD도
 //! (공간, 그룹, seq, 기기, `root_commit`)을 묶습니다.
 //!
-//! # 확정 기기 쪽 사용(데몬)
+//! # 멤버 관리자 기기 쪽 사용(데몬)
 //!
 //! ```text
 //! let cx = CommitCtx { boxes: &디렉터리, crew: None };
 //! let mut crew = KeyTree::crew(space);
-//! crew.add_holders(해소기가_센_표_보유_기기);                 // 이 기기 말고 표를 가진 기기(넘겨준 옛 확정 기기·예비 기기)
+//! crew.add_holders(해소기가_센_표_보유_기기);                 // 이 기기 말고 표를 가진 기기(넘겨준 옛 멤버 관리자 기기·예비 기기)
 //! let mut next = crew.clone();                                 // 받아들여질 때까지 옛 상태를 남겨 둠
 //! let out = next.update(&removed, &joined, &cx)?;              // 제거가 있으면 가입도 같은 Rotate에
 //! for part in out.payload.clone().split(PART_TARGET_LEN)? { /* KeyUpdate 이벤트로 발행(본문은 갱신 전 상태 키로 암호화) */ }
@@ -78,7 +78,7 @@
 //!   공간의 모든 비공개·덮개 그룹이 다음 작업(바뀐 기기가 없는 `update`, `refresh_r` 포함)에서 새 T를 냅니다(넘긴 표에
 //!   직접 인코딩 그룹의 T도 들어 있으므로). 그래서 순서는 `crew.full_rekey` → 모든 비공개 그룹 `update` → 모든 덮개 그룹
 //!   `update`(한 묶음)입니다.
-//! - 확정 기기를 넘길 때 [`seal_handover`]로 표 전체를 서명·봉인해 넘기고, 새 기기는 [`open_handover`]로 보낸 기기의
+//! - 멤버 관리자 기기를 넘길 때 [`seal_handover`]로 표 전체를 서명·봉인해 넘기고, 새 기기는 [`open_handover`]로 보낸 기기의
 //!   서명과 표가 스스로 맞는지(약속·트리 모양·잎)를 확인한 뒤, 자기가 적용한 사슬 끝([`KeyTree::tip`])과 같은지 봅니다.
 //!   넘겨받지 못했으면 마지막 갱신의 공개 끝([`ChainTip`])과 멤버로 [`KeyTree::recover`]·[`CoverGroup::recover`]한 뒤
 //!   전체 재키부터 합니다.
@@ -95,10 +95,10 @@
 //!
 //! [`MemberKeys::apply`]는 새 값을 돌려주므로 부르는 쪽이 seq마다 상태를 보관했다가 이긴 갈래로 옮길 수 있습니다.
 //! 순번이 이어지지 않으면 [`KeyUpdateError::SeqGap`], 앞 약속이 다르면 [`KeyUpdateError::ChainMismatch`](다른 갈래),
-//! 계산한 T·R이 약속과 다르면 [`KeyUpdateError::RootCommitMismatch`](확정 기기가 기기마다 다른 키를 줬다는 증거)입니다.
+//! 계산한 T·R이 약속과 다르면 [`KeyUpdateError::RootCommitMismatch`](멤버 관리자 기기가 기기마다 다른 키를 줬다는 증거)입니다.
 //! 비공개·덮개 그룹 페이로드는 기대는 크루 상태(`p.crew` = 크루 순번·약속)를 적으므로, 데몬은 크루 상태도 순번마다
 //! 몇 개 보관했다가 그 순번의 것을 `crew`로 넘깁니다(다르면 [`KeyUpdateError::CrewMismatch`]). 페이로드는 해소기가
-//! 정한 확정 기기가 서명한 이벤트에서 온 것이어야 합니다(이 모듈은 서명을 보지 않음).
+//! 정한 멤버 관리자 기기가 서명한 이벤트에서 온 것이어야 합니다(이 모듈은 서명을 보지 않음).
 
 mod committer;
 mod cover;
@@ -164,7 +164,7 @@ impl BoxKeys for BTreeMap<DeviceId, BoxPublicKey> {
     }
 }
 
-/// 확정 기기 작업의 문맥.
+/// 멤버 관리자 기기 작업의 문맥.
 #[derive(Clone, Copy)]
 pub struct CommitCtx<'a> {
     pub boxes: &'a dyn BoxKeys,
@@ -293,7 +293,7 @@ pub(crate) fn bundle_tree(
     (Some(root), bundles)
 }
 
-/// 확정 기기 작업 하나의 결과.
+/// 멤버 관리자 기기 작업 하나의 결과.
 #[derive(Clone, Debug)]
 pub struct KeyUpdateOutput {
     /// 그룹 전체가 받는 갱신(합친 것). 발행 전에 [`yangpa_core::keyupdate::KeyUpdatePayload::split`]으로 나눕니다.
@@ -328,10 +328,10 @@ pub enum KeyUpdateError {
     /// 앞 갱신의 뿌리 약속이 내 것과 다름: 다른 갈래의 갱신입니다.
     #[error("앞 KeyUpdate의 뿌리 약속이 내 사슬과 다름(다른 갈래)")]
     ChainMismatch,
-    /// 계산한 T·R이 `root_commit`과 다름: 확정 기기가 기기마다 다른 키를 줬을 수 있습니다(증거로 남김).
-    #[error("뿌리 약속 불일치: 확정 기기가 기기마다 다른 키를 줬을 수 있음")]
+    /// 계산한 T·R이 `root_commit`과 다름: 멤버 관리자 기기가 기기마다 다른 키를 줬을 수 있습니다(증거로 남김).
+    #[error("뿌리 약속 불일치: 멤버 관리자 기기가 기기마다 다른 키를 줬을 수 있음")]
     RootCommitMismatch,
-    /// 가입 갱신의 `r_ct`가 내 R과 다름(확정 기기가 가입자에게 다른 R을 줌).
+    /// 가입 갱신의 `r_ct`가 내 R과 다름(멤버 관리자 기기가 가입자에게 다른 R을 줌).
     #[error("가입 갱신의 R이 내 R과 다름")]
     RMismatch,
     /// 봉인 묶음이 페이로드의 `bundle_root`에 들어 있지 않음: 다른 갈래의 묶음이거나 누군가 심은 묶음입니다(열지 않음).

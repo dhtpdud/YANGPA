@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use yangpa_core::body::EventBody;
 use yangpa_core::ids::RoleId;
-use yangpa_core::model::{Member, Permissions, SpaceKind, SpaceSettings};
+use yangpa_core::model::{MAX_COMMITTER_OFFERS, Member, Permissions, SpaceKind, SpaceSettings};
 use yangpa_rpc::RpcError;
 use yangpa_rpc::api::{CommitterCandidate, SpaceRef, m};
 use yangpa_sync::state::limits::{MAX_DESCRIPTION_CHARS, MAX_EMOJIS};
@@ -487,8 +487,8 @@ async fn reopen_friend(node: &Arc<Node>, friend: Option<yangpa_store::FriendReco
     }
 }
 
-/// 확정 기기 지정(크루와 1:1 공간 모두, 소유자 기기만). 옛 확정 기기가 키 그룹 표를 새 확정 기기에게 봉인해 넘기고
-/// (`KeyTableHandover`), 넘겨받지 못하면 새 확정 기기가 공개 끝으로 이어받아 전체 재키합니다(`keygroup`).
+/// 멤버 관리자 기기 지정(크루와 1:1 공간 모두, 소유자 기기만). 옛 멤버 관리자 기기가 키 그룹 표를 새 멤버 관리자 기기에게 봉인해 넘기고
+/// (`KeyTableHandover`), 넘겨받지 못하면 새 멤버 관리자 기기가 공개 끝으로 이어받아 전체 재키합니다(`keygroup`).
 pub(crate) async fn set_committer(
     node: &Arc<Node>,
     _ctx: &CallCtx,
@@ -498,8 +498,79 @@ pub(crate) async fn set_committer(
     Ok(empty())
 }
 
-/// 확정 기기가 될 수 있는 기기(`set_committer`와 같은 조건: 소유자·관리자의 활성 기기)와 지금 확정 기기.
-/// 지금 확정 기기는 조건 밖이어도(관리자 권한을 잃음) 보여 줍니다. 멤버면 누구나 볼 수 있지만, 관리자가
+/// `crew.offer_committer`: 소유자가 멤버에게 멤버 관리자 기기를 제안하거나 거둡니다(`CommitterOffer`). 수락한 멤버의
+/// 기기는 멤버 관리자 기기 후보가 되고 그룹 키를 모두 받습니다. 해소기 규칙과 같게 먼저 확인합니다.
+pub(crate) async fn offer_committer(
+    node: &Arc<Node>,
+    _ctx: &CallCtx,
+    p: P<m::CrewOfferCommitter>,
+) -> R<m::CrewOfferCommitter> {
+    let (state, me) = rpc(crews::crew_state(node, &p.space))?;
+    if state.owner != me {
+        return Err(RpcError::forbidden(
+            "소유자만 멤버 관리자 기기를 제안할 수 있습니다",
+        ));
+    }
+    let offered = state.committer_offers.contains_key(&p.user);
+    if !p.on {
+        if offered {
+            let body = EventBody::CommitterOffer {
+                user: p.user,
+                on: false,
+            };
+            publish(node, p.space, body).await?;
+        }
+        return Ok(empty());
+    }
+    if !state.is_member(&p.user) {
+        return Err(RpcError::not_found("이 크루의 멤버가 아닙니다"));
+    }
+    if state.key_trusted(&p.user) {
+        return Err(RpcError::invalid_input(
+            "이미 멤버 관리자 기기를 맡을 수 있는 멤버입니다",
+        ));
+    }
+    if offered {
+        return Err(RpcError::invalid_input("이미 제안한 멤버입니다"));
+    }
+    if state.committer_offers.len() >= MAX_COMMITTER_OFFERS {
+        return Err(RpcError::invalid_input(format!(
+            "멤버 관리자 기기 제안은 {MAX_COMMITTER_OFFERS}명까지 할 수 있습니다"
+        )));
+    }
+    let body = EventBody::CommitterOffer {
+        user: p.user,
+        on: true,
+    };
+    publish(node, p.space, body).await?;
+    Ok(empty())
+}
+
+/// `crew.answer_committer`: 내가 받은 멤버 관리자 기기 제안을 수락·거절하거나, 수락한 뒤 그만둡니다(`CommitterAccept`).
+pub(crate) async fn answer_committer(
+    node: &Arc<Node>,
+    _ctx: &CallCtx,
+    p: P<m::CrewAnswerCommitter>,
+) -> R<m::CrewAnswerCommitter> {
+    let (state, me) = rpc(crews::crew_state(node, &p.space))?;
+    match state.committer_offers.get(&me) {
+        None => {
+            return Err(RpcError::not_found("받은 멤버 관리자 기기 제안이 없습니다"));
+        }
+        Some(true) if p.accept => return Ok(empty()),
+        Some(_) => {}
+    }
+    publish(
+        node,
+        p.space,
+        EventBody::CommitterAccept { accept: p.accept },
+    )
+    .await?;
+    Ok(empty())
+}
+
+/// 멤버 관리자 기기가 될 수 있는 기기(`set_committer`와 같은 조건: 소유자·관리자·제안을 수락한 멤버의 활성 기기)와 지금
+/// 멤버 관리자 기기. 지금 멤버 관리자 기기는 조건 밖이어도(관리자 권한을 잃음) 보여 줍니다. 멤버면 누구나 볼 수 있지만, 관리자가
 /// 누구인지 볼 수 없는 멤버(역할 표시 설정)에게는 빈 목록입니다(후보가 곧 관리자 목록이라).
 pub(crate) async fn committer_candidates(
     node: &Arc<Node>,
@@ -524,13 +595,7 @@ pub(crate) async fn committer_candidates(
         .collect();
     let mut out: Vec<CommitterCandidate> = state
         .active_devices()
-        .filter(|(u, d)| {
-            d.device == state.committer
-                || **u == state.owner
-                || state
-                    .base_permissions(u)
-                    .contains(Permissions::ADMINISTRATOR)
-        })
+        .filter(|(u, d)| d.device == state.committer || state.key_trusted(u))
         .map(|(user, d)| {
             let (user, device) = (*user, d.device);
             // 기기 이름은 공간 상태에 두지 않습니다: 그 사용자의 서명된 기기 목록에서, 키 약속이 같은 항목의 이름.
@@ -546,7 +611,7 @@ pub(crate) async fn committer_candidates(
             }
         })
         .collect();
-    // 지금 확정 기기 → 소유자 기기 → 나머지, 같은 묶음 안에서는 이름순.
+    // 지금 멤버 관리자 기기 → 소유자 기기 → 나머지, 같은 묶음 안에서는 이름순.
     out.sort_by(|a, b| {
         (!a.current, a.user != state.owner, &a.name, a.device).cmp(&(
             !b.current,
@@ -573,7 +638,7 @@ pub(crate) async fn transfer_ownership(
     if !state.is_member(&p.user) {
         return Err(RpcError::not_found("이 크루의 멤버가 아닙니다"));
     }
-    // 확정 기기가 옮겨 갈 때 비공개 채널 그룹을 넘기는 일까지 크루 영역이 합니다.
+    // 멤버 관리자 기기가 옮겨 갈 때 비공개 채널 그룹을 넘기는 일까지 크루 영역이 합니다.
     rpc(crews::transfer_ownership(node, p.space, p.user).await)?;
     Ok(empty())
 }

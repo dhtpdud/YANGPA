@@ -49,7 +49,7 @@ yangpa-mcp (AI 연동, MCP stdio) ─┘                                        
   `keyupdate`도 같은 타입): 크루 그룹 `KeyGroupId::crew(space)`(= 공간 ID, 공간 스트림으로 가므로 `Scope::KeyGroup`에 실을 수
   없음), 비공개 그룹 `KeyGroupId::private(space, ChannelSettings::view_rule())`(라벨 `yangpa/v3/key-group`).
   `SpaceState::channel_key_group(space, ch)`(비공개 그룹, 보기 덮어쓰기가 없고 @everyone이 보는 채널은 크루 그룹을 써서 `None`),
-  `SpaceState::has_key_group`·`can_view_key_group`(protocol.md "부분 전달 스트림"). 데몬의 채널 키 고르기·확정 기기의 원하는
+  `SpaceState::has_key_group`·`can_view_key_group`(protocol.md "부분 전달 스트림"). 데몬의 채널 키 고르기·멤버 관리자 기기의 원하는
   그룹·따라잡기·시더·해소기의 그룹 자격이 모두 이 함수 하나를 씁니다.
 - 레인: Message(시더·피어 설정 적용), Key(채널 열람자에게 필수), State·KeyAgreement(모든 멤버 필수). 키 합의 레인
   (`Lane::KeyAgreement`, 코드 80~99)에는 `KeyUpdate`(82, 본문 한도 `MAX_KEY_UPDATE_BODY_LEN` 960KiB)가, 상태 레인에는
@@ -194,7 +194,7 @@ yangpa-mcp (AI 연동, MCP stdio) ─┘                                        
   `checkpoint: Option<CheckpointPin>`이 붙습니다. 보관 명단 차이 `archive::{ArchiveRosterDelta, SignedArchiveRosterDelta,
   roster_hash, MAX_DELTA_CHANGES, MAX_DELTAS}`와 `ArchiveRequest::RosterDelta`. 서명 영역 `checkpoint`·`checkpoint-device`·
   `checkpoint-delegation`·`ownership-cert`·`archive-roster-delta`.
-- 서명 영역 `SignDomain::KeyTable`(`yangpa/v3/key-table`): 확정 기기 넘기기 표(`yangpa_crypto::keytree::seal_handover`).
+- 서명 영역 `SignDomain::KeyTable`(`yangpa/v3/key-table`): 멤버 관리자 기기 넘기기 표(`yangpa_crypto::keytree::seal_handover`).
 
 ### yangpa-crypto
 
@@ -246,7 +246,7 @@ pub struct KeyUpdateOutput { pub payload: KeyUpdatePayload, pub bundles: Vec<Dev
 // 기기 하나에게 가는 봉인 묶음과 payload.bundle_root 머클 증명. encode/decode(16KiB·증명 17칸 한도), verify(&root)
 pub struct DeviceBundle { pub device: DeviceId, pub envelope: Vec<u8>, pub index: u32, pub proof: Vec<[u8; 32]> }
 pub fn by_user(bundles, user_of) -> BTreeMap<UserId, Vec<DeviceBundle>>;          // 전체 재키 블롭 조각·Inbox 묶기
-#[derive(Clone)] pub struct KeyTree;   // 확정 기기 쪽 크루·비공개 그룹. 받아들여질 때까지 작업 전 clone을 남겨 둠
+#[derive(Clone)] pub struct KeyTree;   // 멤버 관리자 기기 쪽 크루·비공개 그룹. 받아들여질 때까지 작업 전 clone을 남겨 둠
 impl KeyTree { fn crew(space); fn private(space, group); fn recover(space, group, kind, ChainTip, devices);
                fn update(&mut self, removed, joined, &CommitCtx) -> Result<KeyUpdateOutput, KeyUpdateError>;
                fn refresh_root(&mut self, &CommitCtx); fn refresh_r(&mut self, &CommitCtx); fn full_rekey(&mut self, removed, joined, &CommitCtx);
@@ -259,7 +259,7 @@ pub struct MemberKeys; // 멤버 쪽: join(space, group, kind, device, &payload,
                        // state_key, public_root, private_root, t, r, seq, depth, slot …
 // crew: payload.crew와 같은 순번까지 적용한 크루 상태(비공개·덮개). 다르면 CrewMismatch
 pub struct MemberCtx<'a> { pub box_keys: Option<&'a BoxKeypair>, pub bundle: Option<&'a DeviceBundle>, pub crew: Option<&'a MemberKeys> }
-// 보낸 확정 기기가 서명(SignDomain::KeyTable). 받는 쪽은 from(해소기가 정한 보낸 기기)의 서명과 표가 스스로 맞는지 확인
+// 보낸 멤버 관리자 기기가 서명(SignDomain::KeyTable). 받는 쪽은 from(해소기가 정한 보낸 기기)의 서명과 표가 스스로 맞는지 확인
 pub fn seal_handover(trees: &[&KeyTree], covers: &[&CoverGroup], to: &[(DeviceId, BoxPublicKey)], signer: &SigningKeypair) -> Result<SealedHandover>;
 pub fn open_handover(me: &DeviceId, kp: &BoxKeypair, h: &SealedHandover, from: &DeviceId) -> Result<(Vec<KeyTree>, Vec<CoverGroup>)>;
 // 오류: …, RootCommitMismatch, BadBundle, CrewMismatch{want, have}, HolderNeedsFullRekey(DeviceId), BadHandover(&str)
@@ -360,7 +360,7 @@ pub mod state;    // 상태 해소: 상태 이벤트를 결정론적 순서로 �
                   //   Resolver::gap_epoch() -> u64  // 아는 이벤트의 조상 집합이 바뀔 때마다 오름(빈 구간 판정 다시 하기)
                   //   Resolver::point() / key_view()  // 지금 것
                   //   Resolver::includes(later, earlier) -> bool  // earlier가 모두 later 가운데 하나이거나 그 조상인지(해소기가 아는 DAG)
-                  //   Resolver::joins_reachable(parents, devices) -> Vec<DeviceId>  // 활성으로 만든 이벤트가 parents에서 닿는 가입 기기(확정 기기가 크루 갱신 부모를 고를 때)
+                  //   Resolver::joins_reachable(parents, devices) -> Vec<DeviceId>  // 활성으로 만든 이벤트가 parents에서 닿는 가입 기기(멤버 관리자 기기가 크루 갱신 부모를 고를 때)
                   // pub struct GroupChain  // 키 그룹 스트림(비공개·덮개)의 KeyUpdate 사슬. 데몬이 그룹마다 하나(keygroup 멤버 쪽)
                   //   fn new(space, group); fn insert(&mut self, id, &header, &KeyUpdatePayload, &dyn KeyPoints) -> Result<ChainChange, AuthError>
                   //   fn rejudge(&mut self, &dyn KeyPoints) -> ChainChange  // 지금 상태가 바뀌었거나 기다리던 기준점을 받은 뒤
@@ -371,8 +371,8 @@ pub mod state;    // 상태 해소: 상태 이벤트를 결정론적 순서로 �
                   //   fn members_at(seq, &root_commit) -> Option<Vec<DeviceId>>; fn key_head() -> Option<KeyHead>  // 중계용 멤버, 체크포인트에 실을 머리
                   //   fn saved_base() -> ChainBase; fn from_saved(space, group, ChainBase); fn prune_covered(seq)  // 재시작용 바닥(체크포인트 머리까지 접은 것)
                   //   fn send_tip() -> Option<GroupTip>  // 지금 쓸 수 있는 끝(작성 기기가 지금도 표 보유 자격). 없으면 보낼 키 없음
-                  //   fn winning_at(seq, &root_commit) -> Option<GroupTip>  // 아직 쓸 수 없는 뒷부분까지 본 이긴 사슬의 그 상태(넘겨받은 새 확정 기기가 이음)
-                  //   fn would_accept(user, author, anchor, lamport, &payload, &dyn KeyPoints) -> Result<(), AuthError>  // 확정 기기가 내기 전 미리 판정
+                  //   fn winning_at(seq, &root_commit) -> Option<GroupTip>  // 아직 쓸 수 없는 뒷부분까지 본 이긴 사슬의 그 상태(넘겨받은 새 멤버 관리자 기기가 이음)
+                  //   fn would_accept(user, author, anchor, lamport, &payload, &dyn KeyPoints) -> Result<(), AuthError>  // 멤버 관리자 기기가 내기 전 미리 판정
                   //   fn take_equivocations() -> Vec<Equivocation { seq, author, heads: [EventId; 2] }>  // 같은 작성 기기의 같은 순번 두 판
                   //   ChainChange { accepted, dropped }  // 쓸 수 있는 사슬의 변화(늦게 온 후보가 이기면 dropped)
                   //   trait KeyPoints { at(anchor) -> Option<(KeyPoint, bool)>; now() -> Option<&SpaceState>; includes(later, earlier); gap_epoch();
@@ -389,7 +389,7 @@ pub mod state;    // 상태 해소: 상태 이벤트를 결정론적 순서로 �
                   //   들고 있는 이벤트(state/facts.rs `Stored`): 가입·기기 목록 갱신은 넣을 때 서명·모양을 한 번
                   //       확인하고 결과와 간추린 기록(JoinFacts·DevicesFacts·ListFacts·InviteFacts)만 남김(본문 14KB 남짓을 버림)
                   // pub fn authorize_message(state: &SpaceState, header: &EventHeader, body: &EventBody, target_author: Option<UserId>) -> Result<(), AuthError>
-                  // pub fn state_key_handover_only(state: &SpaceState, header: &EventHeader) -> bool  // 상태 키 묶음이 확정 기기 인계 예외로만 통과(받는 쪽은 지금 키로 쓰지 않음)
+                  // pub fn state_key_handover_only(state: &SpaceState, header: &EventHeader) -> bool  // 상태 키 묶음이 멤버 관리자 기기 인계 예외로만 통과(받는 쪽은 지금 키로 쓰지 않음)
                   //   Resolver::state_at(anchor, allow_gaps) -> AnchorState::{Ready{state: Option<Box<SpaceState>>, gaps}, Incomplete{unknown, undecoded}}
                   //       // 기준점과 그 조상만으로 해소한 상태(부분 전달 이벤트 검사용). 범위가 있는 이벤트는 해소기에 넣지 않음.
                   //       // 본문 없이 헤더만 받은 링크(LinkEvent::without_body)는 빈 구간이 아님(from_header는 키를 기다리는 것)
@@ -569,7 +569,7 @@ src/
   ingest.rs      — 받은 이벤트 적용(검증·중복·보류·레인별 처리·키 대기·키 그룹 정리·보기 행·알림). 적용 잠금은 공간마다
                    (`lock_space`: 관문 읽기 + 그 공간 잠금), 여러 공간을 다루는 쪽만 관문 쓰기(`lock`), 잠금 순서는 `Locked` 주석.
                    상태가 바뀌면 마지막으로 쓴 판(`SpaceCore::persisted`)에 비춰 바뀐 행만 씀
-  keys.rs        — 상태 키 행, 채널 뿌리 저장소(뿌리 ID → 뿌리, 읽기용 캐시), 키 그룹 멤버 상태·확정 기기 표의 잠긴 저장,
+  keys.rs        — 상태 키 행, 채널 뿌리 저장소(뿌리 ID → 뿌리, 읽기용 캐시), 키 그룹 멤버 상태·멤버 관리자 기기 표의 잠긴 저장,
                    가입자 상태 키(체크포인트로 가입하면 그 체크포인트에서 유효한 키와 그 뒤 키 가운데 최근 64개, 없으면 최근 64개. 나머지는
                    가입자가 `GetStateKeys`로 물음)와 키 묶음 나누기
   spaces.rs      — 공간 런타임, 시작 때 다시 세우기(바탕 체크포인트가 있으면 스냅숏 + 경계 위만), 공간 만들기(첫 크루 키 갱신까지
@@ -577,11 +577,11 @@ src/
   checkpoint.rs  — 상태 체크포인트: 내기(소유자·위임 기기, 문턱·가라앉음·합치기), 받은 뒤 스냅숏 블롭 다시 만들어 시드(최근 2개)·
                    이견, 재시작(restore), 가입(prepare_join → try_install → confirm(두 번째 출처, 갈리거나 확인 못 하면 fall_back), 확인 전엔
                    쓰기 막음), 경계(floor·below, 경계 아래 부모를 해소기에 순서 연결로), 겨룬 체크포인트 경보(alert),
-                   `GetCheckpoint`·`GetDeviceKeys` 답하기와 받은 기기 키 거르기(`prefetch_device_keys`: 확정 기기 봉인 전에도),
+                   `GetCheckpoint`·`GetDeviceKeys` 답하기와 받은 기기 키 거르기(`prefetch_device_keys`: 멤버 관리자 기기 봉인 전에도),
                    내 늦은 이벤트 다시 서명(resign)
   keygroup.rs    — 키 그룹(protocol.md "키 그룹"·"데몬 연결"): 묶음 창(300ms, 제거가 이어지면 2초, 기다리는 보내는 쪽만 바로),
-                   지금 크루 상태 키, 보내는 쪽 규칙(제거를 반영한 회전을 기다림), 확정 기기 표 넘기기(`KeyTableHandover`)와
-                   크루 밖 확정 기기에게 상태 키 인계. 하위: `committer`(표를 들고 원하는 그룹에 맞춰 `KeyUpdate`를 냄, 가입
+                   지금 크루 상태 키, 보내는 쪽 규칙(제거를 반영한 회전을 기다림), 멤버 관리자 기기 표 넘기기(`KeyTableHandover`)와
+                   크루 밖 멤버 관리자 기기에게 상태 키 인계. 하위: `committer`(표를 들고 원하는 그룹에 맞춰 `KeyUpdate`를 냄, 가입
                    묶음·조각 블롭, 그룹마다 두 칸에 저장), `member`(받아들인 갱신을 적용해 그룹 키·상태 키를 얻음, 그룹 사슬
                    (체크포인트 키 머리에서 시작할 수 있음), 모르는 뿌리 예산), `relay`(`GetChannelRoots`·`GetGroupKeys`·
                    `GetStateKeys`), `shards`(전체 재키의 사용자별 조각 블롭, `GetKeyShard`, 내주기 예산)
@@ -595,10 +595,10 @@ src/
                    것만 고름(활성 기기마다 DB를 찾지 않음)
   state_index.rs — 상태 색인: 활성 기기 수·목록, 기기 → 사용자 표, 채널을 누가 볼 수 있는지(권한 규칙이 같은 채널끼리 한 번)를
                    상태 사본마다 한 번 계산(사본을 강한 참조로 들고 포인터로 맞춤, 기기 → 사용자 표는 앞 사본에서 바뀐 멤버만 고침).
-                   전파·받기의 멤버 기기 확인·확정 기기의 그룹 맞추기가 씀
+                   전파·받기의 멤버 기기 확인·멤버 관리자 기기의 그룹 맞추기가 씀
   devkeys.rs     — 기기 키 표: 상태 기록의 키 약속으로 상자 키를 찾음(DB `device_keys` 앞의 LRU 4,096개). 받은 상태 이벤트
                    본문에 실린 목록의 키(`body_keys`)를 이벤트와 한 트랜잭션으로 그 공간 몫 행에 넣음(서명 확인 없음: 내용
-                   주소). 봉인하는 곳(확정 기기·인계·신고·휘발성·통화 키)은 모두 이것
+                   주소). 봉인하는 곳(멤버 관리자 기기·인계·신고·휘발성·통화 키)은 모두 이것
   ratelimit.rs   — 범위별 올리기·받기 속도 제한, 큰 크루에서 곧바로 받은 상태·키 갱신 이벤트의 작성 기기별 토큰 버킷
   inbound.rs     — 노드 간 요청을 영역별 처리기로 나눔
   notify.rs      — 알림(로컬 API 구독자·프로세스 안 구독자)
@@ -662,7 +662,7 @@ CI(`.github/workflows/bench.yml`)는 작업마다 valgrind cachegrind로 한 번
 새 기기의 `yangpa device join|join-abort`(링크는 표준 입력)입니다.
 보관 전용 노드는 `yangpa archive offer|hosted|drop`(보관 노드 쪽), `yangpa archive designate|revoke|list`(크루 쪽).
 받은 첨부 저장 공간은 `yangpa blob cache status|limit|clear`, `yangpa blob pin|unpin|pins`, 헤드리스 미리 받기는
-`yangpa seed set --prefetch on|off`, 확정 기기는 `yangpa crew committer`. 신뢰 스위치는 `yangpa trust get|user|crew`(`--off`로 끄기,
+`yangpa seed set --prefetch on|off`, 멤버 관리자 기기는 `yangpa crew committer`. 신뢰 스위치는 `yangpa trust get|user|crew`(`--off`로 끄기,
 켤 때는 IP 노출 주의를 표준 오류로 알림), STUN 서버 목록은 `yangpa net stun`.
 `yangpa daemon` 하위 명령은 헤드리스 모드로 데몬을 띄웁니다.
 
@@ -734,7 +734,7 @@ decisions.md "앱 업데이트").
   전 사이드카(`yangpad-<트리플>`) → (디버그 빌드만) 작업 공간 `target` → `PATH` 순으로 `yangpad`를 찾습니다. Windows NSIS 설치·제거는 훅(`windows/installer-hooks.nsh`)이 설치 경로의
   `yangpad.exe`를 먼저 끕니다.
 - 화면: 모더레이션(신고·신고 대기열·밴 목록·차단한 사용자, 차단한 사람의 메시지 접기), 새 기기 연결(온보딩의 연결 화면, 설정 › 기기의 QR·링크, 앱 어디서든 뜨는 허용 창: `modals/DeviceLink.tsx`), 휘발성 채널의 API 읽기 허용, 네트워크·Tor 탭의 STUN 서버 목록, 휘발성 채널 첨부
-  (메모리에만 보관, 저장은 경고 확인 뒤), 저장 공간 한도·정리·고정, 동영상·음성 썸네일·길이, 크루 설정의 확정 기기와
+  (메모리에만 보관, 저장은 경고 확인 뒤), 저장 공간 한도·정리·고정, 동영상·음성 썸네일·길이, 크루 설정의 멤버 관리자 기기와
   보관 전용 노드, 통화의 SFU 모드, AI 번역(위 막대의 번역 팝업 `components/AiTranslate.tsx`, 설정 › AI 번역
   `modals/AiSettings.tsx`, 역할 설정 `modals/CrewAi.tsx`(누가 쓸지는 권한 `use_ai_translate`), 번역 조건 `lib/aiTr.ts`, 보이는 글 묶어 보내기·메모리 캐시(앱을 다시 켜도 남는 캐시는 데몬 `ai.rs` + 저장소 `ai_cache.rs`의 암호화 DB 표)
   `hooks/useTranslated.ts`, 번역된 글·짧은 글 `components/Translated.tsx`의 `MessageBody`·`TrText`·`useTrText`).

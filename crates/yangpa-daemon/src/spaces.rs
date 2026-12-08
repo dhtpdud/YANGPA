@@ -44,7 +44,7 @@ pub(crate) struct SpaceRuntime {
 }
 
 /// 상태가 생기기 전에 받은 키 묶음(공간을 만든 기기가 봉인한 첫 상태 키). 상태가 생기면 권한을 확인해 저장. 내 앞으로
-/// 봉인했는데 지금 상태로는 작성자를 모르는 묶음(상태를 아직 다 받지 못함: 확정 기기 인계 등)도 상태가 바뀔 때까지 둡니다.
+/// 봉인했는데 지금 상태로는 작성자를 모르는 묶음(상태를 아직 다 받지 못함: 멤버 관리자 기기 인계 등)도 상태가 바뀔 때까지 둡니다.
 pub(crate) struct Provisional {
     pub(crate) id: EventId,
     pub(crate) header: EventHeader,
@@ -372,7 +372,7 @@ fn build_space_locked(
         report.merge(r);
     }
 
-    // 4. 첫 크루 키 갱신: 확정 기기(나) 바퀴를 바로 한 번 돌려 처음 기기 모두에게 크루 키를 줍니다(묶음 창 없이).
+    // 4. 첫 크루 키 갱신: 멤버 관리자 기기(나) 바퀴를 바로 한 번 돌려 처음 기기 모두에게 크루 키를 줍니다(묶음 창 없이).
     let r = crate::keygroup::committer::round_locked(node, l, space)?;
     out.extend(r.events);
     Ok((out, report))

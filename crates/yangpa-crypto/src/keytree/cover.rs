@@ -66,7 +66,7 @@ pub fn exclusion_cover(
     out
 }
 
-/// 덮개 그룹의 확정 기기 쪽 상태. 작업은 제자리에서 바꾸므로 받아들여질 때까지 복제본을 남겨 둡니다([`KeyTree`]와 같음).
+/// 덮개 그룹의 멤버 관리자 기기 쪽 상태. 작업은 제자리에서 바꾸므로 받아들여질 때까지 복제본을 남겨 둡니다([`KeyTree`]와 같음).
 #[derive(Clone)]
 pub struct CoverGroup {
     pub(crate) space: SpaceId,
@@ -116,7 +116,7 @@ impl CoverGroup {
         }
     }
 
-    /// 넘겨받지 못한 새 확정 기기가 공개 정보(사슬 끝, 지금 멤버)로 이어받습니다. 다음 [`Self::update`]는 새 T·R로
+    /// 넘겨받지 못한 새 멤버 관리자 기기가 공개 정보(사슬 끝, 지금 멤버)로 이어받습니다. 다음 [`Self::update`]는 새 T·R로
     /// 회전합니다.
     pub fn recover(
         space: SpaceId,

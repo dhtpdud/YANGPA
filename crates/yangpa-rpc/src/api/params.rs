@@ -341,11 +341,26 @@ pub struct DeviceRenameParams {
     pub name: String,
 }
 
-/// `crew.set_committer`: 확정 기기로 지정할 기기(소유자·관리자의 활성 기기).
+/// `crew.set_committer`: 멤버 관리자 기기로 지정할 기기(소유자·관리자, 또는 제안을 수락한 멤버의 활성 기기).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommitterSetParams {
     pub space: SpaceId,
     pub device: DeviceId,
+}
+
+/// `crew.offer_committer`: 멤버 관리자 기기를 제안하거나(`on`) 제안·수락을 거둘 멤버.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommitterOfferParams {
+    pub space: SpaceId,
+    pub user: UserId,
+    pub on: bool,
+}
+
+/// `crew.answer_committer`: 받은 제안을 수락할지(거짓이면 거절하거나 이미 한 수락을 물림).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommitterAnswerParams {
+    pub space: SpaceId,
+    pub accept: bool,
 }
 
 // ───────────── 프로필·메모 ─────────────
@@ -1149,7 +1164,7 @@ pub struct InviteRevokeParams {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InviteJoinStatus {
-    /// 확정 기기가 가입 기기를 넣은 크루 키 갱신을 낼 때까지 대기.
+    /// 멤버 관리자 기기가 가입 기기를 넣은 크루 키 갱신을 낼 때까지 대기.
     Pending,
     Joined,
 }

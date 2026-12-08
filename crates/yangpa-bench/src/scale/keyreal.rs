@@ -1,16 +1,16 @@
 //! 실제 키 트리 재기(`yangpa-bench scale --keytree-real 45053,200`).
 //!
-//! [`yangpa_crypto::keytree`]의 확정 기기 코드를 큰 크루에서 그대로 돌려 `KeyUpdate` 인코딩 크기·조각 수·봉인 묶음
-//! 크기·확정 기기 CPU(벽시계, 한 스레드)와 멤버 하나의 적용 시간을 잽니다. 같은 사용자·기기·대상으로 만든 기록을 키
+//! [`yangpa_crypto::keytree`]의 멤버 관리자 기기 코드를 큰 크루에서 그대로 돌려 `KeyUpdate` 인코딩 크기·조각 수·봉인 묶음
+//! 크기·멤버 관리자 기기 CPU(벽시계, 한 스레드)와 멤버 하나의 적용 시간을 잽니다. 같은 사용자·기기·대상으로 만든 기록을 키
 //! 트리 모형([`super::keys::KeyTreeModel`])에도 돌려 나란히 놓습니다. 모형을 실제에 맞추려고 고치지 않습니다.
 //!
-//! - 이벤트 크기는 모형과 같은 식(고정 1,909B + Padmé(4 + 본문))입니다. 서명은 하지 않으므로 확정 기기 CPU에는
+//! - 이벤트 크기는 모형과 같은 식(고정 1,909B + Padmé(4 + 본문))입니다. 서명은 하지 않으므로 멤버 관리자 기기 CPU에는
 //!   이벤트마다 서명 어림([`EVENT_SIGN_SECS`])을 더합니다. 발행할 때마다 첫 조각의 이벤트 ID(조각 바이트의 해시)를
 //!   [`KeyTree::set_last_event`]로 알려 다음 갱신의 `prev`가 실제처럼 실립니다.
 //! - 봉인 묶음 크기는 전송 인코딩([`DeviceBundle::encode`]: 봉투 + 기기 ID + 머클 자리·증명) 그대로 셉니다.
 //! - 상자 키는 키 쌍 16개를 기기들이 나눠 씁니다(봉인은 기기 ID로 나뉘고 캡슐화 비용은 같음).
 //! - 작업 순서: 처음 구성(직접 → 트리는 전체 재키) → 기기 1대 사용자 탈퇴 → 기기 1대 가입 → 밴 물결 →
-//!   시간 회전 → 넘겨받지 못한 확정 기기의 전체 재키(공개 끝에서 [`KeyTree::recover`]).
+//!   시간 회전 → 넘겨받지 못한 멤버 관리자 기기의 전체 재키(공개 끝에서 [`KeyTree::recover`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
@@ -44,10 +44,10 @@ pub struct RealRow {
     pub model: Option<f64>,
     /// 목표(십진 바이트).
     pub target: Option<f64>,
-    /// 확정 기기 CPU 초: 실제(키 계산 벽시계 + 서명 어림), 모형(X-Wing·서명 어림).
+    /// 멤버 관리자 기기 CPU 초: 실제(키 계산 벽시계 + 서명 어림), 모형(X-Wing·서명 어림).
     pub real_cpu: Option<f64>,
     pub model_cpu: Option<f64>,
-    /// 확정 기기 CPU 목표(초).
+    /// 멤버 관리자 기기 CPU 목표(초).
     pub cpu_target: Option<f64>,
     /// 멤버 기기 하나가 합친 페이로드를 적용하는 시간(초).
     pub member_secs: Option<f64>,
@@ -140,7 +140,7 @@ struct Plan {
 
 fn plan(r: &Roster, ban: usize, seed: u64) -> Result<Plan> {
     ensure!(r.users.len() >= 6, "사용자가 너무 적음(기기 8대 이상)");
-    // 기기 1대 사용자(짝수 번째) 중 확정 기기 사용자가 아닌 첫 사용자.
+    // 기기 1대 사용자(짝수 번째) 중 멤버 관리자 기기 사용자가 아닌 첫 사용자.
     let leaver = 2;
     let mut cand: Vec<User> = (3..r.users.len() as User).collect();
     cand.shuffle(&mut StdRng::seed_from_u64(seed));
@@ -208,7 +208,7 @@ fn model_trace(r: &Roster, p: &Plan, seed: u64) -> Trace {
                 },
             ),
             // 모형은 다음 사건 때 묶음 창을 닫으므로 아무것도 바꾸지 않는 사건으로 밴을 바로 냅니다(시간 회전 기준
-            // 시각이 밴 직후가 됨). 하루 뒤 같은 사건에서 시간 회전이 돌고, 확정 기기를 넘겨받지 못함 → 전체 재키.
+            // 시각이 밴 직후가 됨). 하루 뒤 같은 사건에서 시간 회전이 돌고, 멤버 관리자 기기를 넘겨받지 못함 → 전체 재키.
             ev(30_000, Op::Ownership { to: 0 }),
             ev(DAY_MS + 60_000, Op::Ownership { to: 0 }),
             ev(
@@ -270,7 +270,7 @@ fn measure(out: &KeyUpdateOutput, secs: f64, m: &CostModel) -> Result<Measured> 
 /// (데몬 `seal_part`와 같음). 저장 칸 하나의 상한(16MiB)보다 좁습니다.
 const GROUP_ROW_LIMIT: f64 = (8 * 1024 * 1024 - 64 * 1024) as f64;
 
-/// 확정 기기 표의 그룹마다 크기(저장 칸 하나·넘기기 요청 하나): 크루, 크루의 90%를 담은 비공개 트리, 32대만 뺀 덮개.
+/// 멤버 관리자 기기 표의 그룹마다 크기(저장 칸 하나·넘기기 요청 하나): 크루, 크루의 90%를 담은 비공개 트리, 32대만 뺀 덮개.
 /// 예전에는 표 전체를 한 행·한 요청에 담아, 크루 + 큰 비공개 그룹 3 + 덮개 4가 저장 상한(16MiB)을 넘었습니다.
 fn table_rows(
     space: SpaceId,
@@ -316,7 +316,7 @@ fn table_rows(
     };
     Ok(vec![
         row(
-            "확정 기기 표: 크루 칸".into(),
+            "멤버 관리자 기기 표: 크루 칸".into(),
             crew_len,
             Some(GROUP_ROW_LIMIT),
             format!(
@@ -326,19 +326,19 @@ fn table_rows(
             ),
         ),
         row(
-            "확정 기기 표: 비공개 그룹 칸(크루의 90%)".into(),
+            "멤버 관리자 기기 표: 비공개 그룹 칸(크루의 90%)".into(),
             private_len,
             Some(GROUP_ROW_LIMIT),
             format!("기기 {k}대, 만들기 {private_secs:.2}초"),
         ),
         row(
-            "확정 기기 표: 덮개 그룹 칸(32대 뺌)".into(),
+            "멤버 관리자 기기 표: 덮개 그룹 칸(32대 뺌)".into(),
             cover_len,
             Some(GROUP_ROW_LIMIT),
             format!("멤버 {}대", cover.members().len()),
         ),
         row(
-            "확정 기기 표: 크루 + 비공개 3 + 덮개 4 합".into(),
+            "멤버 관리자 기기 표: 크루 + 비공개 3 + 덮개 4 합".into(),
             total,
             None,
             "그룹마다 칸·요청이 따로라 합에는 상한 없음(예전 한 행 상한 16MiB)".into(),
@@ -398,7 +398,7 @@ pub fn run(n: usize, ban: usize, seed: u64, m: &CostModel) -> Result<RealRun> {
     crew.set_last_event(measure(&setup, setup_secs, m)?.first);
     let depth = crew.depth();
 
-    // 멤버 하나(새 확정 기기가 될 사용자 1의 기기)를 따라가며 적용 시간을 잽니다.
+    // 멤버 하나(새 멤버 관리자 기기가 될 사용자 1의 기기)를 따라가며 적용 시간을 잽니다.
     let me = p.new_committer;
     let bundle_of = |out: &KeyUpdateOutput, i: usize| {
         out.bundles
@@ -550,10 +550,10 @@ pub fn run(n: usize, ban: usize, seed: u64, m: &CostModel) -> Result<RealRun> {
         detail: format!("본문 {}B, 감싸기 {}개", mm.body, mm.wraps),
     });
 
-    // 넘겨받지 못한 새 확정 기기: 공개 끝에서 이어받아 전체 재키.
+    // 넘겨받지 못한 새 멤버 관리자 기기: 공개 끝에서 이어받아 전체 재키.
     let tip = ChainTip::after(&out.payload, crew.generation());
     let mut fresh = KeyTree::recover(space, *crew.group(), GroupKind::Crew, tip, &crew.devices());
-    // 새 확정 기기도 사슬에서 마지막 갱신 이벤트를 압니다.
+    // 새 멤버 관리자 기기도 사슬에서 마지막 갱신 이벤트를 압니다.
     fresh.set_last_event(mm.first);
     let t = Instant::now();
     let out = fresh.full_rekey(&[], &[], &cx)?;
@@ -644,7 +644,7 @@ mod tests {
     /// 트리 인코딩이 되는 작은 크루로 끝까지 돌고, 모형 값이 모두 있는지.
     #[test]
     fn small_tree_crew_runs_against_the_model() {
-        let table = |row: &RealRow| row.op.starts_with("확정 기기 표");
+        let table = |row: &RealRow| row.op.starts_with("멤버 관리자 기기 표");
         let r = run(300, 30, 1, &CostModel::default()).expect("실행");
         assert!(r.depth >= 9, "{r:?}");
         assert_eq!(r.rows.len(), 12);

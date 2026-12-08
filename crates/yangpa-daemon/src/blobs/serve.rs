@@ -59,7 +59,7 @@ pub(super) fn handle(node: &Arc<Node>, peer: PeerId, req: YpRequest) -> YpRespon
         Err(_) => return YpResponse::error(WireErrorCode::Internal, "저장소 오류"),
     };
     // 키 조각 블롭(크루 전체 재키의 기기 몫, `keygroup::shards`): 묶음마다 받는 기기에게 봉인돼 있어 멤버 기기면 누구에게나
-    // 내줍니다(각자 제 조각만 엶). 확정 기기 한 곳에 몰리지 않게 받은 멤버도 내줍니다.
+    // 내줍니다(각자 제 조각만 엶). 멤버 관리자 기기 한 곳에 몰리지 않게 받은 멤버도 내줍니다.
     if state.is_member(&user)
         && state.device_belongs(&user, &device)
         && crate::keygroup::shards::is_shard(node, &space, &blob)

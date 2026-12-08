@@ -1353,7 +1353,7 @@ async fn restricted_channels_are_not_pushed_or_notified_to_non_viewers() {
             thread: None,
         })
         .await;
-    // 커밋 확정 기기가 채널 그룹을 이미 만들었으면 보내지지만, 그때도 공간 그룹 키는 쓰지 않습니다.
+    // 멤버 관리자 기기가 채널 그룹을 이미 만들었으면 보내지지만, 그때도 공간 그룹 키는 쓰지 않습니다.
     if r.is_ok() {
         let evs = testkit::stream_events(&a.node, &space, StreamId::Channel(private)).unwrap();
         assert!(
@@ -1383,7 +1383,7 @@ async fn restricted_channels_are_not_pushed_or_notified_to_non_viewers() {
             .then_some(())
     })
     .await;
-    // 채널 그룹은 확정 기기가 묶음 대기(`commit_batch_window`) 뒤에 만들므로, 그 전에 보내면 `1010`입니다.
+    // 채널 그룹은 멤버 관리자 기기가 묶음 대기(`commit_batch_window`) 뒤에 만들므로, 그 전에 보내면 `1010`입니다.
     eventually("A가 숨김 채널 그룹을 만듦", || async {
         testkit::channel_key_seq(&a.node, &space, hidden)
     })

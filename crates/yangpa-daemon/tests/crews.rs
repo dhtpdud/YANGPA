@@ -1,5 +1,5 @@
 //! 크루 영역(B1) 통합 시험: 초대 가입, 3자 대화, 권한·순위(API와 적용 경로), 추방·탈퇴, 비공개 채널, 이모지,
-//! 소유권 이전, 1:1→크루 전환, 포럼 게시글 변경 순서, 초대 만료·횟수·폐기, 커밋 확정 노드가 꺼졌을 때, P2P 전용 채널,
+//! 소유권 이전, 1:1→크루 전환, 포럼 게시글 변경 순서, 초대 만료·횟수·폐기, 커밋 멤버 관리자 기기가 꺼졌을 때, P2P 전용 채널,
 //! 신뢰 스위치, 크루 STUN 서버, 크루 온보딩.
 //!
 //! 노드는 한 프로세스 안에서 127.0.0.1로 직접 연결합니다(`common` 참고). 고정 sleep 없이 조건을 기다립니다.
@@ -123,7 +123,7 @@ async fn wait_member(n: &TestNode, space: SpaceId, user: UserId, present: bool) 
     .await;
 }
 
-/// `joiner`가 `gateway`의 링크로 들어옵니다(커밋 확정 노드가 받아 주면 바로 가입).
+/// `joiner`가 `gateway`의 링크로 들어옵니다(커밋 멤버 관리자 기기가 받아 주면 바로 가입).
 async fn join(gateway: &TestNode, joiner: &TestNode, space: SpaceId) -> InviteJoinStatus {
     connect_both(gateway, joiner).await;
     let url = invite(gateway, space, None, None).await;
@@ -137,8 +137,8 @@ async fn join(gateway: &TestNode, joiner: &TestNode, space: SpaceId) -> InviteJo
     }
     let r = joiner.ok::<m::InviteJoin>(UrlParams { url }).await;
     assert_eq!(r.space, space);
-    // 문은 칸을 띄운 멤버 누구든 받아 줍니다(같은 칸이면 나중에 띄운 멤버, 아니면 먼저 답한 칸). 확정 기기가 아닌 멤버가
-    // 받았으면 확정 기기의 키 갱신을 기다리는 Pending이 맞으므로, 가입이 끝나기를 기다려 그 경우인지 확인합니다.
+    // 문은 칸을 띄운 멤버 누구든 받아 줍니다(같은 칸이면 나중에 띄운 멤버, 아니면 먼저 답한 칸). 멤버 관리자 기기가 아닌 멤버가
+    // 받았으면 멤버 관리자 기기의 키 갱신을 기다리는 Pending이 맞으므로, 가입이 끝나기를 기다려 그 경우인지 확인합니다.
     if door && r.status == InviteJoinStatus::Pending {
         wait_joined(joiner, space).await;
         let st = testkit::space_state(&joiner.node, &space).expect("상태");
@@ -151,7 +151,7 @@ async fn join(gateway: &TestNode, joiner: &TestNode, space: SpaceId) -> InviteJo
         assert_ne!(
             by,
             Some(st.committer),
-            "확정 기기가 받아 준 문 가입이 Pending"
+            "멤버 관리자 기기가 받아 준 문 가입이 Pending"
         );
         return InviteJoinStatus::Joined;
     }
@@ -504,7 +504,7 @@ async fn kicked_member_cannot_read_new_messages_and_is_refused() {
     wait_member(&b, space, c.user(), false).await;
     // 쫓겨난 노드에도 알려 그 화면이 멤버가 아님을 보여 줍니다.
     wait_member(&c, space, c.user(), false).await;
-    // 확정 기기(A)가 C의 기기를 키 그룹에서 빼고(회전) B도 그 갱신을 받음.
+    // 멤버 관리자 기기(A)가 C의 기기를 키 그룹에서 빼고(회전) B도 그 갱신을 받음.
     eventually("C 기기가 공간 그룹에서 빠짐", || async {
         let ma = testkit::key_group_members(&a.node, &space, None)?;
         let mb = testkit::key_group_members(&b.node, &space, None)?;
@@ -1420,7 +1420,7 @@ async fn role_display_filters_views_and_overwrites_replace_channel_permissions()
     assert!(a_roles(&listed).is_empty());
     let roles = b.ok::<m::RoleList>(SpaceParams { space }).await;
     assert!(roles.iter().all(|r| r.id != staff && r.id != admins));
-    // 확정 기기 후보는 곧 관리자 목록이라 B에게는 비어 있습니다.
+    // 멤버 관리자 기기 후보는 곧 관리자 목록이라 B에게는 비어 있습니다.
     let candidates = b
         .ok::<m::CrewCommitterCandidates>(SpaceParams { space })
         .await;
@@ -1672,7 +1672,7 @@ async fn ownership_transfer_moves_owner_and_committer() {
         .await;
     assert_eq!(code(r), ERR_FORBIDDEN, "새 소유자를 추방");
 
-    // 새 확정 기기(B)가 추방을 키 그룹에 반영합니다(회전).
+    // 새 멤버 관리자 기기(B)가 추방을 키 그룹에 반영합니다(회전).
     b.ok::<m::MemberKick>(MemberKickParams {
         space,
         user: c.user(),
@@ -1689,7 +1689,7 @@ async fn ownership_transfer_moves_owner_and_committer() {
     sees_text(&a, space, channel, "새 소유자").await;
 }
 
-/// 새 소유자가 볼 수 없던 비공개 채널이 있어도, 넘긴 뒤 새 확정 기기(새 소유자)가 그 그룹을 계속 바꿀 수 있습니다.
+/// 새 소유자가 볼 수 없던 비공개 채널이 있어도, 넘긴 뒤 새 멤버 관리자 기기(새 소유자)가 그 그룹을 계속 바꿀 수 있습니다.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ownership_transfer_hands_private_channel_groups_to_new_owner() {
     let cl = Cluster::new();
@@ -1722,7 +1722,7 @@ async fn ownership_transfer_hands_private_channel_groups_to_new_owner() {
     })
     .await;
     eventually(
-        "B가 새 소유자·확정 기기이고 비밀방 그룹에 있음",
+        "B가 새 소유자·멤버 관리자 기기이고 비밀방 그룹에 있음",
         || async {
             let st = testkit::space_state(&b.node, &space)?;
             (st.owner == b.user()
@@ -1735,7 +1735,7 @@ async fn ownership_transfer_hands_private_channel_groups_to_new_owner() {
     // 과거 기록 공개 채널이라 넘기는 쪽이 봉인해 준 기록 키로 지난 메시지도 읽습니다.
     sees_text(&b, space, secret, "넘기기 전 비밀").await;
 
-    // 새 확정 기기가 그룹을 바꿉니다: 볼 수 없게 된 옛 소유자와 역할을 잃은 C가 빠짐.
+    // 새 멤버 관리자 기기가 그룹을 바꿉니다: 볼 수 없게 된 옛 소유자와 역할을 잃은 C가 빠짐.
     set_roles(&b, space, c.user(), Vec::new()).await;
     eventually("B가 비밀방 그룹을 자기만 남게 맞춤", || async {
         let mb = testkit::key_group_members(&b.node, &space, Some(secret))?;
@@ -3257,7 +3257,7 @@ async fn crew_door_lets_an_online_member_take_the_join() {
     connect_both(&b, &c).await;
     let r = c.ok::<m::InviteJoin>(UrlParams { url }).await;
     assert_eq!(r.space, space);
-    // 확정 기기(A)가 꺼져 있어 C는 가입 키 묶음을 기다립니다.
+    // 멤버 관리자 기기(A)가 꺼져 있어 C는 가입 키 묶음을 기다립니다.
     assert_eq!(r.status, InviteJoinStatus::Pending);
     wait_member(&b, space, c.user(), true).await;
 
@@ -3353,7 +3353,7 @@ async fn crew_door_old_link_opens_through_a_member_after_a_kick() {
     .await;
     let r = d.ok::<m::InviteJoin>(UrlParams { url: old_link }).await;
     assert_eq!(r.space, space);
-    // 확정 기기(A)가 꺼져 있어 D는 가입 키 묶음을 기다립니다.
+    // 멤버 관리자 기기(A)가 꺼져 있어 D는 가입 키 묶음을 기다립니다.
     assert_eq!(r.status, InviteJoinStatus::Pending);
     wait_member(&b, space, d.user(), true).await;
 }
@@ -3392,7 +3392,7 @@ async fn crew_door_refuses_a_revoked_link() {
     assert!(!testkit::is_pending_join(&c.node, &space));
 }
 
-// ───────────── 11. 커밋 확정 노드가 꺼졌을 때 ─────────────
+// ───────────── 11. 커밋 멤버 관리자 기기가 꺼졌을 때 ─────────────
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn committer_offline_leaves_pending_commit_then_resumes() {
@@ -3409,7 +3409,7 @@ async fn committer_offline_leaves_pending_commit_then_resumes() {
     wait_same_crew_key(&[&a, &b], space).await;
 
     a.shutdown().await;
-    // B가 받아 주지만 확정 기기(A)가 없어 C는 가입 키 묶음을 기다립니다.
+    // B가 받아 주지만 멤버 관리자 기기(A)가 없어 C는 가입 키 묶음을 기다립니다.
     let status = join(&b, &c, space).await;
     assert_eq!(status, InviteJoinStatus::Pending);
     assert!(testkit::is_pending_join(&c.node, &space));
@@ -3440,7 +3440,7 @@ async fn committer_offline_leaves_pending_commit_then_resumes() {
     sees_text(&b, space, channel, "드디어").await;
 }
 
-/// 커밋 대기가 풀리면 확정 기기(내 커밋)와 다른 멤버(받은 커밋) 모두 space.updated를 내서 앱이 다시 읽게 합니다.
+/// 커밋 대기가 풀리면 멤버 관리자 기기(내 커밋)와 다른 멤버(받은 커밋) 모두 space.updated를 내서 앱이 다시 읽게 합니다.
 /// 키 갱신은 해소된 공간 상태를 바꾸지 않아(크루 키 사슬만), 알리지 않으면 앱의 "변경 사항을 확정하는 중…"이 다시
 /// 열 때까지 남습니다.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -5193,7 +5193,7 @@ async fn typing_reaches_members_and_author_search_skips_anonymous() {
 // ───────────── 받은편지함(가입자 키 묶음) ─────────────
 
 /// 가입자에게 봉인한 키 묶음은 가입자의 받은편지함 스트림에만 들어가, 다른 멤버는 gossip·직접 전송·따라잡기 어느
-/// 쪽으로도 한 바이트도 받지 않습니다. 가입자는 확정 기기가 아닌 멤버의 링크로 들어와도(받아 준 기기가 넘겨줌) 그 키로
+/// 쪽으로도 한 바이트도 받지 않습니다. 가입자는 멤버 관리자 기기가 아닌 멤버의 링크로 들어와도(받아 준 기기가 넘겨줌) 그 키로
 /// 지난 기록을 읽고, 시더는 남의 받은편지함을 모르는 스트림과 똑같이 답합니다.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn join_keys_reach_only_the_joiner_inbox() {
@@ -5211,7 +5211,7 @@ async fn join_keys_reach_only_the_joiner_inbox() {
         sees_text(n, space, hist, "가입 전 기록").await;
     }
 
-    // D는 확정 기기(A)가 아닌 B의 링크로 들어옵니다. A와는 연결하지 않아, A가 봉인한 묶음은 B가 받아 넘겨줍니다.
+    // D는 멤버 관리자 기기(A)가 아닌 B의 링크로 들어옵니다. A와는 연결하지 않아, A가 봉인한 묶음은 B가 받아 넘겨줍니다.
     let inviter = create_role(&a, space, "초대 담당", &["create_invite"], 1).await;
     set_roles(&a, space, b.user(), vec![inviter]).await;
     wait_roles(&b, space, b.user(), &[inviter]).await;
@@ -5227,7 +5227,7 @@ async fn join_keys_reach_only_the_joiner_inbox() {
         .collect();
     assert!(
         !ids.is_empty(),
-        "확정 기기가 가입자 받은편지함에 키를 봉인함"
+        "멤버 관리자 기기가 가입자 받은편지함에 키를 봉인함"
     );
     for n in [&b, &d] {
         let got = testkit::stream_events(&n.node, &space, inbox).unwrap();
@@ -5318,7 +5318,7 @@ async fn join_keys_reach_only_the_joiner_inbox() {
     }
 }
 
-/// 키 그룹 스트림: 확정 기기가 비공개 채널의 키 그룹에 낸 묶음은 그 채널을 볼 수 있는 기기만 받고(밀기·따라잡기 모두),
+/// 키 그룹 스트림: 멤버 관리자 기기가 비공개 채널의 키 그룹에 낸 묶음은 그 채널을 볼 수 있는 기기만 받고(밀기·따라잡기 모두),
 /// 시더는 볼 수 없는 멤버에게 모르는 그룹과 똑같이 답합니다. 역할을 빼면 그 멤버에게도 모르는 그룹과 같은 답이 됩니다.
 /// 모든 멤버가 보는 채널은 크루 그룹(공간 스트림)을 써서 비공개 그룹이 없습니다.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -5663,7 +5663,7 @@ async fn header_only_state_event_does_not_hold_join_keys() {
     );
 }
 
-/// 가입자를 받아 준 B가 확정 기기 C의 키 묶음이 나갈 때 꺼져 있었어도, 다시 켜진 B가 확정 기기와 따라잡으며 전달자로서
+/// 가입자를 받아 준 B가 멤버 관리자 기기 C의 키 묶음이 나갈 때 꺼져 있었어도, 다시 켜진 B가 멤버 관리자 기기와 따라잡으며 전달자로서
 /// 가입자의 받은편지함을 당겨 와 넘겨줍니다. 가입자는 상태를 세우기 전에는 B와 공간을 만든 A만 믿는데 A는 그 묶음을
 /// 갖지 않으므로, 이것이 없으면 가입이 끝나지 않습니다. B는 다시 띄울 때 적용된 가입 이벤트에서 전달자임을 다시 셉니다.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -5681,9 +5681,10 @@ async fn joiner_gets_keys_after_gateway_missed_the_bundle() {
     a.ok::<m::CrewSetCommitter>(CommitterSetParams { space, device: dc })
         .await;
     for n in [&a, &b, &c] {
-        eventually(&format!("{}가 본 확정 기기가 C", n.name), || async {
-            (testkit::committer_of(&n.node, &space) == Some(dc)).then_some(())
-        })
+        eventually(
+            &format!("{}가 본 멤버 관리자 기기가 C", n.name),
+            || async { (testkit::committer_of(&n.node, &space) == Some(dc)).then_some(()) },
+        )
         .await;
     }
     wait_same_crew_key(&[&a, &b, &c], space).await;
@@ -5698,12 +5699,12 @@ async fn joiner_gets_keys_after_gateway_missed_the_bundle() {
     assert_eq!(
         r.status,
         InviteJoinStatus::Pending,
-        "확정 기기가 커밋을 붙잡고 있음"
+        "멤버 관리자 기기가 커밋을 붙잡고 있음"
     );
     for n in [&a, &b, &c] {
         wait_member(n, space, d.user(), true).await;
     }
-    // B가 꺼진 채 확정 기기가 묶음을 냅니다(B에게 보내지 못함).
+    // B가 꺼진 채 멤버 관리자 기기가 묶음을 냅니다(B에게 보내지 못함).
     b.shutdown().await;
     testkit::hold_commits(&c.node, false);
     let inbox = StreamId::Inbox(d.user());

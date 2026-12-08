@@ -8,16 +8,16 @@
 //!   ([`KeyFacts::digest`])여야 합니다. 마지막 조각이 들어온 순간 합친 갱신을 판정합니다. 끝나지 않은 갱신은 같은 순번의
 //!   새 머리가 오면 버립니다.
 //! - **제거**: 사슬 멤버였다가 활성 기기가 아니게 된 기기(폐기·탈퇴·추방·밴)는 해소 순서로 "빚"([`CrewKeys::debt`])에
-//!   쌓이고, 자격을 잃게 한 이벤트를 기억합니다([`CrewKeys::lost_by`]). 갱신의 제거 목록은 빚 안이어야 하고(확정 기기가
-//!   자격 있는 기기를 몰래 빼지 못함), 자격을 잃게 한 이벤트가 갱신 머리의 조상인 빚은 모두 담아야 합니다(확정 기기가 본
+//!   쌓이고, 자격을 잃게 한 이벤트를 기억합니다([`CrewKeys::lost_by`]). 갱신의 제거 목록은 빚 안이어야 하고(멤버 관리자 기기가
+//!   자격 있는 기기를 몰래 빼지 못함), 자격을 잃게 한 이벤트가 갱신 머리의 조상인 빚은 모두 담아야 합니다(멤버 관리자 기기가 본
 //!   제거는 빠뜨리지 못함). 머리와 동시인 제거는 다음 갱신으로 넘어갑니다. 해소 순서만으로 "정확히 빚"을 요구하면
-//!   확정 기기가 볼 수 없었던 동시 탈퇴 하나가 이미 적용된 정직한 갱신을 뒤집어(모든 노드에서 사슬이 물러나고 확정
+//!   멤버 관리자 기기가 볼 수 없었던 동시 탈퇴 하나가 이미 적용된 정직한 갱신을 뒤집어(모든 노드에서 사슬이 물러나고 확정
 //!   기기는 전체 재키) 탈퇴가 이어지는 동안 사슬이 서지 못합니다. 조상 관계는 해시로 고정되므로 어느 노드에서나 같습니다.
 //! - **가입**: 가입 기기는 지금 활성 기기이고, 그 기기를 활성으로 만든 가입·기기 목록 갱신이 갱신 머리의 조상이어야
-//!   합니다(확정 기기가 본 것만 넣음, 조상 검사는 [`super::super::ancestry::reaches`]).
+//!   합니다(멤버 관리자 기기가 본 것만 넣음, 조상 검사는 [`super::super::ancestry::reaches`]).
 //! - **받는 기기**: 칸 채우기·봉인 상자 수신자는 갱신 뒤 멤버여야 합니다(설계의 "자격이 있었던 기기"보다 좁음: 확정
 //!   기기가 그룹 밖 기기에게 키를 주는 길이 없음).
-//! - **표 보유 기기**(이 기기 말고 크루 키 표를 가진 기기): 마지막 전체 재키 뒤의 모든 확정 기기(`CommitterChange`·자동
+//! - **표 보유 기기**(이 기기 말고 크루 키 표를 가진 기기): 마지막 전체 재키 뒤의 모든 멤버 관리자 기기(`CommitterChange`·자동
 //!   교체)와 예비 기기(`KeyBackupSet`). 하나라도 소유자·ADMINISTRATOR의 활성 기기가 아니게 되면(폐기·탈퇴·강등)
 //!   [`CrewKeys::rekey_required`]가 켜지고 다음 크루 갱신은 `FullRekey`여야 합니다. 비공개·덮개 그룹은 크루 전체 재키
 //!   뒤 첫 갱신이 새 T여야 합니다(`state::group`).
@@ -27,7 +27,7 @@ use std::sync::Arc;
 
 use yangpa_core::event::EventHeader;
 use yangpa_core::ids::{DeviceId, EventId, KeyGroupId, UserId};
-use yangpa_core::model::{Permissions, SharedMap};
+use yangpa_core::model::SharedMap;
 
 use super::super::KeyPoint;
 use super::super::ancestry::{self, Dag};
@@ -57,7 +57,7 @@ pub struct CrewKeys {
     pub lost_by: SharedMap<DeviceId, EventId>,
     /// 마지막 전체 재키의 순번(없으면 0).
     pub last_rekey: u64,
-    /// 표 보유 기기: 마지막 전체 재키 뒤의 모든 확정 기기와 예비 기기.
+    /// 표 보유 기기: 마지막 전체 재키 뒤의 모든 멤버 관리자 기기와 예비 기기.
     pub holders: imbl::OrdSet<DeviceId>,
     /// `KeyBackupSet`으로 정한 예비 기기.
     pub backup: Option<DeviceId>,
@@ -68,7 +68,7 @@ pub struct CrewKeys {
     /// 조각을 모으는 중인 갱신.
     pub(crate) pending: Option<Box<Pending>>,
     /// 최근 받아들인 갱신의 조각 ID(순번 → 조각 번호 순, [`RECENT_PARTS`]개까지). 멤버는 도착 순서가 아니라 해소기가
-    /// 받아들인 바로 그 조각을 합칩니다(확정 기기가 같은 번호의 조각을 둘 내도 노드마다 같은 키).
+    /// 받아들인 바로 그 조각을 합칩니다(멤버 관리자 기기가 같은 번호의 조각을 둘 내도 노드마다 같은 키).
     pub(crate) recent_parts: imbl::OrdMap<u64, Arc<[EventId]>>,
     /// 사슬 끝 갱신을 마무리한 조각(해소 순서로 마지막). 그룹 갱신이 기준점에 넣어 그 크루 상태에 기댑니다.
     pub tip_part: Option<EventId>,
@@ -198,7 +198,7 @@ impl CrewKeys {
     /// - 가입 기록(`added_by`): 시작 이벤트로(조상 검사 없음). 체크포인트 상태에서 이미 활성인 기기라 어느 노드나 같은
     ///   상태로 확인합니다.
     /// - 자격을 잃게 한 이벤트(`lost_by`): 지웁니다. 남은 빚은 바탕 체크포인트 이벤트가 갱신 머리의 조상일 때 반드시
-    ///   담아야 합니다([`Machine::complete`]). 체크포인트를 본 확정 기기는 그 앞 제거를 모두 봤으므로 원래 규칙보다
+    ///   담아야 합니다([`Machine::complete`]). 체크포인트를 본 멤버 관리자 기기는 그 앞 제거를 모두 봤으므로 원래 규칙보다
     ///   느슨하지 않고, 체크포인트와 동시인 갱신만 다음 갱신으로 미룰 수 있습니다.
     ///
     /// 조각 ID 기록(`recent_parts`, 64순번)과 모으는 중인 갱신(`pending`)은 그대로 둡니다(크기가 묶여 있고, 체크포인트에
@@ -217,7 +217,7 @@ impl CrewKeys {
     }
 }
 
-/// 해소한 크루 키 사슬과, 그 시점 멤버의 활성 기기 → 사용자. 데몬(확정 기기·멤버)과 키 그룹 사슬 판정이 씁니다.
+/// 해소한 크루 키 사슬과, 그 시점 멤버의 활성 기기 → 사용자. 데몬(멤버 관리자 기기·멤버)과 키 그룹 사슬 판정이 씁니다.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyView {
     pub crew: CrewKeys,
@@ -239,18 +239,15 @@ impl Machine {
         }
     }
 
-    /// 표 보유 기기·예비 기기의 자격: 소유자나 ADMINISTRATOR 멤버의 활성 기기(확정 기기와 같은 자격).
+    /// 표 보유 기기·예비 기기의 자격: 그룹 키를 모두 맡길 수 있는 사용자([`SpaceState::key_trusted`]: 소유자,
+    /// ADMINISTRATOR 멤버, 제안을 수락한 멤버)의 활성 기기(멤버 관리자 기기와 같은 자격).
     fn holder_ok(&self, d: &DeviceId) -> bool {
-        self.device_owner.get(d).is_some_and(|u| {
-            *u == self.st.owner
-                || self
-                    .st
-                    .base_permissions(u)
-                    .contains(Permissions::ADMINISTRATOR)
-        })
+        self.device_owner
+            .get(d)
+            .is_some_and(|u| self.st.key_trusted(u))
     }
 
-    /// 사슬이 아직 없으면(키가 없어 표도 없음) 표 보유 기기는 지금 확정 기기와 예비 기기뿐입니다.
+    /// 사슬이 아직 없으면(키가 없어 표도 없음) 표 보유 기기는 지금 멤버 관리자 기기와 예비 기기뿐입니다.
     fn reset_empty_holders(&mut self) {
         if self.keys.seq != 0 {
             return;
@@ -265,7 +262,7 @@ impl Machine {
         self.keys.rekey_required = false;
     }
 
-    /// 상태가 바뀐 뒤: 지금 확정 기기는 표를 가지므로 보유 기기에 넣고, 자격을 잃은 예비 기기는 풀고, 자격을 잃은 보유
+    /// 상태가 바뀐 뒤: 지금 멤버 관리자 기기는 표를 가지므로 보유 기기에 넣고, 자격을 잃은 예비 기기는 풀고, 자격을 잃은 보유
     /// 기기가 있으면 전체 재키를 요구합니다.
     pub(super) fn check_holders(&mut self) {
         if let Some(b) = self.keys.backup
@@ -311,7 +308,9 @@ impl Machine {
         }
         if let Some(d) = device {
             if *d == self.st.committer {
-                return Err(AuthError::Invalid("확정 기기는 예비 기기가 될 수 없음"));
+                return Err(AuthError::Invalid(
+                    "멤버 관리자 기기는 예비 기기가 될 수 없음",
+                ));
             }
             if !self.holder_ok(d) {
                 return Err(AuthError::InvalidCommitter);
@@ -407,8 +406,8 @@ impl Machine {
     fn complete(&mut self, p: Pending, last: EventId, dag: &dyn Dag) -> R {
         let k = &self.keys;
         let g = &p.gathered;
-        // 제거 목록은 빚 안이어야 하고(더 넣으면 확정 기기가 자격 있는 기기를 몰래 뺌), 자격을 잃게 한 이벤트가 머리의
-        // 조상인 빚은 모두 담아야 합니다(빠뜨리면 확정 기기가 본 나간 기기가 새 키를 받음). 머리와 동시인 제거는 확정
+        // 제거 목록은 빚 안이어야 하고(더 넣으면 멤버 관리자 기기가 자격 있는 기기를 몰래 뺌), 자격을 잃게 한 이벤트가 머리의
+        // 조상인 빚은 모두 담아야 합니다(빠뜨리면 멤버 관리자 기기가 본 나간 기기가 새 키를 받음). 머리와 동시인 제거는 확정
         // 기기가 볼 수 없었으니 다음 갱신으로 넘깁니다.
         if g.removed.iter().any(|d| !k.debt.contains(d)) {
             return Err(AuthError::Invalid("제거 목록이 자격을 잃은 기기와 다름"));

@@ -86,6 +86,8 @@ const METHOD_KEYS: Record<MethodName, true> = {
   'crew.disband': true,
   'crew.set_committer': true,
   'crew.committer_candidates': true,
+  'crew.offer_committer': true,
+  'crew.answer_committer': true,
   'crew.set_servers': true,
   'crew.use_servers': true,
   'crew.set_ai_profiles': true,

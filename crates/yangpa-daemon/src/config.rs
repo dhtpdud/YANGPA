@@ -282,14 +282,14 @@ pub struct NodeConfig {
     pub sharing: SharingOptions,
     /// 휘발성 채널 첨부의 RAM 한도.
     pub volatile: VolatileOptions,
-    /// 확정 기기가 키 그룹을 맞추기 전에 기다리는 시간. 그 사이 온 가입·기기 추가·제거를 `KeyUpdate` 하나로 묶습니다.
+    /// 멤버 관리자 기기가 키 그룹을 맞추기 전에 기다리는 시간. 그 사이 온 가입·기기 추가·제거를 `KeyUpdate` 하나로 묶습니다.
     pub commit_batch_window: Duration,
     /// 제거가 계속 들어오면 묶음 창을 이만큼까지 늘립니다(대량 추방을 갱신 하나로). 소유자·관리자의 즉시 요청은 바로.
     pub commit_batch_max: Duration,
     /// 보내는 쪽 규칙: 제거를 반영한 키 갱신을 이만큼 기다린 뒤에는 옛 키로 보내고 `key_rotation_pending`을 켭니다
     /// (`SpaceSettings::strict_rotation`이면 끝없이 기다림).
     pub rotation_wait: Duration,
-    /// 새 확정 기기가 옛 확정 기기의 키 그룹 표를 기다리는 시간. 지나면 공개 끝으로 이어받아 전체 재키합니다.
+    /// 새 멤버 관리자 기기가 옛 멤버 관리자 기기의 키 그룹 표를 기다리는 시간. 지나면 공개 끝으로 이어받아 전체 재키합니다.
     pub key_handover_wait: Duration,
     /// 보관 전용 노드(X3).
     pub archive: ArchiveOptions,

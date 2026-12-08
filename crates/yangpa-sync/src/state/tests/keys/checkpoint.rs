@@ -113,7 +113,7 @@ fn group_updates_below_the_floor_are_late() {
         put_at(&mut gc, &covered, &points),
         Err(AuthError::LateEvent)
     );
-    // 확정 기기도 내기 전에 같은 규칙으로 봅니다.
+    // 멤버 관리자 기기도 내기 전에 같은 규칙으로 봅니다.
     let wa = |anchor: &[EventId], lamport| {
         gc.would_accept(&o.id(), &o.dev(), anchor, lamport, &p1, &points)
     };
@@ -420,7 +420,7 @@ fn covered_prefix_is_folded() {
 }
 
 /// 머리 순번 뒤 갱신 가운데 경계 아래 것(체크포인트를 쓴 기기가 몰랐던 것)은 이미 받은 노드도 버립니다: 머리에서
-/// 시작한 새 멤버는 그것을 늦은 이벤트로 거부하므로, 그래야 모두 같은 사슬을 봅니다. 확정 기기가 경계 위에서 다시
+/// 시작한 새 멤버는 그것을 늦은 이벤트로 거부하므로, 그래야 모두 같은 사슬을 봅니다. 멤버 관리자 기기가 경계 위에서 다시
 /// 낸 갱신은 양쪽 모두 받습니다.
 #[test]
 fn late_updates_above_the_head_are_dropped() {
@@ -471,7 +471,7 @@ fn late_updates_above_the_head_are_dropped() {
         put_at(&mut old, &hidden, &points),
         Err(AuthError::LateEvent)
     );
-    // 확정 기기가 경계 위에서 다시 냅니다.
+    // 멤버 관리자 기기가 경계 위에서 다시 냅니다.
     let again = group_ev(
         w,
         o,
@@ -538,7 +538,7 @@ fn issue_with_head(
 
 /// 처음부터 아는 노드, 체크포인트로 들어온 새 멤버, 저장한 바닥으로 다시 시작한 노드, 바닥 없이 다시 시작한 노드가
 /// 머리 뒤 갱신을 똑같이 판정합니다(검토에서 노드마다 갈렸던 사례):
-/// - 경계 아래 논리 시계·경계 아래 기준점·바탕의 조상만 가리킨 기준점은 어디서나 늦은 갱신(확정 기기의 미리 보기도).
+/// - 경계 아래 논리 시계·경계 아래 기준점·바탕의 조상만 가리킨 기준점은 어디서나 늦은 갱신(멤버 관리자 기기의 미리 보기도).
 /// - 머리 앞에 크루 전체 재키가 있었으면 머리 다음은 어디서나 새 T가 먼저.
 /// - 바탕의 조상을 낀 기준점은 바탕 뒤 것만으로 세고, 되돌리기 검사도 바탕 뒤 것끼리라 어디서나 같음.
 /// - 거짓 멤버 목록은 요약과 달라 버리고, 머리에서 배운 바닥의 크루 순번은 진짜 값(재가입 판정이 맞음).
@@ -756,8 +756,8 @@ fn group_heads_judge_alike_on_every_node() {
     assert_eq!(t.members, set(&devs(&[o, a])));
 }
 
-/// 머리를 쓴 확정 기기가 체크포인트 뒤 관리자에서 내려오면, 그 머리는 어느 노드에서도 쓸 수 없습니다(머리에 작성자를
-/// 실음). 지금 확정 기기가 이어 내면 다시 씁니다.
+/// 머리를 쓴 멤버 관리자 기기가 체크포인트 뒤 관리자에서 내려오면, 그 머리는 어느 노드에서도 쓸 수 없습니다(머리에 작성자를
+/// 실음). 지금 멤버 관리자 기기가 이어 내면 다시 씁니다.
 #[test]
 fn demoted_head_author_is_unusable_everywhere() {
     let mut fx = group_fx();
@@ -823,7 +823,7 @@ fn demoted_head_author_is_unusable_everywhere() {
             p.name
         );
     }
-    // a를 관리자에서 내림(확정 기기는 소유자 기기로 돌아감).
+    // a를 관리자에서 내림(멤버 관리자 기기는 소유자 기기로 돌아감).
     let demote = fx.cr.c.w.ev(o, &[c1.id], set_roles(a, vec![fx.viewer]));
     insert_all(&mut peers, std::slice::from_ref(&demote));
     for p in &peers {
