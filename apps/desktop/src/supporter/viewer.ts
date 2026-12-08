@@ -183,9 +183,14 @@ export function imageFit(v: ViewerPrefs, w?: number, h?: number): '' | 'height' 
   return w >= h ? 'height' : 'width';
 }
 
-/** 채널 화면에 메시지 목록이 그려지는 경우만(Pane.tsx의 MessageList 갈래와 같음): 텍스트 채널, 잠기지 않음, 들어와 있음. */
+/**
+ * 채널 화면에 내용이 그려지는 경우만(Pane.tsx의 ForumView·MessageList 갈래와 같음): 잠기지 않은 포럼, 또는 잠기지 않고
+ * 들어와 있는 텍스트 채널. 포럼은 게시글(스레드 밖 메시지)의 본문·첨부만 보입니다(댓글은 빼고).
+ */
 export function viewerAvailable(c: ChannelView | undefined): boolean {
-  if (!c || c.settings.kind !== 'text' || isLocked(c)) return false;
+  if (!c || isLocked(c)) return false;
+  if (c.settings.kind === 'forum') return true;
+  if (c.settings.kind !== 'text') return false;
   if (c.settings.security === 'volatile' && c.volatile_full) return false;
   return c.settings.join_mode !== 'join_leave' || !!c.joined;
 }

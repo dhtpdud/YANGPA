@@ -6,10 +6,12 @@
 // 이름 앞뒤에는 그 사람이 고른 뱃지 두 개, 이름 아래에는 모은 뱃지를 모두 보입니다(개발자 계정은 원년멤버를 줄 수 있음).
 
 import { Ban, Gauge, Lock, MessageCircle, ShieldCheck, ShieldAlert, UserMinus } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { Profile, SafetyNumberView, UserDeviceView } from '../api/types';
 import { BadgeIcon, ShownBadges, useBadges } from '../components/Badges';
 import { Avatar, ProposeFriendButton, Spinner, StillImg, avatarIndex, useImageBlobSrc } from '../components/common';
+import { ZoomImage } from '../components/ZoomImage';
 import { t, tc } from '../i18n';
 import { formatExpiresIn, formatLastSeen, groupDigits } from '../lib/format';
 import { byLevelDesc, displayName, hasPerm, outranks, roleColor } from '../lib/misc';
@@ -87,6 +89,12 @@ export function FriendProfileModal({ user, tab: initialTab, onClose }: { user: s
   // 접속·마지막 동기화(숨기 중인 사람은 오프라인, 비공개면 시각 없음).
   const shown = friend ?? member;
   const isMe = user === me;
+  // 사진이 있으면 눌러서 원본 크기로 크게 봅니다('공간|블롭', 아바타가 읽는 곳 그대로).
+  const avatarAt = useStore((s) => avatarIndex(s).get(user));
+  const [photo, setPhoto] = useState(false);
+  // Modal은 onClose가 바뀔 때마다 포커스를 다시 잡으므로 같은 함수를 넘깁니다.
+  const closePhoto = useCallback(() => setPhoto(false), []);
+  const avatar = <Avatar id={user} name={name} size={88} online={shown?.online} away={shown?.away} color={profile?.theme_color} className="pf-avatar" />;
 
   const verify = async (verified: boolean) => {
     if (!client) return;
@@ -103,7 +111,13 @@ export function FriendProfileModal({ user, tab: initialTab, onClose }: { user: s
         {banner.src && <StillImg className="pf-banner-img" src={banner.src} onError={banner.onError} />}
       </div>
       <div className="pf-head">
-        <Avatar id={user} name={name} size={88} online={shown?.online} away={shown?.away} color={profile?.theme_color} className="pf-avatar" />
+        {avatarAt ? (
+          <button type="button" className="pf-avatar-btn" title={t('프로필 사진 크게 보기')} aria-label={t('프로필 사진 크게 보기')} onClick={() => setPhoto(true)}>
+            {avatar}
+          </button>
+        ) : (
+          avatar
+        )}
         <div className="pf-actions">
           {friend && !isMe && (
             <button
@@ -336,6 +350,24 @@ export function FriendProfileModal({ user, tab: initialTab, onClose }: { user: s
           </button>
         )}
       </div>
+      {photo && avatarAt && <ProfilePhoto at={avatarAt} name={name} onClose={closePhoto} />}
     </Modal>
+  );
+}
+
+/**
+ * 프로필 사진 크게 보기. 모달 자리는 하나뿐이라 프로필 창을 닫지 않게 body에 바로 겹쳐 그립니다(맨 뒤 .overlay라
+ * Esc는 이 창만 닫음, .modal의 transform 안에 두면 position: fixed가 깨짐).
+ */
+function ProfilePhoto({ at, name, onClose }: { at: string; name: string; onClose: () => void }) {
+  const [space, blob] = at.split('|');
+  const img = useImageBlobSrc(space, blob);
+  return createPortal(
+    <Modal onClose={onClose} size="full" bare className="image-modal">
+      <ZoomImage src={img.src} alt={name} caption={name} onClose={onClose} onError={img.onError} actualSize>
+        <Spinner size={32} />
+      </ZoomImage>
+    </Modal>,
+    document.body,
   );
 }

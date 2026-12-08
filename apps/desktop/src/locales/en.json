@@ -2486,5 +2486,12 @@
   "크루에 참가하는 중": "Joining the crew",
   "지난 기록을 받는 중": "Fetching earlier messages",
   "휘발성 채널은 반응한 사람을 알려 주지 않습니다": "Volatile channels don't show who reacted",
-  "익명 글은 반응한 사람을 가립니다": "Anonymous posts hide who reacted"
+  "익명 글은 반응한 사람을 가립니다": "Anonymous posts hide who reacted",
+  "프로필 사진 크게 보기": "View profile photo",
+  "축소": "Zoom out",
+  "확대": "Zoom in",
+  "실제 크기": "Actual size",
+  "화면에 맞추기": "Fit to screen",
+  "이전 이미지": "Previous image",
+  "다음 이미지": "Next image"
 }

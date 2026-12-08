@@ -96,6 +96,13 @@ export function ContentViewer(props: ViewerProps) {
     if (!available) onClose();
   }, [available, onClose]);
 
+  // 포럼은 채널을 골라도 게시글 목록(스레드 밖 메시지)을 store에 읽지 않으므로 뷰어가 첫 쪽을 읽습니다.
+  const loadLatest = useStore((s) => s.loadLatest);
+  const loaded = !!st?.loaded;
+  useEffect(() => {
+    if (!list && !loaded) void loadLatest(space, channel);
+  }, [list, loaded, space, channel, loadLatest]);
+
   // 남은 항목이 적으면(오래된순이면 처음까지) 이전 메시지를 더 읽습니다. 읽어도 늘지 않으면(실패) 멈추고 다시 시도를 보입니다.
   const want = !!st?.loaded && !reachedStart && !st.loadingOlder && !stalled && (v.order === 'oldest' || items.length - 1 - index <= REFILL_AHEAD);
   useEffect(() => {

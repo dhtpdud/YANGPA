@@ -2,8 +2,8 @@
 // 뷰어 항목 만들기·설정 정리.
 
 import { describe, expect, it } from 'vitest';
-import { ANONYMOUS_USER, type AttachmentView, type MessageView } from '../api/types';
-import { buildViewerItems, DEFAULT_VIEWER, imageFit, parseWords, sanitizeViewer, wavePeaks, type ViewerPrefs } from './viewer';
+import { ANONYMOUS_USER, type AttachmentView, type ChannelView, type MessageView } from '../api/types';
+import { buildViewerItems, DEFAULT_VIEWER, imageFit, parseWords, sanitizeViewer, viewerAvailable, wavePeaks, type ViewerPrefs } from './viewer';
 
 function att(blob: string, mime: string, name = `${blob}.bin`): AttachmentView {
   return { blob, name, mime, size: 1, downloaded: true };
@@ -103,5 +103,13 @@ describe('설정', () => {
     expect(imageFit(DEFAULT_VIEWER)).toBe('');
     expect(imageFit({ ...DEFAULT_VIEWER, fit: 'width' })).toBe('width');
     expect(imageFit({ ...DEFAULT_VIEWER, fill: false }, 1600, 900)).toBe('');
+  });
+
+  it('쓸 수 있는 채널: 잠기지 않은 텍스트·포럼, 음성은 아님', () => {
+    const ch = (kind: string, extra: object = {}) => ({ settings: { kind, security: 'normal', join_mode: 'always' }, ...extra }) as unknown as ChannelView;
+    expect(viewerAvailable(ch('text'))).toBe(true);
+    expect(viewerAvailable(ch('forum'))).toBe(true);
+    expect(viewerAvailable(ch('forum', { locked: true }))).toBe(false);
+    expect(viewerAvailable(ch('voice'))).toBe(false);
   });
 });

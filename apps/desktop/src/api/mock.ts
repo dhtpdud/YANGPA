@@ -2611,7 +2611,13 @@ export class MockBackend {
         }
         // 구간 바로 뒤에서 다시 읽으면(앱의 ‘기록 받기’) 데몬의 따라잡기가 시더에게서 그 구간을 받아 온 것처럼 채웁니다.
         if (!p.thread && p.before) await this.catchUpGap(sp, p.channel, p.before);
-        const list = p.thread ? sp.threads.get(p.thread) ?? [] : sp.messages.get(p.channel) ?? [];
+        // 포럼에서 thread 없이 읽으면 데몬처럼 스레드 밖 메시지, 곧 게시글 머리만(올린 순서).
+        const heads = () =>
+          (sp.posts.get(p.channel) ?? [])
+            .map((x) => this.postHead(sp, x.id))
+            .filter((m): m is MessageView => !!m)
+            .sort((a, b) => a.created_at - b.created_at);
+        const list = p.thread ? sp.threads.get(p.thread) ?? [] : ch.settings.kind === 'forum' ? heads() : sp.messages.get(p.channel) ?? [];
         const limit = Math.max(1, Math.min(200, Number(p.limit ?? 50)));
         let end = list.length;
         if (p.before) {
