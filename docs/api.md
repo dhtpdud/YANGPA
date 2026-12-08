@@ -448,7 +448,7 @@ IP만 보임), 아무도 신뢰하지 않으면 Tor입니다. 크루 신뢰는 �
   볼 수 있는 멤버의 기기만 든 비공개 키 그룹(같은 열람 규칙의 채널끼리 하나)이 생기고 메시지 키(채널 뿌리)는 그 그룹 키에서만
   파생함. 역할 기본 권한이나 멤버별 덮어쓰기로 볼 수 없는 멤버가 하나라도 있는 채널도 같음(크루가 크고 빠지는 기기가 32대
   이하면 크루 트리 위의 덮개 그룹). 휘발성 채널의 `link_previews`
-  기본은 꺼짐. `forum_tags`(`{id, name, emoji?}[]`, 20개까지)는 포럼 채널만. 포럼 채널은 휘발성 불가(게시글 변경이
+  기본은 꺼짐. `history` 기본은 `public`(새 멤버도 지난 글을 봄), 휘발성 채널은 `private`. `forum_tags`(`{id, name, emoji?}[]`, 20개까지)는 포럼 채널만. 포럼 채널은 휘발성 불가(게시글 변경이
   상태 레인에 남음). `ttl_secs: 0`은 수명 없음. `p2p: true`면 P2P 전용 채널: 텍스트·음성만, 셀프 공간 불가, 만든 뒤에도 내가
   관리할 수 있는 채널이어야 함(아니면 `1005`). 채널 생성과 `ChannelTransportSet`을 한 번에 냅니다. 만든 기기도 자동으로
   참여하지 않습니다(`channel.p2p_join` 필요). `anonymous: true`면 익명 채널: 크루만, 카테고리 불가(`1005`). 채널 생성 뒤
@@ -563,7 +563,7 @@ IP만 보임), 아무도 신뢰하지 않으면 Tor입니다. 크루 신뢰는 �
 - `forum.list_posts({space, channel, sort?: "activity" | "created", order?: "desc" | "asc", tags?, tag_match?: "any" | "all", tag?}) → ForumPostView[]`
   — 지운 글 빼고 200개까지. 고정한 글이 먼저, 그다음 `sort`(마지막 활동 시각 또는 처음 쓴 순서)를 `order`대로(기본 새것부터).
   `tags`가 있으면 `tag_match`(기본 `any`: 고른 태그가 하나라도 있는 글, `all`: 글의 태그가 고른 태그와 꼭 같은 글)로 거름.
-  예전 `tag`는 `tags`에 더해짐.
+  예전 `tag`는 `tags`에 더해짐. 미뤄 둔 지난 기록 받기를 시작합니다(`message.list`와 같음).
   익명 게시글은 `anonymous: true`, `author`가 `ANONYMOUS_USER`, `anon_name`에 가명(`MessageView`와 같음), 내 글이면 `mine: true`
   - `ForumPostView = {id, title, tags, author, created_at, last_activity, reply_count, pinned, locked, anonymous?, anon_name?, mine?, featured?, edited_at?, preview, cover?, attachment_count}`
   - `edited_at`: 게시글 본문(`message.edit`)이나 제목·태그(`forum.update_post`, 고정·잠금은 아님)를 마지막으로 고친 때(고친 적

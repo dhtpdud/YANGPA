@@ -109,7 +109,7 @@ export function ChannelSettingsModal({
   const [joinMode, setJoinMode] = useState<JoinMode>(s0?.join_mode ?? 'always');
   const [ttl, setTtl] = useState<TtlChoice>(s0?.ttl.mode ?? 'none');
   const [ttlSecs, setTtlSecs] = useState<number>(s0?.ttl.mode === 'seconds' ? s0.ttl.seconds : 300);
-  const [history, setHistory] = useState<HistoryVisibility>(s0?.history ?? 'private');
+  const [history, setHistory] = useState<HistoryVisibility>(s0?.history ?? 'public');
   const [linkPreviews, setLinkPreviews] = useState<boolean>(s0?.link_previews ?? true);
   const [parentId, setParentId] = useState<string | null>(s0?.parent ?? parent ?? null);
   // 카테고리 안에 만들면 카테고리 권한에서 시작합니다.
@@ -194,8 +194,9 @@ export function ChannelSettingsModal({
   const pickSecurity = (v: SecurityLevel) => {
     setSecurity(v);
     if (v === 'volatile') {
-      // 휘발성 기본값: 링크 미리보기 끔(외부 서버 접속 없음), 5분 수명
+      // 휘발성 기본값: 링크 미리보기 끔(외부 서버 접속 없음), 과거 기록 비공개, 5분 수명
       setLinkPreviews(false);
+      if (!existing) setHistory('private');
       if (ttl === 'none') setTtl('seconds');
     }
     // 첨부 한도를 아직 손대지 않았으면 등급의 기본값으로 맞춥니다(휘발성은 모든 참가자 RAM에 올라가 10MiB).

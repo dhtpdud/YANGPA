@@ -11,6 +11,7 @@ use tracing::{debug, warn};
 use yangpa_core::event::StreamId;
 use yangpa_core::ids::{ChannelId, SpaceId};
 use yangpa_rpc::api::Notification;
+use yangpa_sync::policy::{DataType, SeederPolicy};
 
 use crate::node::Node;
 
@@ -50,7 +51,9 @@ pub(crate) fn floor(node: &Node, space: &SpaceId, channel: &ChannelId) -> u64 {
 
 /// 채널들의 지난 기록을 미룹니다(`crews::on_state_applied`). 경계는 지금 아는 공간 스트림의 끝입니다: 볼 수 있게 한 상태
 /// 이벤트(역할 부여·가입)가 거기 있으므로, 그 뒤에 쓴 글의 논리 시계는 경계보다 큽니다.
-pub(crate) fn defer(node: &Node, space: &SpaceId, channels: Vec<ChannelId>) {
+pub(crate) fn defer(node: &Node, space: &SpaceId, mut channels: Vec<ChannelId>) {
+    let policy = crate::policy::stored_seeder_policy(node, Some(space));
+    channels.retain(|c| !serves_unopened(&policy, c));
     if channels.is_empty() {
         return;
     }
@@ -67,6 +70,35 @@ pub(crate) fn defer(node: &Node, space: &SpaceId, channels: Vec<ChannelId>) {
     }
     save(node, space, &later);
     debug!(space = %space.short(), n = later.len(), "지난 기록을 들어갈 때 받도록 미룸");
+}
+
+/// 열지 않아도 내주는 채널(헤드리스 시더의 `all_channels`·`prefetch`·포함 목록)은 미루지 않습니다. 미루면 그 시더는 들어온
+/// 뒤의 글만 가져, 시더만 켜져 있을 때 새 멤버가 지난 기록을 받을 곳이 없습니다.
+fn serves_unopened(policy: &SeederPolicy, channel: &ChannelId) -> bool {
+    policy.seeds(DataType::Text, Some(channel), None, false)
+}
+
+/// 미뤄 둔 채널 가운데 이제 열지 않아도 내주는 채널(미룬 뒤 시더를 켰거나 그 전 판이 미룸)의 경계를 지웁니다(따라잡기마다).
+/// 지난 기록은 이어지는 채널 따라잡기가 받고, 들어가서 받은 지난 기록처럼 알림이 조용합니다(`is_old`).
+pub(crate) fn open_seeded(node: &Node, space: &SpaceId) {
+    let policy = crate::policy::stored_seeder_policy(node, Some(space));
+    // `open`과 같은 잠금 안에서 표를 읽고 씁니다.
+    let _busy = node.sync.backfilling.lock();
+    let mut later = load(node, space);
+    let before = later.len();
+    let mut opened = node.sync.opened.lock();
+    later.retain(|c, floor| {
+        let keep = !serves_unopened(&policy, c);
+        if !keep {
+            opened.insert((*space, *c), *floor);
+        }
+        keep
+    });
+    drop(opened);
+    if later.len() < before {
+        save(node, space, &later);
+        debug!(space = %space.short(), n = before - later.len(), "시더라 미룬 지난 기록을 받음");
+    }
 }
 
 /// 공간을 지울 때.

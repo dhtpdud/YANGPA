@@ -1201,6 +1201,7 @@ async fn catch_up(node: &Arc<Node>, space: SpaceId, peer: PeerId, pull: Pull) ->
     let Some(state) = state else {
         return Ok(());
     };
+    crate::history::open_seeded(node, &space);
     let index = node.sync.index.get(&space, &state);
     // 채널 토픽을 쓰면 따라가지 않는 모두 보는 채널은 열 때 받습니다(`chantopics::follow`).
     let wanted = crate::chantopics::sync_filter(node, &space, &state, &index);

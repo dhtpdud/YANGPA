@@ -2428,7 +2428,7 @@ export class MockBackend {
           security: p.security ?? 'normal',
           join_mode: p.join_mode ?? 'always',
           ttl: p.ttl_on_leave ? { mode: 'on_leave' } : p.ttl_secs ? { mode: 'seconds', seconds: p.ttl_secs } : { mode: 'none' },
-          history: p.history ?? 'private',
+          history: p.history ?? (p.security === 'volatile' ? 'private' : 'public'),
           link_previews: p.link_previews ?? p.security !== 'volatile',
           position: p.position ?? sp.view.channels.filter((c) => c.settings.parent === (p.parent ?? null)).length,
           overwrites,

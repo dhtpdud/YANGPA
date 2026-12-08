@@ -974,6 +974,127 @@ async fn joiner_gets_channel_history_when_reading() {
     sees_text(&b, space, open, "가입 전 글").await;
 }
 
+/// 포럼 채널도 같습니다: CLI·MCP처럼 `forum.list_posts`로 읽으면 가입 전 글을 받습니다.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn joiner_gets_forum_history_when_listing() {
+    let cl = Cluster::new();
+    let a = cl.node("a").await;
+    let b = cl.node("b").await;
+    let space = create_crew(&a, "포럼 크루").await;
+    let mut p = channel_params(space, "공지", ChannelKind::Forum);
+    p.history = Some(HistoryVisibility::Public);
+    let forum = a.ok::<m::ChannelCreate>(p).await.channel;
+    let old = a
+        .ok::<m::ForumCreatePost>(ForumCreatePostParams {
+            space,
+            channel: forum,
+            title: "가입 전 공지".into(),
+            text: "본문".into(),
+            tags: Vec::new(),
+            attachments: Vec::new(),
+            featured: false,
+        })
+        .await
+        .id;
+    assert_eq!(join(&a, &b, space).await, InviteJoinStatus::Joined);
+    wait_joined(&b, space).await;
+    wait_channel(&b, space, forum).await;
+    catch_up_once(&b, space, &a).await;
+    assert!(
+        testkit::message_text(&b.node, &old).is_none(),
+        "읽기 전에 가입 전 기록을 받음"
+    );
+    eventually(
+        "B가 포럼 목록을 읽어 가입 전 글을 받음",
+        || async {
+            posts(&b, space, forum)
+                .await
+                .iter()
+                .any(|p| p.id == old)
+                .then_some(())
+        },
+    )
+    .await;
+}
+
+/// 열지 않은 채널도 내주는 시더(헤드리스 시더의 `all_channels`·`prefetch`)는 지난 기록을 미루지 않습니다. 가입 전에 켰으면
+/// 가입하자마자, 가입 뒤에 켜면 다음 따라잡기에서 들어간 적 없는 포럼의 가입 전 글까지 받아 둡니다(남에게 내주려고).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn seeder_keeps_history_of_unopened_channels() {
+    use yangpa_rpc::api::SeedSetParams;
+
+    let cl = Cluster::new();
+    let a = cl.node("a").await;
+    let b = cl.node("b").await;
+    let c = cl.node("c").await;
+    let space = create_crew(&a, "시더 크루").await;
+    let mut p = channel_params(space, "공지", ChannelKind::Forum);
+    p.history = Some(HistoryVisibility::Public);
+    let forum = a.ok::<m::ChannelCreate>(p).await.channel;
+    let old = a
+        .ok::<m::ForumCreatePost>(ForumCreatePostParams {
+            space,
+            channel: forum,
+            title: "가입 전 공지".into(),
+            text: "본문".into(),
+            tags: Vec::new(),
+            attachments: Vec::new(),
+            featured: false,
+        })
+        .await
+        .id;
+    b.ok::<m::SeedSet>(SeedSetParams {
+        all_channels: Some(true),
+        ..Default::default()
+    })
+    .await;
+    for n in [&b, &c] {
+        assert_eq!(join(&a, n, space).await, InviteJoinStatus::Joined);
+        wait_joined(n, space).await;
+        wait_channel(n, space, forum).await;
+    }
+    eventually(
+        "가입 전에 시더를 켠 B가 지난 글을 받음",
+        || async { testkit::message_text(&b.node, &old).map(drop) },
+    )
+    .await;
+    catch_up_once(&c, space, &a).await;
+    assert!(
+        testkit::message_text(&c.node, &old).is_none(),
+        "보통 가입자가 들어가기 전에 지난 기록을 받음"
+    );
+    // 크루만 켜는 봇 설치(`seed set --crew … --prefetch on`)와 같습니다.
+    c.ok::<m::SeedSet>(SeedSetParams {
+        space: Some(space),
+        prefetch: Some(true),
+        ..Default::default()
+    })
+    .await;
+    catch_up_once(&c, space, &a).await;
+    assert!(
+        testkit::message_text(&c.node, &old).is_some(),
+        "가입 뒤 시더를 켠 C가 지난 기록을 받지 않음"
+    );
+}
+
+/// `channel.create`의 과거 기록 기본값: 공개(새 멤버도 지난 글을 봄), 휘발성은 비공개.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn channel_history_defaults_to_public_except_volatile() {
+    let cl = Cluster::new();
+    let a = cl.node("a").await;
+    let space = create_crew(&a, "기본값 크루").await;
+    let text = a
+        .ok::<m::ChannelCreate>(channel_params(space, "글", ChannelKind::Text))
+        .await
+        .channel;
+    let mut p = channel_params(space, "휘발", ChannelKind::Text);
+    p.security = Some(SecurityLevel::Volatile);
+    let volatile = a.ok::<m::ChannelCreate>(p).await.channel;
+    let st = testkit::space_state(&a.node, &space).unwrap();
+    assert_eq!(st.channels[&text].history, HistoryVisibility::Public);
+    assert_eq!(st.channels[&volatile].history, HistoryVisibility::Private);
+}
+
 // ───────────── 4-0. gossip 이웃 ─────────────
 
 /// gossip을 쓰는 크루에서 연결이 끊긴 멤버 기기는 이웃 고르기의 다음 바퀴 대상이 됩니다(최근 연결에 성공한 기록이

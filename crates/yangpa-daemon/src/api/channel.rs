@@ -337,7 +337,12 @@ pub(crate) async fn create(
         security,
         join_mode: p.join_mode.unwrap_or(JoinMode::Always),
         ttl: ttl_of(ChatTtl::None, p.ttl_secs, p.ttl_on_leave)?,
-        history: p.history.unwrap_or(HistoryVisibility::Private),
+        // 새 멤버도 지난 공지·글을 보게 기본은 공개. 휘발성은 참가자 RAM의 대화를 새 참가자에게 넘기지 않게 비공개.
+        history: p.history.unwrap_or(if security == SecurityLevel::Volatile {
+            HistoryVisibility::Private
+        } else {
+            HistoryVisibility::Public
+        }),
         // 휘발성 채널은 미리보기 요청이 링크를 밖으로 흘리지 않게 기본으로 끕니다.
         link_previews: p
             .link_previews

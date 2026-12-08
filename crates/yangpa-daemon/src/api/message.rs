@@ -726,6 +726,8 @@ pub(crate) async fn forum_list_posts(
     let (state, ch) = channel_ctx(node, &p.space, &p.channel, Permissions::NONE)?;
     forum_channel(&ch)?;
     let me = me(node)?;
+    // `message.list`처럼 미뤄 둔 지난 기록을 받기 시작합니다(CLI·MCP는 포럼에 이것으로 들어감).
+    crate::history::open(node, &p.space, &p.channel);
     let anonymous_now = state.is_anonymous(&p.channel);
     let sort = match p.sort {
         ForumSort::Activity => yangpa_store::ForumSort::Activity,
