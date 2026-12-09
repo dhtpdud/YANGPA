@@ -201,7 +201,16 @@ async fn pull_pending(node: &Arc<Node>) {
     }
 }
 
-fn unknown(node: &Node, user: &UserId) -> bool {
+/// 체크포인트로 들어와 경계 아래 멤버의 프로필을 아직 다 받아 오지 못한 공간인지([`need_pull`]).
+pub(crate) fn pulling(node: &Node, space: &SpaceId) -> bool {
+    matches!(
+        node.store.get_setting::<SpaceId>(&pull_key(space)),
+        Ok(Some(_))
+    )
+}
+
+/// 프로필을 모르는 사람인지.
+pub(crate) fn unknown(node: &Node, user: &UserId) -> bool {
     matches!(node.store.get_profile(user), Ok(None))
 }
 

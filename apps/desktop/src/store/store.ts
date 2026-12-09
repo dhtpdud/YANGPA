@@ -359,9 +359,9 @@ export interface UpdateView {
 
 /** 공개 저장소의 릴리스 페이지(설정 › 정보의 소스 주소와 같은 저장소). */
 export const RELEASES_URL = 'https://github.com/dhtpdud/YANGPA/releases';
-/** 시작 뒤 첫 확인(Tor가 준비될 시간)과 그 뒤 간격. */
-const UPDATE_FIRST_MS = 2 * 60_000;
+/** 확인 간격. 실패하면(Tor 회로·GitHub 응답) 첫 재시도 간격부터 두 배씩 늘려 다시 봅니다. */
 const UPDATE_EVERY_MS = 6 * 60 * 60_000;
+const UPDATE_RETRY_MS = 30_000;
 /** 창이 이만큼 가려졌다 돌아오면 알림을 놓쳤다고 보고 다시 맞춥니다(잠깐 다른 앱을 보고 온 것까지는 아님). */
 const RESYNC_HIDDEN_MS = 60_000;
 
@@ -382,7 +382,7 @@ export interface Actions {
   mobileBack(): boolean;
   refreshSupporter(): Promise<void>;
   /** 새 판을 확인합니다(`update.check`). `manual`이면 결과·실패를 알림으로 보입니다. */
-  checkUpdate(manual?: boolean): Promise<void>;
+  checkUpdate(manual?: boolean): Promise<boolean>;
   /** 새 판 파일을 받습니다(`direct`면 Tor 대신 일반 인터넷). 앱 안에서 설치할 수 없는 설치본이면 릴리스 페이지를 엽니다. */
   downloadUpdate(direct: boolean): Promise<void>;
   /** 받는 중인 새 판 파일 받기를 멈춥니다(`update.cancel`). */
@@ -541,6 +541,11 @@ const loadedOrder: string[] = [];
 
 export function isVolatile(c: ChannelView | undefined): boolean {
   return c?.settings.security === 'volatile';
+}
+
+/** 초대로 들어와 멤버 관리자 기기의 확정을 기다리는 크루인지(`SpaceSummary.joining`). */
+function isJoining(space: SpaceId): boolean {
+  return useStore.getState().spaces.some((s) => s.space === space && s.joining);
 }
 
 function trustToast(target: TrustTarget, enabled: boolean): string {
@@ -1057,11 +1062,26 @@ export const useStore = create<Store>()((set, get) => {
         // 기본값 사용
       }
       await get().loadAll();
-      const tick = () => {
-        if (get().prefs.updateCheck && get().daemon.state === 'connected') void get().checkUpdate();
+      let retry = UPDATE_RETRY_MS;
+      const tick = async () => {
+        let wait = UPDATE_EVERY_MS;
+        if (get().prefs.updateCheck) {
+          const ok = get().daemon.state === 'connected' && (await get().checkUpdate());
+          wait = ok ? UPDATE_EVERY_MS : retry;
+          retry = ok ? UPDATE_RETRY_MS : Math.min(retry * 2, UPDATE_EVERY_MS);
+        }
+        setTimeout(() => void tick(), wait);
       };
-      setTimeout(tick, UPDATE_FIRST_MS);
-      setInterval(tick, UPDATE_EVERY_MS);
+      // 첫 확인은 Tor가 준비되자마자 합니다(확인이 Tor로 가므로 그 전에는 실패만 함). 오프라인 모드면 켤 때까지 기다립니다.
+      const netReady = (n: Store['net']) => !!n && !n.offline && (n.mode !== 'tor' || (n.bootstrap_progress ?? 0) >= 100);
+      if (netReady(get().net)) void tick();
+      else {
+        const stop = useStore.subscribe((s) => {
+          if (!netReady(s.net)) return;
+          stop();
+          void tick();
+        });
+      }
     },
 
     loadAll() {
@@ -1138,16 +1158,17 @@ export const useStore = create<Store>()((set, get) => {
 
     async checkUpdate(manual) {
       const c = get().client;
-      if (!c) return;
+      if (!c) return false;
       const r = manual ? await get().call(c.call('update.check', {})) : await c.call('update.check', {}).catch(() => undefined);
-      if (!r) return;
+      if (!r) return false;
       if (!r.newer) {
         if (manual) get().toast('success', t('최신 버전입니다'));
-        return;
+        return true;
       }
       const cur = get().update;
       if (cur?.latest !== r.latest) set({ update: { latest: r.latest } });
       else if (manual && cur.dismissed) set({ update: { ...cur, dismissed: false } });
+      return true;
     },
     async downloadUpdate(direct) {
       const { client: c, update: u } = get();
@@ -1251,7 +1272,8 @@ export const useStore = create<Store>()((set, get) => {
             }
             void get().refreshSpaces();
           } catch (e) {
-            if (e instanceof RpcError && e.code === ErrorCode.NotFound) {
+            // 상태를 아직 못 푼 가입 대기는 공간을 읽을 수 없어도 레일의 기다리는 자리로 둡니다.
+            if (e instanceof RpcError && e.code === ErrorCode.NotFound && !isJoining(space)) {
               const views = { ...get().views };
               delete views[space];
               set({ views, spaces: get().spaces.filter((s) => s.space !== space) });
@@ -1693,6 +1715,8 @@ export const useStore = create<Store>()((set, get) => {
     },
 
     async selectSpace(space) {
+      // 멤버 관리자 기기가 확정해 주기 전에는 크루 키가 없어 아무것도 읽을 수 없습니다.
+      if (isJoining(space)) return;
       const view = await get().ensureSpace(space);
       if (!view) return;
       const ch = defaultChannel(view, get().prefs.lastChannel[space]);
@@ -1703,6 +1727,7 @@ export const useStore = create<Store>()((set, get) => {
     },
 
     async selectChannel(space, channel, keepSearch = false) {
+      if (isJoining(space)) return;
       const view = get().views[space] ?? (await get().ensureSpace(space));
       const c = view?.channels.find((x) => x.channel === channel);
       const key = chKey(space, channel);

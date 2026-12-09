@@ -2051,6 +2051,7 @@
   "채팅 기록을 받는 중…": "Mengambil riwayat obrolan…",
   "프로필 사진을 받는 중…": "Mengambil foto profil…",
   "크루 사진을 받는 중…": "Mengambil gambar kru…",
+  "프로필 사진·배너와 크루 사진을 받는 중…": "Mengambil foto profil, banner, dan gambar kru…",
   "마무리하는 중…": "Menyelesaikan…",
   "새 기기 연결": "Hubungkan perangkat baru",
   "새 기기에서 ‘내 다른 기기와 연결’을 고른 뒤 이 QR을 찍거나 링크를 넣으세요. 이 기기에서 허용해야만 들어옵니다. 내 기기를 모두 잃으면 계정을 다시 찾을 수 없으니, 쓸 기기를 미리 연결해 두세요.": "Di perangkat baru, pilih “Hubungkan dengan perangkat saya yang lain”, lalu pindai kode QR ini atau masukkan tautannya. Perangkat itu hanya bisa masuk jika Anda mengizinkannya di perangkat ini. Jika semua perangkat Anda hilang, akun tidak bisa ditemukan lagi, jadi hubungkan dulu perangkat yang akan Anda pakai.",
@@ -2328,5 +2329,13 @@
   "실제 크기": "Ukuran asli",
   "화면에 맞추기": "Sesuaikan dengan layar",
   "이전 이미지": "Gambar sebelumnya",
-  "다음 이미지": "Gambar berikutnya"
+  "다음 이미지": "Gambar berikutnya",
+  "크루 가입 취소": "Batalkan bergabung ke kru",
+  "가입을 취소하고 이 기기에서 받은 크루 데이터를 지웁니다. 다시 들어가려면 초대 링크가 다시 있어야 합니다.": "Membatalkan bergabung dan menghapus data kru yang diterima perangkat ini. Untuk bergabung lagi, Anda memerlukan tautan undangan lagi.",
+  "가입 취소": "Batalkan bergabung",
+  "멤버 기기와 크루 기록을 맞추는 중…": "Menyelaraskan catatan kru dengan perangkat anggota…",
+  "멤버 프로필을 받는 중…": "Mengambil profil anggota…",
+  "첫 동기화 {n}/{steps}단계: {what}": "Sinkronisasi pertama, langkah {n}/{steps}: {what}",
+  "{done}/{total} 받음 · {left}개 남음": "{done}/{total} diterima · {left} tersisa",
+  "멤버 관리자 기기가 가입을 확정하기를 기다리는 중입니다. 확정되면 들어갈 수 있습니다.": "Menunggu perangkat pengelola anggota mengonfirmasi keanggotaan Anda. Anda bisa masuk setelah dikonfirmasi."
 }

@@ -1779,12 +1779,18 @@ fn spawn_sweep(node: &Arc<Node>) {
     });
 }
 
-/// 프로필 색인을 다시 만들고, 휴면이 아닌 공간의 이모지·아이콘과 친구 프로필 이미지를 받을 블롭에 넣습니다.
-/// 가끔 지워진 메시지·떠난 공간의 첨부를 지웁니다.
+/// 프로필 색인을 다시 만들고, 휴면이 아닌 공간의 이모지·아이콘과 친구 프로필 이미지(미리 받는 시더면 크루 멤버 것도)를
+/// 받을 블롭에 넣습니다. 가끔 지워진 메시지·떠난 공간의 첨부를 지웁니다.
 fn sweep(node: &Arc<Node>) {
     let n = node.blobs.sweeps.fetch_add(1, Ordering::Relaxed);
     rebuild_profile_index(node);
     let Ok(me) = node.me() else { return };
+    let online: HashSet<UserId> = node
+        .peers
+        .authed_peers()
+        .into_iter()
+        .map(|(_, u, _)| u)
+        .collect();
     for space in node.space_ids() {
         if policy::is_marked_dormant(node, &space) {
             continue;
@@ -1824,10 +1830,22 @@ fn sweep(node: &Arc<Node>) {
         {
             want_icon(node, space, &pp, icon);
         }
-        // 친구(1:1 공간 상대)의 프로필 이미지만 미리 받습니다. 크루 멤버의 것은 화면이 직접 요청합니다(blob.fetch).
-        if state.kind == SpaceKind::Space && pp.wants(DataType::Image) {
+        // 친구(1:1 공간 상대)의 프로필 이미지는 미리 받습니다. 크루 멤버의 것은 화면이 직접 요청하지만(blob.fetch), 미리
+        // 받기를 켠 시더(헤드리스 봇)는 받아 두어 주인이 꺼져 있을 때도 다른 멤버에게 내줍니다.
+        let seeder = state.kind == SpaceKind::Crew && {
+            let p = policy::stored_seeder_policy(node, Some(&space));
+            p.prefetch && p.seeds(DataType::Image, None, None, true)
+        };
+        if (state.kind == SpaceKind::Space || seeder) && pp.wants(DataType::Image) {
             for u in state.members.keys().filter(|u| **u != me.user()) {
                 if let Ok(Some(sp)) = node.store.get_profile(u) {
+                    if online.contains(u) {
+                        // 주인이 꺼져 있던 동안 포기했을 수 있으니 주인 기기가 닿으면 다시 받습니다.
+                        let mut m = node.blobs.mgr.lock();
+                        for b in [sp.profile.avatar, sp.profile.banner].iter().flatten() {
+                            m.gave_up.remove(b);
+                        }
+                    }
                     want_profile_images(node, space, &pp, &sp.profile);
                 }
             }
@@ -1898,19 +1916,59 @@ pub(crate) fn first_sync_images(node: &Node) -> ((u32, u32), (u32, u32)) {
             own = true;
         }
     }
-    let settled = |b: &BlobId| {
-        is_downloaded(node, b) || {
-            let m = node.blobs.mgr.lock();
-            !m.wants.contains_key(b) || m.gave_up.contains(b) || m.retry.contains_key(b)
-        }
-    };
     let count = |s: &BTreeSet<BlobId>| {
         (
-            s.iter().filter(|b| settled(b)).count() as u32,
+            s.iter().filter(|b| settled(node, b)).count() as u32,
             s.len() as u32,
         )
     };
     (count(&profiles), count(&icons))
+}
+
+/// 첫 동기화가 기다릴 사진을 다 셈한 것으로 볼지: 받았거나, 한 번 받기에 실패·포기했거나, 받을 것에 없음.
+fn settled(node: &Node, b: &BlobId) -> bool {
+    is_downloaded(node, b) || {
+        let m = node.blobs.mgr.lock();
+        !m.wants.contains_key(b) || m.gave_up.contains(b) || m.retry.contains_key(b)
+    }
+}
+
+/// 가입한 크루의 첫 동기화가 사진을 기다릴 멤버 수.
+/// shortcut: 큰 크루는 멤버 목록 앞쪽 이만큼만 기다리고 나머지는 화면이 요청할 때 받음, 온라인 순으로 고를 일이 생기면 바꿈.
+const CREW_SYNC_IMAGE_MEMBERS: usize = 100;
+
+/// 가입한 크루의 첫 동기화가 기다릴 사진(크루 사진, 나 말고 멤버의 프로필 사진·배너)을 받을 블롭에 넣고 돌려줍니다.
+/// 이미지 자동 받기를 끈 공간이면 비어 있습니다.
+pub(crate) fn want_crew_images(node: &Node, space: SpaceId) -> Vec<BlobId> {
+    let (Some(state), Ok(me)) = (node.space_state(&space), node.me()) else {
+        return Vec::new();
+    };
+    let pp = policy::peer_policy(node, Some(&space));
+    if !pp.wants(DataType::Image) {
+        return Vec::new();
+    }
+    let mut out = BTreeSet::new();
+    if let Some(icon) = state.settings.icon {
+        want_icon(node, space, &pp, icon);
+        out.insert(icon);
+    }
+    let members = state.members.keys().filter(|u| **u != me.user());
+    for u in members.take(CREW_SYNC_IMAGE_MEMBERS) {
+        if let Ok(Some(sp)) = node.store.get_profile(u) {
+            want_profile_images(node, space, &pp, &sp.profile);
+            out.extend([sp.profile.avatar, sp.profile.banner].into_iter().flatten());
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// 가입한 크루의 첫 동기화가 기다리는 사진을 다 셈한 것으로 볼지: 받았거나, 포기했거나, 받을 것에 없음.
+/// [`settled`]와 달리 한 번 실패해 다시 받기를 기다리는 것은 아직입니다(멤버 기기가 덜 닿았을 수 있음, 멈춤 한도가 끝냄).
+pub(crate) fn crew_image_settled(node: &Node, b: &BlobId) -> bool {
+    is_downloaded(node, b) || {
+        let m = node.blobs.mgr.lock();
+        !m.wants.contains_key(b) || m.gave_up.contains(b)
+    }
 }
 
 /// 프로필 이미지(아바타·배너)를 이 공간에서 받을 블롭에 넣습니다.

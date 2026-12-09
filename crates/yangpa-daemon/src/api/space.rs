@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use yangpa_core::ids::{ChannelId, SpaceId};
-use yangpa_core::model::{Permissions, SpaceState};
+use yangpa_core::model::{Permissions, SpaceKind, SpaceState};
 use yangpa_core::time::Timestamp;
 use yangpa_rpc::RpcError;
 use yangpa_rpc::api::{ChannelView, MemberView, SpaceSummary, SpaceView, m};
@@ -13,7 +13,7 @@ use super::role::ShownRoles;
 use super::{CallCtx, P, R, me};
 use crate::error::Error;
 use crate::node::Node;
-use crate::{identity, keygroup, messages, p2p, spaces, voice, volatile};
+use crate::{crews, identity, keygroup, messages, p2p, spaces, voice, volatile};
 
 fn dormant(node: &Node, space: &SpaceId) -> bool {
     node.spaces.read().get(space).is_some_and(|r| r.dormant)
@@ -100,6 +100,21 @@ pub(crate) async fn list(node: &Arc<Node>, ctx: &CallCtx, _p: P<m::SpaceList>) -
             continue;
         }
         let Some(state) = node.space_state(&space) else {
+            // 상태를 풀기 전인 가입 대기도 레일에 기다리는 자리로 보이게 싣습니다(이름 모름).
+            if crews::joining(node, &space) {
+                out.push(SpaceSummary {
+                    space,
+                    kind: SpaceKind::Crew,
+                    name: String::new(),
+                    icon: None,
+                    unread: 0,
+                    mention: 0,
+                    dormant: false,
+                    member_count: 0,
+                    joining: true,
+                    first_sync: None,
+                });
+            }
             continue;
         };
         let unread = unread_map(node, &space)?;
@@ -112,6 +127,8 @@ pub(crate) async fn list(node: &Arc<Node>, ctx: &CallCtx, _p: P<m::SpaceList>) -
             mention: unread.values().map(|u| u.1).sum(),
             dormant: dormant(node, &space),
             member_count: state.members.len() as u32,
+            joining: crews::joining(node, &space),
+            first_sync: crews::first_sync(node, &space),
         });
     }
     Ok(out)

@@ -165,6 +165,13 @@ pub struct SpaceSummary {
     pub dormant: bool,
     #[serde(default)]
     pub member_count: u32,
+    /// 초대로 들어와 멤버 관리자 기기가 크루 키 그룹에 넣어 주기를 기다리는 중(들어갈 수 없음). 상태를 아직 못 풀었으면
+    /// `name`이 비어 있고 `space.get`은 `not_found`입니다.
+    #[serde(default)]
+    pub joining: bool,
+    /// 가입이 끝난 뒤 첫 동기화가 도는 중이면 그 진행.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_sync: Option<SyncProgress>,
 }
 
 /// `space.get`: 해소된 공간 상태.
@@ -950,6 +957,15 @@ pub enum SyncStep {
     Finishing,
 }
 
+/// 가입한 크루의 첫 동기화가 지금 받는 것(`space.list`의 `first_sync`, `space.sync_progress`). 이 순서로 끝나고
+/// `history`(멤버 기기와 따라잡기 한 바퀴, 0/1), `profiles`(멤버 프로필), `icons`(크루 사진과 멤버 프로필 사진·배너)만 씁니다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncProgress {
+    pub step: SyncStep,
+    pub done: u32,
+    pub total: u32,
+}
+
 /// QR 코드: `size`×`size` 칸, `modules`는 위 줄부터 칸마다 `1`(검정)·`0`(흰색).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QrCode {
@@ -1578,11 +1594,14 @@ mod tests {
             mention: 1,
             dormant: false,
             member_count: 4,
+            joining: false,
+            first_sync: None,
         };
         let v = serde_json::to_value(&s).unwrap();
         assert_eq!(v["kind"], "crew");
         assert_eq!(v["member_count"], 4);
         assert!(v.get("icon").is_none());
+        assert!(v.get("first_sync").is_none());
 
         let mut settings = ChannelSettings::text("공지");
         settings.kind = ChannelKind::Forum;

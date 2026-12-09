@@ -11,7 +11,8 @@ use super::params::DeviceLinkRequestView;
 use super::serde_util::SecretString;
 use super::types::{
     BridgesView, CheckpointAlertKind, DeviceLinkStatus, FlairView, MessageView, NetStatus,
-    PendingConfirmation, PresenceView, SyncStep, Topology, TransferRates, VoiceParticipant,
+    PendingConfirmation, PresenceView, SyncProgress, SyncStep, Topology, TransferRates,
+    VoiceParticipant,
 };
 use crate::server::AuthInfo;
 
@@ -177,6 +178,13 @@ pub enum Notification {
         done: u32,
         total: u32,
     },
+    /// 가입한 크루의 첫 동기화 진행이 바뀜(바뀔 때만, `space.list`의 `first_sync`와 같음). `progress`가 없으면 끝났습니다.
+    #[serde(rename = "space.sync_progress")]
+    SpaceSyncProgress {
+        space: SpaceId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        progress: Option<SyncProgress>,
+    },
     /// 후원 확인 상태가 바뀌었거나 로그인이 끝났음. `supporter.status`로 다시 읽습니다. 로그인이 실패했으면 `error`.
     #[serde(rename = "supporter.updated")]
     SupporterUpdated {
@@ -254,6 +262,7 @@ impl Notification {
         "device.link_result",
         "device.synced",
         "device.sync_progress",
+        "space.sync_progress",
         "supporter.updated",
         "subrole.updated",
         "update.progress",
@@ -293,6 +302,7 @@ impl Notification {
             Notification::DeviceLinkResult { .. } => "device.link_result",
             Notification::DeviceSynced => "device.synced",
             Notification::DeviceSyncProgress { .. } => "device.sync_progress",
+            Notification::SpaceSyncProgress { .. } => "space.sync_progress",
             Notification::SupporterUpdated { .. } => "supporter.updated",
             Notification::SubroleUpdated { .. } => "subrole.updated",
             Notification::UpdateProgress { .. } => "update.progress",
@@ -308,6 +318,7 @@ impl Notification {
             | Notification::MessageUpdated { space, .. }
             | Notification::MessageExpired { space, .. }
             | Notification::SpaceUpdated { space }
+            | Notification::SpaceSyncProgress { space, .. }
             | Notification::FriendAccepted { space, .. }
             | Notification::VoiceSignal { space, .. }
             | Notification::VoiceMedia { space, .. }

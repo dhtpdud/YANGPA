@@ -12,7 +12,7 @@
 //! 8. 관리자에서 내려온 옛 멤버 관리자 기기(표 보유 기기)는 크루 전체 재키로 끊김: 그 기기가 남긴 표의 키는 지금 키가 아님.
 //! 9. 기기 256대를 넘는 크루(트리 인코딩): 지어낸 멤버로 크기를 채워 가입·회전·새 실제 멤버를 확인.
 //! 10. 가입 묶음보다 오래된 상태 키는 가입자가 멤버에게 물어(`GetStateKeys`) 상태를 끝까지 세움(묶음 크기는 크루 나이와
-//!     상관없음). 멤버가 아니면 받지 못함.
+//!     상관없음). 멤버가 아니면 받지 못함. 가입 대기 중에는 묶음이 잘려 세운 옛 상태에 없는 받아 준 멤버에게도 물음.
 //! 11. 보기 규칙이 있는 채널은 처음부터 비공개 그룹. 크루 채널의 기록 공개 끄기와 같은 바퀴의 가입: 가입 전진보다 크루 R
 //!     새로 하기가 먼저(`crew_flip_with_a_join_in_the_same_round_refreshes_crew_r_first`).
 //! 12. 기록 공개 끄기와 같은 바퀴의 가입: 그룹 R을 먼저 새로 하고 가입은 다음 바퀴.
@@ -992,6 +992,77 @@ async fn joiner_fetches_older_state_keys_from_members() {
         testkit::current_state_key_id(&a.node, &space),
         "물어 받은 옛 키가 지금 키를 바꿈"
     );
+}
+
+/// 가입 묶음(이벤트 512개 한도)에 크루 앞부분만 담기고, 받아 준 멤버 B의 가입과 채널 이름 바꾸기는 그 뒤 전체 재키로
+/// 바뀐 상태 키로 쓰였으며, 멤버 관리자 기기 A가 꺼져 있으면: 새 멤버 C는 앞부분만 연 옛 상태(B가 멤버가 아님)를
+/// 세웁니다. 가입 대기 중에는 받아 준 B에게 상태 키를 계속 물어 바뀐 이름까지 봅니다(예전에는 옛 상태의 멤버에게만
+/// 물어 A가 돌아올 때까지 옛 채널·옛 이름에 멈춤).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pending_joiner_asks_gateway_for_state_keys_past_a_cut_bundle() {
+    common::init_tracing();
+    let cl = Cluster::new();
+    let a = cl.node("a").await;
+    let b = cl.node("b").await;
+    let c = cl.node("c").await;
+    let space = create_crew(&a, "긴 크루").await;
+    let channel = a.first_channel(space).await;
+    for i in 0..520 {
+        let mut p = ChannelUpdateParams::new(space, channel);
+        p.topic = Some(format!("주제 {i}"));
+        a.ok::<m::ChannelUpdate>(p).await;
+    }
+    let before = testkit::crew_key_seq(&a.node, &space).expect("크루 순번");
+    let before_key = testkit::current_state_key_id(&a.node, &space);
+    testkit::force_full_rekey(&a.node, space);
+    wait_crew_kind(&a, space, before, "full_rekey").await;
+    eventually("새 상태 키", || async {
+        (testkit::current_state_key_id(&a.node, &space) != before_key).then_some(())
+    })
+    .await;
+    // 묶음이 잘려 B도 처음엔 가입 대기로 시작해 따라잡기로 끝냅니다.
+    connect_both(&a, &b).await;
+    let url = invite_url(&a, space, Some(1)).await;
+    b.ok::<m::InviteJoin>(UrlParams { url }).await;
+    let me = b.user();
+    eventually("b 가입 완료", || async {
+        let st = testkit::space_state(&b.node, &space)?;
+        (st.is_member(&me) && testkit::crew_key_seq(&b.node, &space).is_some()).then_some(())
+    })
+    .await;
+    let inviter = create_role(&a, space, "초대 담당", &["create_invite"], 1).await;
+    set_roles(&a, space, b.user(), vec![inviter]).await;
+    let mut p = ChannelUpdateParams::new(space, channel);
+    p.name = Some("new-name".into());
+    a.ok::<m::ChannelUpdate>(p).await;
+    eventually("B가 바뀐 이름을 봄", || async {
+        let st = testkit::space_state(&b.node, &space)?;
+        (st.channels.get(&channel)?.name == "new-name").then_some(())
+    })
+    .await;
+
+    a.shutdown().await;
+    connect_both(&b, &c).await;
+    let url = eventually("B가 초대 링크를 만듦", || async {
+        b.call::<m::InviteCreate>(InviteCreateParams {
+            space,
+            expires_in_secs: None,
+            max_uses: Some(1),
+            roles: Vec::new(),
+        })
+        .await
+        .ok()
+        .map(|r| r.url)
+    })
+    .await;
+    let r = c.ok::<m::InviteJoin>(UrlParams { url }).await;
+    assert_eq!(r.status, InviteJoinStatus::Pending);
+    eventually("C가 A 없이 바뀐 이름을 봄", || async {
+        let st = testkit::space_state(&c.node, &space)?;
+        (st.channels.get(&channel)?.name == "new-name").then_some(())
+    })
+    .await;
+    assert!(testkit::is_pending_join(&c.node, &space));
 }
 
 // ───────────── 11. 부모 상한을 넘는 동시 가입 ─────────────

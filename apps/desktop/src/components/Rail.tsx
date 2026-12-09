@@ -1,15 +1,15 @@
 // 왼쪽 끝 레일: 홈(친구·1대1), 안 읽은 1대1, 크루 목록, 크루 만들기·참가, 지금 전체 속도와 네트워크 상태.
 
-import { Compass, Library, Plus, Shield, Users } from 'lucide-react';
+import { Compass, Library, LogOut, Plus, Shield, Users } from 'lucide-react';
 import { useState } from 'react';
-import type { SpaceId, SpaceSummary } from '../api/types';
+import type { SpaceId, SpaceSummary, SyncProgress, SyncStep } from '../api/types';
 import { t } from '../i18n';
 import { formatRate } from '../lib/format';
 import { colorFromId, cx, initials } from '../lib/misc';
 import { isMuted } from '../lib/notify';
 import { useStore } from '../store/store';
-import { useImageBlobSrc } from './common';
-import { openPersonMenu } from './menus';
+import { Popover, useImageBlobSrc } from './common';
+import { MenuButton, openPersonMenu } from './menus';
 import { SpaceMenu } from './Sidebar';
 
 /** 크루 메뉴는 열린 동안만 그 크루 보기를 구독합니다(보기를 아직 못 읽었으면 띄우지 않음). */
@@ -18,32 +18,108 @@ function RailMenu({ space, anchor, onClose }: { space: SpaceId; anchor: DOMRect;
   return view ? <SpaceMenu space={view} anchor={anchor} onClose={onClose} /> : null;
 }
 
-/** 크루는 오른쪽 클릭으로 크루 메뉴를, 1대1은 상대 사람 메뉴를 엽니다. */
+/** 확정을 기다리는 크루의 메뉴: 가입 취소만(크루 키가 없어 다른 항목은 쓸 수 없음). */
+function JoiningMenu({ space, anchor, onClose }: { space: SpaceId; anchor: DOMRect; onClose: () => void }) {
+  const openModal = useStore((s) => s.openModal);
+  const cancel = () => {
+    onClose();
+    openModal({
+      kind: 'confirm',
+      title: t('크루 가입 취소'),
+      body: t('가입을 취소하고 이 기기에서 받은 크루 데이터를 지웁니다. 다시 들어가려면 초대 링크가 다시 있어야 합니다.'),
+      danger: true,
+      confirmLabel: t('가입 취소'),
+      onConfirm: async () => {
+        const s = useStore.getState();
+        if (!s.client) return;
+        if ((await s.call(s.client.call('crew.leave', { space }))) !== undefined) await s.refreshSpaces();
+      },
+    });
+  };
+  return (
+    <Popover anchor={anchor} onClose={onClose} placement="bottom-start" className="menu">
+      <MenuButton icon={<LogOut size={15} />} label={t('가입 취소')} danger onClick={cancel} />
+    </Popover>
+  );
+}
+
+const CREW_SYNC_STEPS: SyncStep[] = ['history', 'profiles', 'icons'];
+
+/**
+ * 가입한 크루의 첫 동기화 고리(0~100)와 툴팁 문구. 단계마다 같은 몫을 주고 지금 단계 안은 받은 수로 채웁니다. 첫 단계(멤버
+ * 기기와 따라잡기 한 바퀴)는 셀 것이 없어 남은 수를 적지 않습니다.
+ */
+export function crewSyncView(p: SyncProgress): { pct: number; text: string } {
+  const i = Math.max(0, CREW_SYNC_STEPS.indexOf(p.step));
+  const pct = Math.round(((i + (p.total > 0 ? Math.min(p.done / p.total, 1) : 0)) / CREW_SYNC_STEPS.length) * 100);
+  const what = i === 1 ? t('멤버 프로필을 받는 중…') : i === 2 ? t('프로필 사진·배너와 크루 사진을 받는 중…') : t('멤버 기기와 크루 기록을 맞추는 중…');
+  const lines = [t('첫 동기화 {n}/{steps}단계: {what}', { n: i + 1, steps: CREW_SYNC_STEPS.length, what })];
+  if (i > 0 && p.total > 0) {
+    lines.push(t('{done}/{total} 받음 · {left}개 남음', { done: p.done, total: p.total, left: Math.max(0, p.total - p.done) }));
+  }
+  return { pct, text: lines.join('\n') };
+}
+
+/** 크루 아이콘 둘레의 첫 동기화 고리(위에서 시계 방향으로 참). */
+function SyncRing({ pct, label }: { pct: number; label: string }) {
+  const r = 26;
+  const len = 2 * Math.PI * r;
+  return (
+    <svg className="rail-ring" viewBox="0 0 56 56" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label={label}>
+      <circle className="track" cx="28" cy="28" r={r} />
+      <circle className="bar" cx="28" cy="28" r={r} strokeDasharray={len} strokeDashoffset={len * (1 - pct / 100)} />
+    </svg>
+  );
+}
+
+/**
+ * 크루는 오른쪽 클릭으로 크루 메뉴를, 1대1은 상대 사람 메뉴를 엽니다. 초대로 들어와 멤버 관리자 기기의 확정을 기다리는
+ * 크루는 고리가 돌기만 하고 들어갈 수 없으며, 확정 뒤 첫 동기화 동안은 진행 고리와 툴팁으로 남은 것을 보입니다.
+ */
 function RailItem({ s, active, label, peer }: { s: SpaceSummary; active: boolean; label: string; peer?: string }) {
   const selectSpace = useStore((st) => st.selectSpace);
   const icon = useImageBlobSrc(s.space, s.kind === 'crew' ? s.icon : null);
   // 알림을 끈 크루는 흐리게 그리고 안 읽음 표시를 하지 않습니다(멘션 수는 그대로).
   const muted = useStore((st) => isMuted(st.prefs.notifyRules, s.space));
   const [menu, setMenu] = useState<DOMRect | null>(null);
+  const waiting = !!s.joining;
+  const sync = !waiting && s.first_sync ? crewSyncView(s.first_sync) : null;
+  const name = label + (s.dormant ? ' ' + t('(휴면)') : '') + (muted ? ' ' + t('(알림 끔)') : '');
+  const title = waiting
+    ? [label, t('멤버 관리자 기기가 가입을 확정하기를 기다리는 중입니다. 확정되면 들어갈 수 있습니다.')].filter(Boolean).join('\n')
+    : [name, sync?.text].filter(Boolean).join('\n');
   return (
-    <div className={cx('rail-item', active && 'active', s.unread > 0 && !muted && 'unread', muted && 'muted')}>
+    <div className={cx('rail-item', active && 'active', s.unread > 0 && !muted && 'unread', muted && 'muted', sync && 'syncing')}>
       <span className="rail-pill" />
       <button
         type="button"
-        className={cx('rail-btn', s.kind === 'space' && 'dm', s.dormant && 'dormant')}
-        title={label + (s.dormant ? ' ' + t('(휴면)') : '') + (muted ? ' ' + t('(알림 끔)') : '')}
-        style={active ? undefined : { ['--hue' as string]: colorFromId(s.space) }}
-        onClick={() => void selectSpace(s.space)}
+        className={cx('rail-btn', s.kind === 'space' && 'dm', s.dormant && 'dormant', waiting && 'joining')}
+        title={title}
+        aria-disabled={waiting || undefined}
+        style={active || waiting ? undefined : { ['--hue' as string]: colorFromId(s.space) }}
+        onClick={() => !waiting && void selectSpace(s.space)}
         onContextMenu={(e) => {
           if (s.kind !== 'crew') return peer && openPersonMenu(e, peer, label);
           e.preventDefault();
           setMenu(new DOMRect(e.clientX, e.clientY, 0, 0));
         }}
       >
-        {icon.src ? <img className="rail-icon" src={icon.src} alt="" decoding="async" draggable={false} onError={icon.onError} /> : initials(label)}
+        {icon.src ? (
+          <img className="rail-icon" src={icon.src} alt="" decoding="async" draggable={false} onError={icon.onError} />
+        ) : label ? (
+          initials(label)
+        ) : (
+          <Users size={22} />
+        )}
       </button>
+      {sync && <SyncRing pct={sync.pct} label={sync.text} />}
       {s.mention > 0 && <span className="rail-badge">{s.mention > 99 ? '99+' : s.mention}</span>}
-      {menu && <RailMenu space={s.space} anchor={menu} onClose={() => setMenu(null)} />}
+      {menu &&
+        (waiting ? (
+          <JoiningMenu space={s.space} anchor={menu} onClose={() => setMenu(null)} />
+        ) : (
+          <RailMenu space={s.space} anchor={menu} onClose={() => setMenu(null)} />
+        ))}
     </div>
   );
 }
@@ -117,7 +193,8 @@ export function Rail() {
         {crews.map((s) => (
           <RailItem key={s.space} s={s} active={selected.space === s.space} label={s.name} />
         ))}
-        {Array.from({ length: joining }, (_, i) => (
+        {/* 데몬이 이미 기다리는 크루로 싣고 있는 참가는 자리를 두 번 그리지 않습니다. */}
+        {Array.from({ length: Math.max(0, joining - crews.filter((s) => s.joining).length) }, (_, i) => (
           <div key={`joining-${i}`} className="rail-item">
             <span className="rail-btn joining" role="status" title={t('크루에 참가하는 중')} aria-label={t('크루에 참가하는 중')}>
               <Users size={22} />

@@ -2171,6 +2171,7 @@
   "채팅 기록을 받는 중…": "Recupero della cronologia chat…",
   "프로필 사진을 받는 중…": "Recupero delle foto profilo…",
   "크루 사진을 받는 중…": "Recupero delle immagini delle crew…",
+  "프로필 사진·배너와 크루 사진을 받는 중…": "Recupero di foto profilo, banner e immagine della crew…",
   "마무리하는 중…": "Completamento…",
   "새 기기 연결": "Collega un nuovo dispositivo",
   "새 기기에서 ‘내 다른 기기와 연결’을 고른 뒤 이 QR을 찍거나 링크를 넣으세요. 이 기기에서 허용해야만 들어옵니다. 내 기기를 모두 잃으면 계정을 다시 찾을 수 없으니, 쓸 기기를 미리 연결해 두세요.": "Sul nuovo dispositivo scegli «Collega al mio altro dispositivo», poi scansiona questo codice QR o inserisci il link. Entra solo se lo consenti da questo dispositivo. Se perdi tutti i tuoi dispositivi, l'account non si può più recuperare: collega in anticipo quelli che userai.",
@@ -2448,5 +2449,13 @@
   "실제 크기": "Dimensioni reali",
   "화면에 맞추기": "Adatta allo schermo",
   "이전 이미지": "Immagine precedente",
-  "다음 이미지": "Immagine successiva"
+  "다음 이미지": "Immagine successiva",
+  "크루 가입 취소": "Annulla l’ingresso nella crew",
+  "가입을 취소하고 이 기기에서 받은 크루 데이터를 지웁니다. 다시 들어가려면 초대 링크가 다시 있어야 합니다.": "Annulla l’ingresso ed elimina i dati della crew ricevuti da questo dispositivo. Per entrare di nuovo ti servirà di nuovo un link di invito.",
+  "가입 취소": "Annulla ingresso",
+  "멤버 기기와 크루 기록을 맞추는 중…": "Allineamento dello storico della crew con i dispositivi dei membri…",
+  "멤버 프로필을 받는 중…": "Recupero dei profili dei membri…",
+  "첫 동기화 {n}/{steps}단계: {what}": "Prima sincronizzazione, passo {n}/{steps}: {what}",
+  "{done}/{total} 받음 · {left}개 남음": "{done}/{total} ricevuti · {left} rimanenti",
+  "멤버 관리자 기기가 가입을 확정하기를 기다리는 중입니다. 확정되면 들어갈 수 있습니다.": "In attesa che il dispositivo gestore dei membri confermi il tuo ingresso. Potrai entrare una volta confermato."
 }

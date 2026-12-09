@@ -126,6 +126,8 @@ impl RpcHandler for Mock {
                         mention: 0,
                         dormant: false,
                         member_count: 3,
+                        joining: false,
+                        first_sync: None,
                     },
                     SpaceSummary {
                         space: S2,
@@ -136,6 +138,8 @@ impl RpcHandler for Mock {
                         mention: 0,
                         dormant: false,
                         member_count: 2,
+                        joining: false,
+                        first_sync: None,
                     },
                 ];
                 let visible: Vec<_> = all

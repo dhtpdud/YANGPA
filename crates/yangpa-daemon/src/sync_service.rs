@@ -1228,6 +1228,7 @@ async fn catch_up(node: &Arc<Node>, space: SpaceId, peer: PeerId, pull: Pull) ->
     }
     retry_refused(node, space, peer, refused);
     if pull == Pull::Full {
+        crews::note_round(node, &space, started);
         // 첫 동기화 중 내 기기와 다 맞췄으면 연결 전 글의 채널 뿌리를 묻고 이 공간을 끝난 것으로 셉니다(따라잡기 표에
         // 남아 있는 동안 첫 동기화가 기다림). 아무도 갖지 않은 뿌리로 Tor 피어를 다 도는 동안 붙잡히지 않게 묻기는 따로
         // 띄우고 [`FIRST_SYNC_ROOTS_WAIT`]까지만 기다립니다(남은 묻기는 뒤에서 이어짐).

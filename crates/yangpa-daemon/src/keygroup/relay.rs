@@ -616,13 +616,23 @@ fn state_key_key(id: &StateKeyId) -> [u8; 32] {
 /// 말고는 상태를 열 길이 없음). 그 뒤 목록은 따로 자르므로 멤버 관리자 기기 자리가 밀려나지 않습니다.
 fn state_key_peers(node: &Node, space: &SpaceId) -> Vec<PeerId> {
     let mut v = crate::p2p::own_direct_peers(node);
-    if node.space_state(space).is_some() {
-        v.extend(candidates(node, space, |_, _| true));
-        return v;
-    }
     let Ok(me) = node.me() else {
         return v;
     };
+    if node.space_state(space).is_some() {
+        v.extend(candidates(node, space, |_, _| true));
+        // 가입 대기 중이면 받아 준 노드도: 잘린 가입 묶음으로 세운 옛 상태에는 늦게 든 그 멤버가 없어 위에서 빠지고,
+        // 멤버 관리자 기기마저 꺼져 있으면 물을 곳이 없어 옛 채널·옛 이름에 멈춥니다.
+        for (p, u, d) in node.peers.authed_peers() {
+            if d != me.device_id()
+                && !v.contains(&p)
+                && crate::crews::join_peer_ok(node, space, &p, &u)
+            {
+                v.push(p);
+            }
+        }
+        return v;
+    }
     let mut tor: Vec<PeerId> = node
         .peers
         .authed_peers()

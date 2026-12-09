@@ -440,6 +440,15 @@ export function applyBatch(s: ApplyState, batch: Notification[]): { patch: Parti
       case 'device.sync_progress':
         effects.push({ type: 'syncProgress', progress: { step: n.step, done: n.done, total: n.total } });
         break;
+      case 'space.sync_progress': {
+        // 진행이 오면 확정이 끝난 것이라 기다림 표시도 끕니다(목록을 다시 읽지 않고 그 항목만 고침).
+        const summary = sp().find((x) => x.space === n.space);
+        if (summary) {
+          summary.joining = false;
+          summary.first_sync = n.progress;
+        }
+        break;
+      }
       case 'device.synced':
         effects.push({ type: 'toast', kind: 'success', text: t('첫 동기화를 마쳤습니다.') });
         effects.push({ type: 'firstSynced' }, { type: 'refreshIdentity' }, { type: 'loadAll' });

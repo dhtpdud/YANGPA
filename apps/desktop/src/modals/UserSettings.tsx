@@ -1358,7 +1358,7 @@ function UpdateSection() {
       </div>
       {!update ? (
         <div className="row gap">
-          <button type="button" className="btn" disabled={busy} onClick={run(() => checkUpdate(true))}>
+          <button type="button" className="btn" disabled={busy} onClick={run(async () => void (await checkUpdate(true)))}>
             {busy ? <Spinner size={12} /> : <RefreshCw size={14} />} {t('업데이트 확인')}
           </button>
         </div>

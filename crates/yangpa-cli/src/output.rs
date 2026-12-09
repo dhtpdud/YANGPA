@@ -1451,6 +1451,23 @@ pub fn notification_line(n: &Notification, show_volatile: bool) -> String {
             };
             format!("[기기 연결] 첫 동기화: {what} {done}/{total}")
         }
+        Notification::SpaceSyncProgress { space, progress } => match progress {
+            Some(p) => {
+                let what = match p.step {
+                    SyncStep::History => "멤버 기기와 맞추는 중",
+                    SyncStep::Profiles => "멤버 프로필을 받는 중",
+                    SyncStep::Icons => "프로필 사진·배너와 크루 사진을 받는 중",
+                    _ => "받는 중",
+                };
+                format!(
+                    "[크루 {}] 첫 동기화: {what} {}/{}",
+                    space.short(),
+                    p.done,
+                    p.total
+                )
+            }
+            None => format!("[크루 {}] 첫 동기화를 마쳤습니다", space.short()),
+        },
         Notification::SupporterUpdated { error } => match error {
             Some(e) => format!("[후원] 후원 확인 로그인 실패({e})"),
             None => "[후원] 후원 확인 상태가 바뀌었습니다".to_owned(),

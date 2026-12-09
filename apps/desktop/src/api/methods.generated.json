@@ -1458,6 +1458,7 @@
     "device.link_result",
     "device.synced",
     "device.sync_progress",
+    "space.sync_progress",
     "supporter.updated",
     "subrole.updated",
     "update.progress",

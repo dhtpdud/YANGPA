@@ -17,7 +17,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use yangpa_net::PeerIdShort;
 
 use parking_lot::Mutex;
@@ -27,7 +27,7 @@ use yangpa_core::CoreError;
 use yangpa_core::body::{EventBody, InviteProof};
 use yangpa_core::checkpoint::OwnershipCert;
 use yangpa_core::event::{EventKind, KeyRef, Lane, SignedEvent, StreamId};
-use yangpa_core::ids::{ChannelId, DeviceId, EventId, SpaceId, UserId};
+use yangpa_core::ids::{BlobId, ChannelId, DeviceId, EventId, SpaceId, UserId};
 use yangpa_core::links::{ContactInfo, InviteLink};
 use yangpa_core::model::{
     ChannelKind, ChannelSettings, Flair, Member, Permissions, SpaceKind, SpaceState,
@@ -39,7 +39,7 @@ use yangpa_core::wire::{
 };
 use yangpa_crypto::decrypt_body;
 use yangpa_net::{Multiaddr, PeerId};
-use yangpa_rpc::api::Notification;
+use yangpa_rpc::api::{Notification, SyncProgress, SyncStep};
 use yangpa_store::{ForumUpdate, MessageKind, MessageRecord};
 use yangpa_sync::reconcile::full_range;
 use yangpa_sync::state::limits::MAX_NAME_CHARS;
@@ -64,6 +64,13 @@ const BOOTSTRAP_BYTES: usize = MAX_WIRE_MESSAGE / 2;
 /// 가입 대기 중 따라잡기 간격(처음, 최대).
 const WATCH_FIRST: Duration = Duration::from_secs(1);
 const WATCH_MAX: Duration = Duration::from_secs(30);
+/// 가입한 크루의 첫 동기화 기록 앞부분(`crew.sync.<공간>`, 공간 ID뿐). 재시작해도 이어 셉니다.
+const SYNC_PREFIX: &str = "crew.sync.";
+/// 가입한 크루의 첫 동기화 진행을 다시 세는 간격.
+const SYNC_POLL: Duration = Duration::from_secs(1);
+/// 셈이 그대로인 채(첫 바퀴는 따라잡기도 돌지 않은 채) 이만큼 지나면 다 받지 못해도 끝냅니다: 프로필을 가진 멤버 기기가
+/// 모두 꺼져 있으면 끝없이 돌게 됩니다.
+const SYNC_STALL: Duration = Duration::from_secs(90);
 /// 가입 때 옛 상태 키를 물어 받기까지 기다리는 시간(묻기 전 지연 1초 + 왕복 몇 번).
 const JOIN_STATE_KEY_WAIT: Duration = Duration::from_secs(5);
 /// 새 크루의 첫 채널 이름.
@@ -92,6 +99,9 @@ pub struct CrewState {
     joins: Mutex<HashMap<SpaceId, PendingJoin>>,
     /// 가입 대기 따라잡기를 돌리는 공간.
     watching: Mutex<HashSet<SpaceId>>,
+    /// 초대로 들어온 크루의 첫 동기화([`spawn_first_sync`]). 설정 `crew.sync.<공간>`에도 둡니다(재시작 뒤 이어 셈). 잎 잠금:
+    /// 쥔 채로 다른 잠금을 잡지 않습니다.
+    syncs: Mutex<HashMap<SpaceId, CrewSync>>,
     /// 공간마다 해소기에 넣은 포럼 게시글 변경의 ID(RAM, 재시작하면 다시 적용하며 쌓임). 해소 결과(적용·해제된
     /// ID)에서 게시글 변경을 고르는 데 씁니다.
     forum_updates: Mutex<HashMap<SpaceId, HashSet<EventId>>>,
@@ -103,6 +113,17 @@ pub struct CrewState {
     inbox_relays: Mutex<InboxRelays>,
     /// 쫓겨난 줄 모르는 기기에 추방·밴을 마지막으로 알리려 한 때(기기마다, [`notice_removed`]).
     removal_notices: Mutex<HashMap<DeviceId, std::time::Instant>>,
+}
+
+/// 초대로 들어온 크루 하나의 첫 동기화.
+#[derive(Default)]
+struct CrewSync {
+    /// 멤버로 확정된 때. 이 뒤에 시작한 따라잡기 한 바퀴를 기다립니다.
+    confirmed: Option<Instant>,
+    /// 확정 뒤 시작한 따라잡기 한 바퀴가 끝남([`note_round`]).
+    round: bool,
+    /// 지금 알린 진행(`space.list`의 `first_sync`).
+    shown: Option<SyncProgress>,
 }
 
 /// 받은편지함 전달자: 그 사용자의 기기를 더한 상태 이벤트(가입 `MemberJoin`, 기기 목록 갱신 `DeviceListUpdate`)를 쓴
@@ -298,8 +319,22 @@ pub(crate) fn start(node: &Arc<Node>) {
             (Some(space), Ok(p)) => {
                 node.crews.joins.lock().insert(space, p);
                 spawn_watch(node, space);
+                // 이 기능 전에 시작한 가입 대기도 확정 뒤 첫 동기화를 셉니다.
+                begin_first_sync(node, space);
             }
             _ => {
+                let _ = node.store.delete_setting(&key);
+            }
+        }
+    }
+    for (key, _) in node
+        .store
+        .settings_with_prefix(SYNC_PREFIX)
+        .unwrap_or_default()
+    {
+        match key.strip_prefix(SYNC_PREFIX).and_then(|s| s.parse().ok()) {
+            Some(space) => spawn_first_sync(node, space),
+            None => {
                 let _ = node.store.delete_setting(&key);
             }
         }
@@ -824,6 +859,7 @@ pub(crate) async fn join(node: &Arc<Node>, url: &str) -> Result<(SpaceId, bool)>
         let joined = is_joined(node, &space);
         if !joined && is_pending_join(node, &space) {
             spawn_watch(node, space);
+            begin_first_sync(node, space);
         }
         return Ok((space, joined));
     }
@@ -939,6 +975,7 @@ pub(crate) async fn join(node: &Arc<Node>, url: &str) -> Result<(SpaceId, bool)>
     } else {
         spawn_watch(node, space);
     }
+    begin_first_sync(node, space);
     Ok((space, joined))
 }
 
@@ -1022,17 +1059,191 @@ fn spawn_watch(node: &Arc<Node>, space: SpaceId) {
                 sync_service::spawn_catch_up(&node, space, peer);
             }
             // 상태를 풀었으면 다른 멤버 피어에게서도 받습니다(나를 넣은 키 갱신이 받아 준 노드에 아직 없을 수 있음).
-            if let Some(st) = node.space_state(&space) {
-                for (peer, user, device) in node.peers.authed_peers() {
-                    if st.device_belongs(&user, &device) {
-                        sync_service::spawn_catch_up(&node, space, peer);
-                    }
-                }
-            }
+            catch_up_members(&node, space);
             tokio::time::sleep(delay).await;
             delay = (delay * 2).min(WATCH_MAX);
         }
         node.crews.watching.lock().remove(&space);
+    });
+}
+
+/// 상태를 푼 공간의 멤버 기기 가운데 인증된 피어와 따라잡기를 돌립니다.
+fn catch_up_members(node: &Arc<Node>, space: SpaceId) {
+    if let Some(st) = node.space_state(&space) {
+        for (peer, user, device) in node.peers.authed_peers() {
+            if st.device_belongs(&user, &device) {
+                sync_service::spawn_catch_up(node, space, peer);
+            }
+        }
+    }
+}
+
+// ───────────── 가입한 크루의 첫 동기화 ─────────────
+
+fn sync_key(space: &SpaceId) -> String {
+    format!("{SYNC_PREFIX}{space}")
+}
+
+/// 초대로 들어와 멤버 관리자 기기의 확정을 기다리는 크루인지(`space.list`의 `joining`). 키 교체 사이처럼 크루 키가 잠깐
+/// 없는 멤버는 가입 대기 기록이 없어 들지 않습니다. [`is_pending_join`]과 달리 기록을 지우지 않습니다.
+pub(crate) fn joining(node: &Node, space: &SpaceId) -> bool {
+    // 대기 기록 잠금을 놓은 뒤에 공간 상태를 봅니다.
+    let pending = node.crews.joins.lock().contains_key(space);
+    pending && !is_joined(node, space)
+}
+
+/// 초대로 들어온 크루의 첫 동기화 진행(`space.list`의 `first_sync`). 확정 전이나 끝났으면 없음.
+pub(crate) fn first_sync(node: &Node, space: &SpaceId) -> Option<SyncProgress> {
+    node.crews.syncs.lock().get(space).and_then(|s| s.shown)
+}
+
+/// 이 공간의 제한 없는 따라잡기 한 바퀴가 끝남(`started`에 시작). 확정 뒤에 시작한 것이면 첫 동기화의 첫 단계가 끝납니다.
+pub(crate) fn note_round(node: &Node, space: &SpaceId, started: Instant) {
+    if let Some(s) = node.crews.syncs.lock().get_mut(space)
+        && s.confirmed.is_some_and(|t| t <= started)
+    {
+        s.round = true;
+    }
+}
+
+/// 기록을 남기고 첫 동기화를 셉니다(재시작하면 [`start`]가 이어 셈).
+fn begin_first_sync(node: &Arc<Node>, space: SpaceId) {
+    if let Err(e) = node.store.put_setting(&sync_key(&space), &space) {
+        debug!(error = %e, "첫 동기화 기록 실패");
+    }
+    spawn_first_sync(node, space);
+}
+
+/// 초대로 들어온 크루의 첫 동기화를 셉니다: 멤버 관리자 기기가 확정해 줄 때까지 기다린 뒤, 멤버 기기와 따라잡기 한 바퀴
+/// (지난 기록은 채널에 들어갈 때 받으므로 기다리지 않음, `history`), 경계 아래 멤버 프로필([`crate::cards::need_pull`]),
+/// 크루 사진과 멤버 프로필 사진·배너(`icons`). 바뀔 때마다 `space.sync_progress`로, 확정되면 `space.updated`로 알립니다. 공간마다 하나만 돕니다.
+fn spawn_first_sync(node: &Arc<Node>, space: SpaceId) {
+    // 이미 확정된 가입은 첫 셈 전에도 링이 보이게 첫 단계로 둡니다(잎 잠금이라 잠그기 전에 셈).
+    let shown = is_joined(node, &space).then_some(SyncProgress {
+        step: SyncStep::History,
+        done: 0,
+        total: 1,
+    });
+    {
+        let mut m = node.crews.syncs.lock();
+        if m.contains_key(&space) {
+            return;
+        }
+        m.insert(
+            space,
+            CrewSync {
+                shown,
+                ..CrewSync::default()
+            },
+        );
+    }
+    node.spawn_detached(move |node| async move {
+        // 프로필을 모르는 멤버: 처음 한 번 다 세고, 그 뒤로는 남은 사람만 다시 봅니다(큰 크루).
+        let mut unknown: Option<Vec<UserId>> = None;
+        let (mut images_left, mut images_total): (Option<Vec<BlobId>>, u32) = (None, 0);
+        let mut seen = None;
+        let mut idle = Instant::now();
+        loop {
+            tokio::time::sleep(SYNC_POLL).await;
+            if !is_joined(&node, &space) {
+                // 확정을 기다리는 동안은 멈춤으로 세지 않습니다. 나가거나 지우면 기록이 지워져 끝납니다.
+                let pending = node.crews.joins.lock().contains_key(&space);
+                if !pending && node.space_state(&space).is_none() {
+                    node.crews.syncs.lock().remove(&space);
+                }
+                if !node.crews.syncs.lock().contains_key(&space) {
+                    let _ = node.store.delete_setting(&sync_key(&space));
+                    return;
+                }
+                idle = Instant::now();
+                continue;
+            }
+            let (first, round) = {
+                let mut m = node.crews.syncs.lock();
+                let Some(s) = m.get_mut(&space) else { return };
+                let first = s.confirmed.is_none();
+                s.confirmed.get_or_insert_with(Instant::now);
+                (first, s.round)
+            };
+            if first {
+                // 확정 뒤 한 바퀴를 바로 돌립니다(주기 동기화를 기다리지 않게).
+                catch_up_members(&node, space);
+            }
+            let (Some(st), Ok(me)) = (node.space_state(&space), node.me()) else {
+                continue;
+            };
+            let me = me.user();
+            // (받은 수, 전체, 아직 받아 오는 중)
+            let profiles = round.then(|| {
+                let left: Vec<UserId> = unknown
+                    .take()
+                    .unwrap_or_else(|| st.members.keys().copied().collect())
+                    .into_iter()
+                    .filter(|u| *u != me && st.is_member(u) && crate::cards::unknown(&node, u))
+                    .collect();
+                let total = st.members.keys().filter(|u| **u != me).count() as u32;
+                let done = total.saturating_sub(left.len() as u32);
+                let pulling = !left.is_empty() && crate::cards::pulling(&node, &space);
+                unknown = Some(left);
+                (done, total, pulling)
+            });
+            // 사진은 프로필을 다 받은 뒤 한 번 정해(그때 받을 블롭에 넣음) 남은 것만 다시 봅니다.
+            let images = if matches!(profiles, Some((_, _, false))) {
+                let left = images_left.take().unwrap_or_else(|| {
+                    let all = crate::blobs::want_crew_images(&node, space);
+                    images_total = all.len() as u32;
+                    all
+                });
+                let left: Vec<BlobId> = left
+                    .into_iter()
+                    .filter(|b| !crate::blobs::crew_image_settled(&node, b))
+                    .collect();
+                let done = images_total.saturating_sub(left.len() as u32);
+                images_left = Some(left);
+                (done, images_total)
+            } else {
+                (0, 0)
+            };
+            let step = match profiles {
+                None => Some((SyncStep::History, 0, 1)),
+                Some((done, total, true)) => Some((SyncStep::Profiles, done, total)),
+                Some(_) if images.0 < images.1 => Some((SyncStep::Icons, images.0, images.1)),
+                Some(_) => None,
+            }
+            .map(|(step, done, total)| SyncProgress { step, done, total });
+            // 첫 바퀴는 큰 크루면 Tor로 몇 분 걸리므로 따라잡기가 도는 동안은 멈춘 것이 아닙니다.
+            let all = (round, profiles.map(|p| p.0), images);
+            if seen.replace(all) != Some(all) || (!round && sync_service::catching_up(&node, &space))
+            {
+                idle = Instant::now();
+            }
+            let done = step.is_none() || idle.elapsed() >= SYNC_STALL;
+            let shown = if done { None } else { step };
+            let changed = {
+                let mut m = node.crews.syncs.lock();
+                let Some(s) = m.get_mut(&space) else { return };
+                let changed = std::mem::replace(&mut s.shown, shown) != shown;
+                if done {
+                    m.remove(&space);
+                }
+                changed
+            };
+            if changed {
+                node.notify
+                    .publish(Notification::SpaceSyncProgress { space, progress: shown });
+            }
+            if first {
+                // 이제 들어갈 수 있습니다: 화면이 공간과 목록을 다시 읽습니다(첫 진행을 실은 뒤).
+                node.notify.publish(Notification::SpaceUpdated { space });
+            }
+            if done {
+                let _ = node.store.delete_setting(&sync_key(&space));
+                if idle.elapsed() >= SYNC_STALL {
+                    tracing::info!(space = %space.short(), ?all, "크루 첫 동기화를 다 받지 못하고 끝냄");
+                }
+                return;
+            }
+        }
     });
 }
 
@@ -1041,6 +1252,8 @@ fn spawn_watch(node: &Arc<Node>, space: SpaceId) {
 /// 이 기기에서 공간 데이터를 모두 지웁니다(탈퇴가 전해졌거나, 추방된 뒤 사용자가 지울 때, 가입 대기 취소).
 pub(crate) async fn purge_local(node: &Arc<Node>, space: &SpaceId) -> Result<()> {
     forget_join(node, space);
+    node.crews.syncs.lock().remove(space);
+    let _ = node.store.delete_setting(&sync_key(space));
     node.crews.forum_updates.lock().remove(space);
     node.crews.flair_events.lock().remove(space);
     crate::flair::forget(node, space);
@@ -1150,7 +1363,14 @@ pub(crate) async fn leave(node: &Arc<Node>, space: SpaceId, state: &SpaceState) 
             ));
         }
         let body = EventBody::MemberLeave { user };
-        Some(author::publish(node, space, None, &body, KeyChoice::State).await?)
+        let key = match keys::current_state_key(node, &space)? {
+            Some(_) => KeyChoice::State,
+            // 확정을 기다리는 가입(가입 취소)은 지금 상태 키를 아직 모릅니다: 가진 가장 최근 상태 이벤트의 키로 씁니다.
+            None => newest_state_key(node, &space)?
+                .map(|(id, k)| KeyChoice::StateWith(id, k))
+                .ok_or_else(|| Error::conflict("아직 이 공간의 상태 키가 없습니다"))?,
+        };
+        Some(author::publish(node, space, None, &body, key).await?)
     } else {
         my_last_event(node, &space, &user, EventKind::MemberLeave)?
     };
@@ -1301,6 +1521,26 @@ pub(crate) async fn deliver_leaves(
 }
 
 /// 저장소에 남은 내 그 종류 상태 이벤트(가장 나중 것).
+/// 가진 상태 이벤트 가운데 가장 최근 것이 쓴 상태 키(그 키를 가졌을 때).
+fn newest_state_key(
+    node: &Node,
+    space: &SpaceId,
+) -> Result<Option<(yangpa_core::ids::StateKeyId, yangpa_core::body::Secret32)>> {
+    let newest = node
+        .store
+        .events_by_lane(space, &[Lane::State])?
+        .into_iter()
+        .filter_map(|e| match e.header.key {
+            KeyRef::State(id) => Some((e.header.lamport, id)),
+            _ => None,
+        })
+        .max_by_key(|(lamport, _)| *lamport);
+    let Some((_, id)) = newest else {
+        return Ok(None);
+    };
+    Ok(keys::crew_state_key(node, space, &id)?.map(|k| (id, k)))
+}
+
 fn my_last_event(
     node: &Node,
     space: &SpaceId,

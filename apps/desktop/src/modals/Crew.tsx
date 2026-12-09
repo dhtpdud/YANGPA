@@ -61,7 +61,8 @@ export function CreateCrewModal({ onClose }: { onClose: () => void }) {
 /**
  * 초대 링크로 참가합니다. Tor로는 몇십 초 걸릴 수 있어 창은 바로 닫고, 기다리는 동안 레일에 자리 아이콘(`joining`)을
  * 돌립니다. 끝나면 알림으로 알리고, 그사이 다른 곳으로 옮겨 가지 않았으면 크루로 들어갑니다. 온보딩이 있으면 그것부터
- * 띄우고, 채널은 온보딩을 닫은 뒤 맨 위 채널로 들어갑니다(고른 역할에 따라 보이는 채널이 달라짐).
+ * 띄우고, 채널은 온보딩을 닫은 뒤 맨 위 채널로 들어갑니다(고른 역할에 따라 보이는 채널이 달라짐). 멤버 관리자 기기의
+ * 확정을 기다려야 하면(`pending`) 그 크루 아이콘이 확정될 때까지 돌고 들어갈 수 없습니다(`SpaceSummary.joining`).
  */
 export async function joinCrew(url: string) {
   const s = useStore.getState();
@@ -69,10 +70,11 @@ export async function joinCrew(url: string) {
   const from = s.selected;
   useStore.setState((st) => ({ joining: st.joining + 1 }));
   const r = await s.call(s.client.call('invite.join', { url }));
+  // 목록을 다시 읽은 뒤에 자리 아이콘을 거둡니다(크루 아이콘이 나오기 전에 자리가 사라졌다 나타나지 않게).
+  if (r) await s.refreshSpaces();
   useStore.setState((st) => ({ joining: Math.max(0, st.joining - 1) }));
   // 실패는 call이 알림으로 띄웁니다.
   if (!r) return;
-  await s.refreshSpaces();
   if (r.status !== 'joined') {
     s.toast('info', t('참가 요청을 보냈습니다. 크루의 멤버 관리자 기기가 처리하면 들어가집니다.'));
     return;

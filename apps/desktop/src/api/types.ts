@@ -129,7 +129,10 @@ export interface DeviceLinkRequestView {
 /** 새 기기가 받는 연결 결과(`device.link_result`). */
 export type DeviceLinkStatus = 'approved' | 'rejected' | 'expired' | 'failed';
 
-/** 첫 동기화가 지금 받는 것(`device.sync_progress`). 이 순서로 끝납니다. */
+/**
+ * 첫 동기화가 지금 받는 것(`device.sync_progress`, 크루는 `space.sync_progress`). 이 순서로 끝납니다. 크루는 `history`(멤버
+ * 기기와 따라잡기 한 바퀴, 0/1)·`profiles`(멤버 프로필)·`icons`(크루 사진과 멤버 프로필 사진·배너)만 씁니다.
+ */
 export type SyncStep = 'connect' | 'spaces' | 'history' | 'profiles' | 'icons' | 'finishing';
 export interface SyncProgress {
   step: SyncStep;
@@ -315,6 +318,10 @@ export interface SpaceSummary {
   mention: number;
   dormant: boolean;
   member_count: number;
+  /** 초대로 들어와 멤버 관리자 기기의 확정을 기다리는 중(들어갈 수 없음). 상태를 아직 못 풀었으면 `name`이 비어 있습니다. */
+  joining?: boolean;
+  /** 가입이 끝난 뒤 첫 동기화가 도는 중이면 그 진행. */
+  first_sync?: SyncProgress;
 }
 
 export interface MemberView {
@@ -1718,6 +1725,8 @@ export type Notification =
   | { type: 'device.synced' }
   /** 첫 동기화가 받는 것이 바뀜. 사진은 받았거나 한 번 받기를 끝낸 것을 `done`으로 셉니다. */
   | ({ type: 'device.sync_progress' } & SyncProgress)
+  /** 가입한 크루의 첫 동기화 진행이 바뀜(`SpaceSummary.first_sync`와 같음). `progress`가 없으면 끝났습니다. */
+  | { type: 'space.sync_progress'; space: SpaceId; progress?: SyncProgress }
   /** 후원 확인 상태가 바뀌었거나 로그인이 끝났음(`supporter.status`로 다시 읽음). 로그인 실패면 까닭 코드. */
   | { type: 'supporter.updated'; error?: 'denied' | 'expired' | 'creator' | 'network' | 'failed' }
   /** 크루 구독자 역할: 크리에이터 계정 연결이나 구독 확인이 끝남(`space`는 구독 확인일 때). */

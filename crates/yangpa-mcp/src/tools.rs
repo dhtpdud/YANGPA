@@ -1963,6 +1963,8 @@ mod tests {
                     mention: 0,
                     dormant: false,
                     member_count: 2,
+                    joining: false,
+                    first_sync: None,
                 }]),
                 "channel.list" => {
                     let mut secret = ChannelSettings::text("비밀");

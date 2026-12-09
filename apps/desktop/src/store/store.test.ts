@@ -765,8 +765,11 @@ describe('앱 업데이트', () => {
   it('최신 판이면 상태를 두지 않고, 받기 진행 알림은 효과로 넘긴다', async () => {
     const call = vi.fn(async () => ({ current: '1.2.0', latest: '1.2.0', newer: false }));
     useStore.setState({ client: { call } as unknown as ApiClient, update: null });
-    await useStore.getState().checkUpdate();
+    expect(await useStore.getState().checkUpdate()).toBe(true);
     expect(useStore.getState().update).toBeNull();
+    // 실패는 false라야 시작 직후 Tor가 덜 떠 실패한 확인을 곧 다시 합니다.
+    call.mockRejectedValueOnce(new Error('network'));
+    expect(await useStore.getState().checkUpdate()).toBe(false);
     const { effects } = applyBatch(useStore.getState(), [{ type: 'update.progress', version: '1.2.0', done: 5, total: 10 }]);
     expect(effects).toEqual([{ type: 'updateProgress', version: '1.2.0', done: 5, total: 10, ready: false, error: undefined }]);
   });

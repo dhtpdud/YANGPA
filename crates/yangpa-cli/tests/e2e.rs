@@ -87,6 +87,8 @@ impl RpcHandler for Daemon {
                 mention: 0,
                 dormant: false,
                 member_count: 3,
+                joining: false,
+                first_sync: None,
             }])
             .map_err(|e| RpcError::internal(e.to_string()))?,
             "channel.list" => serde_json::to_value(vec![ChannelView {

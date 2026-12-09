@@ -2051,6 +2051,7 @@
   "채팅 기록을 받는 중…": "Sohbet geçmişi alınıyor…",
   "프로필 사진을 받는 중…": "Profil fotoğrafları alınıyor…",
   "크루 사진을 받는 중…": "Ekip resimleri alınıyor…",
+  "프로필 사진·배너와 크루 사진을 받는 중…": "Profil fotoğrafları, afişler ve ekip resmi alınıyor…",
   "마무리하는 중…": "Tamamlanıyor…",
   "새 기기 연결": "Yeni cihaz bağla",
   "새 기기에서 ‘내 다른 기기와 연결’을 고른 뒤 이 QR을 찍거나 링크를 넣으세요. 이 기기에서 허용해야만 들어옵니다. 내 기기를 모두 잃으면 계정을 다시 찾을 수 없으니, 쓸 기기를 미리 연결해 두세요.": "Yeni cihazda «Diğer cihazıma bağlan» seçeneğini seçin, ardından bu QR kodunu tarayın ya da bağlantıyı girin. Yalnızca bu cihazdan izin verirseniz içeri girebilir. Tüm cihazlarınızı kaybederseniz hesabı yeniden bulamazsınız; kullanacağınız cihazları önceden bağlayın.",
@@ -2328,5 +2329,13 @@
   "실제 크기": "Gerçek boyut",
   "화면에 맞추기": "Ekrana sığdır",
   "이전 이미지": "Önceki görsel",
-  "다음 이미지": "Sonraki görsel"
+  "다음 이미지": "Sonraki görsel",
+  "크루 가입 취소": "Ekibe katılmayı iptal et",
+  "가입을 취소하고 이 기기에서 받은 크루 데이터를 지웁니다. 다시 들어가려면 초대 링크가 다시 있어야 합니다.": "Katılmayı iptal eder ve bu cihazın aldığı ekip verilerini siler. Yeniden katılmak için tekrar bir davet bağlantısına ihtiyacınız olacak.",
+  "가입 취소": "Katılmayı iptal et",
+  "멤버 기기와 크루 기록을 맞추는 중…": "Ekip kayıtları üye cihazlarıyla eşitleniyor…",
+  "멤버 프로필을 받는 중…": "Üye profilleri alınıyor…",
+  "첫 동기화 {n}/{steps}단계: {what}": "İlk eşitleme, adım {n}/{steps}: {what}",
+  "{done}/{total} 받음 · {left}개 남음": "{done}/{total} alındı · {left} kaldı",
+  "멤버 관리자 기기가 가입을 확정하기를 기다리는 중입니다. 확정되면 들어갈 수 있습니다.": "Üye yönetim cihazının katılımınızı onaylaması bekleniyor. Onaylandıktan sonra girebilirsiniz."
 }

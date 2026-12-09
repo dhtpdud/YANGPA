@@ -45,6 +45,7 @@ function setup(kind: SpaceKind = 'crew', channels: ChannelView[] = []) {
   const call = vi.fn(async (method: string, _params?: unknown) => {
     if (method === 'channel.create') return { channel: 'NEW' };
     if (method === 'space.get') return view;
+    if (method === 'space.list') return [];
     return {};
   });
   useStore.setState({ client: { call } as unknown as ApiClient, views: { [SPACE]: view }, modal: null, toasts: [] });

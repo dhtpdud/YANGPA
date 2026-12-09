@@ -2147,6 +2147,7 @@
   "채팅 기록을 받는 중…": "Chatverlauf wird geladen…",
   "프로필 사진을 받는 중…": "Profilbilder werden geladen…",
   "크루 사진을 받는 중…": "Crew-Bilder werden geladen…",
+  "프로필 사진·배너와 크루 사진을 받는 중…": "Profilbilder, Banner und Crew-Bild werden geladen…",
   "마무리하는 중…": "Wird abgeschlossen…",
   "새 기기 연결": "Neues Gerät verbinden",
   "새 기기에서 ‘내 다른 기기와 연결’을 고른 뒤 이 QR을 찍거나 링크를 넣으세요. 이 기기에서 허용해야만 들어옵니다. 내 기기를 모두 잃으면 계정을 다시 찾을 수 없으니, 쓸 기기를 미리 연결해 두세요.": "Wähle auf dem neuen Gerät „Mit meinem anderen Gerät verbinden“ und scanne dann diesen QR-Code oder gib den Link ein. Das Gerät kommt nur herein, wenn du es auf diesem Gerät erlaubst. Wenn du alle deine Geräte verlierst, lässt sich das Konto nicht wiederfinden – verbinde die Geräte, die du nutzen willst, deshalb schon vorher.",
@@ -2424,5 +2425,13 @@
   "실제 크기": "Originalgröße",
   "화면에 맞추기": "An Bildschirm anpassen",
   "이전 이미지": "Vorheriges Bild",
-  "다음 이미지": "Nächstes Bild"
+  "다음 이미지": "Nächstes Bild",
+  "크루 가입 취소": "Crew-Beitritt abbrechen",
+  "가입을 취소하고 이 기기에서 받은 크루 데이터를 지웁니다. 다시 들어가려면 초대 링크가 다시 있어야 합니다.": "Bricht den Beitritt ab und löscht die Crew-Daten, die dieses Gerät erhalten hat. Um erneut beizutreten, brauchst du wieder einen Einladungslink.",
+  "가입 취소": "Beitritt abbrechen",
+  "멤버 기기와 크루 기록을 맞추는 중…": "Crew-Verlauf wird mit Mitgliedergeräten abgeglichen…",
+  "멤버 프로필을 받는 중…": "Mitgliederprofile werden geladen…",
+  "첫 동기화 {n}/{steps}단계: {what}": "Erste Synchronisierung, Schritt {n}/{steps}: {what}",
+  "{done}/{total} 받음 · {left}개 남음": "{done}/{total} empfangen · {left} übrig",
+  "멤버 관리자 기기가 가입을 확정하기를 기다리는 중입니다. 확정되면 들어갈 수 있습니다.": "Warte darauf, dass das Mitgliederverwaltungsgerät deinen Beitritt bestätigt. Danach kannst du die Crew betreten."
 }

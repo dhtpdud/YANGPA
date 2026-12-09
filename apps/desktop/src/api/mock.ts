@@ -179,6 +179,8 @@ export class MockBackend {
   private linkRequest: DeviceLinkRequestView | null = null;
   /** 지난 기록을 미뤄 둔 채널(`공간/채널` → 숨겨 둔 지난 메시지). 데몬 `history`처럼 들어가면 최근 것부터 돌려 넣습니다. */
   private later = new Map<string, MessageView[]>();
+  /** 초대로 들어온 크루의 확정 대기·첫 동기화(데몬의 `SpaceSummary.joining`·`first_sync`를 흉내). */
+  private joinSync = new Map<string, { joining: boolean; progress?: SyncProgress }>();
   /** 후원 확인: 개발 화면에서 로그인 흐름을 보도록 두 경로를 다 열어 두고, 기능은 막지 않습니다. */
   supporter: SupporterStatus = { active: true, providers: ['github', 'patreon'], links: [], shared: [] };
   /** 내 표시 상태. 모의 데몬은 오프라인으로 다시 뜨지 않고 값만 바꿉니다. */
@@ -1653,7 +1655,33 @@ export class MockBackend {
       mention: sp.mention,
       dormant: sp.view.dormant,
       member_count: sp.view.members.length,
+      joining: this.joinSync.get(sp.view.space)?.joining,
+      first_sync: this.joinSync.get(sp.view.space)?.progress,
     };
+  }
+
+  /** 멤버 관리자 기기가 몇 초 뒤 확정하고, 그 뒤 첫 동기화가 단계마다 차오르게 합니다. */
+  private simulateJoinSync(space: string) {
+    this.joinSync.set(space, { joining: true });
+    const members = this.spaces.get(space)?.view.members.length ?? 1;
+    const steps: SyncProgress[] = [
+      { step: 'history', done: 0, total: 1 },
+      ...Array.from({ length: 5 }, (_, i) => ({ step: 'profiles' as const, done: Math.round(((members - 1) * i) / 5), total: members - 1 })),
+      { step: 'icons', done: 0, total: 1 },
+    ];
+    setTimeout(() => {
+      steps.forEach((progress, i) =>
+        setTimeout(() => {
+          this.joinSync.set(space, { joining: false, progress });
+          this.emit({ type: 'space.sync_progress', space, progress });
+          if (i === 0) this.emit({ type: 'space.updated', space });
+        }, i * 1200),
+      );
+      setTimeout(() => {
+        this.joinSync.delete(space);
+        this.emit({ type: 'space.sync_progress', space });
+      }, steps.length * 1200);
+    }, 5000);
   }
 
   private auditLog(method: string, ok: boolean, code?: number) {
@@ -3111,7 +3139,8 @@ export class MockBackend {
           if (c.settings.kind !== 'text' || !list || list.length <= 8) continue;
           this.later.set(`${crew.view.space}/${c.channel}`, list.splice(0, list.length - 6));
         }
-        return { space: crew.view.space, status: 'joined' };
+        this.simulateJoinSync(crew.view.space);
+        return { space: crew.view.space, status: 'pending' };
       }
 
       // 시더·피어

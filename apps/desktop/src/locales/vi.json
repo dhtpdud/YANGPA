@@ -2051,6 +2051,7 @@
   "채팅 기록을 받는 중…": "Đang tải lịch sử trò chuyện…",
   "프로필 사진을 받는 중…": "Đang tải ảnh hồ sơ…",
   "크루 사진을 받는 중…": "Đang tải ảnh nhóm…",
+  "프로필 사진·배너와 크루 사진을 받는 중…": "Đang tải ảnh hồ sơ, ảnh bìa và ảnh nhóm…",
   "마무리하는 중…": "Đang hoàn tất…",
   "새 기기 연결": "Kết nối thiết bị mới",
   "새 기기에서 ‘내 다른 기기와 연결’을 고른 뒤 이 QR을 찍거나 링크를 넣으세요. 이 기기에서 허용해야만 들어옵니다. 내 기기를 모두 잃으면 계정을 다시 찾을 수 없으니, 쓸 기기를 미리 연결해 두세요.": "Trên thiết bị mới, hãy chọn “Kết nối với thiết bị khác của tôi”, rồi quét mã QR này hoặc nhập liên kết. Thiết bị đó chỉ vào được khi bạn cho phép trên thiết bị này. Nếu mất toàn bộ thiết bị, bạn sẽ không tìm lại được tài khoản, vì vậy hãy kết nối trước những thiết bị sẽ dùng.",
@@ -2328,5 +2329,13 @@
   "실제 크기": "Kích thước thật",
   "화면에 맞추기": "Vừa màn hình",
   "이전 이미지": "Ảnh trước",
-  "다음 이미지": "Ảnh tiếp theo"
+  "다음 이미지": "Ảnh tiếp theo",
+  "크루 가입 취소": "Hủy tham gia nhóm",
+  "가입을 취소하고 이 기기에서 받은 크루 데이터를 지웁니다. 다시 들어가려면 초대 링크가 다시 있어야 합니다.": "Hủy tham gia và xóa dữ liệu nhóm mà thiết bị này đã nhận. Để tham gia lại, bạn sẽ cần liên kết mời một lần nữa.",
+  "가입 취소": "Hủy tham gia",
+  "멤버 기기와 크루 기록을 맞추는 중…": "Đang đồng bộ lịch sử nhóm với thiết bị của thành viên…",
+  "멤버 프로필을 받는 중…": "Đang tải hồ sơ thành viên…",
+  "첫 동기화 {n}/{steps}단계: {what}": "Đồng bộ lần đầu, bước {n}/{steps}: {what}",
+  "{done}/{total} 받음 · {left}개 남음": "Đã nhận {done}/{total} · còn {left}",
+  "멤버 관리자 기기가 가입을 확정하기를 기다리는 중입니다. 확정되면 들어갈 수 있습니다.": "Đang chờ thiết bị quản lý thành viên xác nhận việc tham gia của bạn. Bạn có thể vào sau khi được xác nhận."
 }

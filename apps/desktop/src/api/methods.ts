@@ -241,6 +241,7 @@ const NOTIFICATION_KEYS: Record<NotificationType, true> = {
   'device.link_result': true,
   'device.synced': true,
   'device.sync_progress': true,
+  'space.sync_progress': true,
   'supporter.updated': true,
   'subrole.updated': true,
   'update.progress': true,

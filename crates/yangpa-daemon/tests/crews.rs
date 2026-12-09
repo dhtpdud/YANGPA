@@ -1077,6 +1077,99 @@ async fn seeder_keeps_history_of_unopened_channels() {
     );
 }
 
+/// 미리 받기를 켠 시더는 크루 멤버의 프로필 사진·배너를 받아 두어, 주인이 꺼져 있어도 다른 멤버가 받습니다. 보통
+/// 멤버는 화면이 요청할 때만 받습니다.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn seeder_keeps_member_profile_images_for_offline_owner() {
+    use yangpa_rpc::api::{BlobFetchParams, ProfileGetParams, ProfileSetParams, SeedSetParams};
+    let cl = Cluster::new();
+    let a = cl.node("a").await;
+    let b = cl.node("b").await;
+    let c = cl.node("c").await;
+    let space = create_crew(&a, "사진 시더 크루").await;
+    for n in [&b, &c] {
+        assert_eq!(join(&a, n, space).await, InviteJoinStatus::Joined);
+        wait_joined(n, space).await;
+    }
+    b.ok::<m::SeedSet>(SeedSetParams {
+        space: Some(space),
+        prefetch: Some(true),
+        ..Default::default()
+    })
+    .await;
+    // C의 첫 동기화(멤버 사진도 기다림)가 끝난 뒤에 사진을 바꿔야 C가 스스로 받지 않습니다.
+    eventually("C의 첫 동기화 끝", || async {
+        let list = c.ok::<m::SpaceList>(Empty).await;
+        let s = list.into_iter().find(|s| s.space == space)?;
+        (!s.joining && s.first_sync.is_none()).then_some(())
+    })
+    .await;
+    let profile = a
+        .ok::<m::ProfileSet>(ProfileSetParams {
+            avatar_path: Some(crate::blobs::write_file(
+                &a,
+                "아바타.png",
+                &crate::blobs::png(20_000, 5),
+            )),
+            banner_path: Some(crate::blobs::write_file(
+                &a,
+                "배너.png",
+                &crate::blobs::png(40_000, 6),
+            )),
+            ..Default::default()
+        })
+        .await;
+    let images = [
+        profile.avatar.expect("아바타"),
+        profile.banner.expect("배너"),
+    ];
+    for n in [&b, &c] {
+        eventually("A의 새 프로필이 닿음", || async {
+            let p = n
+                .ok::<m::ProfileGet>(ProfileGetParams {
+                    user: Some(a.user()),
+                })
+                .await;
+            (p.avatar == Some(images[0])).then_some(())
+        })
+        .await;
+    }
+    eventually("시더 B가 A의 사진·배너를 받아 둠", || async {
+        testkit::blobs::sweep_now(&b.node);
+        let all = images
+            .iter()
+            .all(|x| testkit::archive::blob_complete(&b.node, x));
+        all.then_some(())
+    })
+    .await;
+    testkit::blobs::sweep_now(&c.node);
+    for x in &images {
+        assert!(
+            !testkit::archive::blob_complete(&c.node, x),
+            "보통 멤버가 미리 받음"
+        );
+    }
+
+    a.shutdown().await;
+    connect_both(&b, &c).await;
+    meet(&b, &c, space).await;
+    for blob in images {
+        c.ok::<m::BlobFetch>(BlobFetchParams {
+            space,
+            blob,
+            priority: None,
+        })
+        .await;
+    }
+    eventually("A가 꺼져도 C가 시더 B에게서 받음", || async {
+        let all = images
+            .iter()
+            .all(|x| testkit::archive::blob_complete(&c.node, x));
+        all.then_some(())
+    })
+    .await;
+}
+
 /// `channel.create`의 과거 기록 기본값: 공개(새 멤버도 지난 글을 봄), 휘발성은 비공개.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn channel_history_defaults_to_public_except_volatile() {
@@ -3521,6 +3614,19 @@ async fn committer_offline_leaves_pending_commit_then_resumes() {
     let mut a = cl.node("a").await;
     let b = cl.node("b").await;
     let c = cl.node("c").await;
+    // 첫 동기화는 멤버의 프로필 사진·배너까지 받아야 끝납니다.
+    let (avatar_png, banner_png) = (crate::blobs::png(20_000, 3), crate::blobs::png(40_000, 4));
+    let profile = a
+        .ok::<m::ProfileSet>(yangpa_rpc::api::ProfileSetParams {
+            avatar_path: Some(crate::blobs::write_file(&a, "아바타.png", &avatar_png)),
+            banner_path: Some(crate::blobs::write_file(&a, "배너.png", &banner_png)),
+            ..Default::default()
+        })
+        .await;
+    let images = [
+        profile.avatar.expect("아바타"),
+        profile.banner.expect("배너"),
+    ];
     let space = create_crew(&a, "느긋한 크루").await;
     let channel = a.first_channel(space).await;
     assert_eq!(join(&a, &b, space).await, InviteJoinStatus::Joined);
@@ -3543,10 +3649,39 @@ async fn committer_offline_leaves_pending_commit_then_resumes() {
         .call::<m::MessageSend>(send_params(space, channel, "아직", None))
         .await;
     assert!(r.is_err(), "가입 전 메시지가 보내짐");
+    // 확정 전에는 레일에 기다리는 크루로 실리고(들어갈 수 없음) 첫 동기화 진행은 아직 없습니다.
+    let summary =
+        |list: Vec<yangpa_rpc::api::SpaceSummary>| list.into_iter().find(|s| s.space == space);
+    let s = summary(c.ok::<m::SpaceList>(Empty).await).expect("목록에 실림");
+    assert!(s.joining && s.first_sync.is_none(), "{s:?}");
 
+    let mut rx = c.subscribe();
     a.start_again().await;
     connect_both(&a, &b).await;
     connect_both(&a, &c).await;
+    // 확정되면 첫 동기화 진행이 오고(멤버 기기와 한 바퀴부터), 다 받으면 진행 없이 끝을 알립니다.
+    let mut steps = Vec::new();
+    next_notification(&mut rx, "크루 첫 동기화 끝", |n| match n {
+        Notification::SpaceSyncProgress { space: s, progress } if *s == space => {
+            steps.push(*progress);
+            progress.is_none().then_some(())
+        }
+        _ => None,
+    })
+    .await;
+    assert_eq!(
+        steps.first().copied().flatten().map(|p| p.step),
+        Some(yangpa_rpc::api::SyncStep::History),
+        "{steps:?}"
+    );
+    for b in &images {
+        assert!(
+            testkit::archive::blob_complete(&c.node, b),
+            "{b:?} {steps:?}"
+        );
+    }
+    let s = summary(c.ok::<m::SpaceList>(Empty).await).expect("목록에 실림");
+    assert!(!s.joining && s.first_sync.is_none(), "{s:?}");
     wait_joined(&c, space).await;
     wait_same_crew_key(&[&a, &b, &c], space).await;
     eventually("커밋 대기 해소", || async {
@@ -3559,6 +3694,31 @@ async fn committer_offline_leaves_pending_commit_then_resumes() {
     c.send(space, channel, "드디어").await;
     sees_text(&a, space, channel, "드디어").await;
     sees_text(&b, space, channel, "드디어").await;
+}
+
+/// 확정을 기다리는 가입은 앱의 '가입 취소'(`crew.leave`)로 그만둡니다: 이 기기에서 지워지고 다른 멤버는 탈퇴를 받아
+/// 유령 멤버로 남지 않습니다.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pending_join_can_be_cancelled() {
+    let cl = Cluster::new();
+    let a = cl.node("a").await;
+    let b = cl.node("b").await;
+    let c = cl.node("c").await;
+    let space = create_crew(&a, "취소할 크루").await;
+    assert_eq!(join(&a, &b, space).await, InviteJoinStatus::Joined);
+    let inviter = create_role(&a, space, "초대 담당", &["create_invite"], 1).await;
+    set_roles(&a, space, b.user(), vec![inviter]).await;
+    wait_roles(&b, space, b.user(), &[inviter]).await;
+    wait_same_crew_key(&[&a, &b], space).await;
+
+    a.shutdown().await;
+    assert_eq!(join(&b, &c, space).await, InviteJoinStatus::Pending);
+    wait_member(&b, space, c.user(), true).await;
+    c.ok::<m::CrewLeave>(SpaceParams { space }).await;
+    let listed = c.ok::<m::SpaceList>(Empty).await;
+    assert!(listed.iter().all(|s| s.space != space), "{listed:?}");
+    assert!(!testkit::is_pending_join(&c.node, &space));
+    wait_member(&b, space, c.user(), false).await;
 }
 
 /// 커밋 대기가 풀리면 멤버 관리자 기기(내 커밋)와 다른 멤버(받은 커밋) 모두 space.updated를 내서 앱이 다시 읽게 합니다.

@@ -89,7 +89,7 @@ fn sample(len: usize, seed: u8) -> Vec<u8> {
 }
 
 /// png 서명·IHDR과 잡음을 담은 상자 하나(형식 판별·크기 읽기용, 상자 구조는 맞아 메타데이터 지우기를 지남).
-fn png(len: usize, seed: u8) -> Vec<u8> {
+pub(crate) fn png(len: usize, seed: u8) -> Vec<u8> {
     let mut v = b"\x89PNG\r\n\x1a\n".to_vec();
     v.extend_from_slice(&13u32.to_be_bytes());
     v.extend_from_slice(b"IHDR");
@@ -139,7 +139,7 @@ fn tiny_mp4(ms: u32) -> Vec<u8> {
     v
 }
 
-fn write_file(n: &TestNode, name: &str, bytes: &[u8]) -> String {
+pub(crate) fn write_file(n: &TestNode, name: &str, bytes: &[u8]) -> String {
     let dir = n.dir.join("files");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(name);
