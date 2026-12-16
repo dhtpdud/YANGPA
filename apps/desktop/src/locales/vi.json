@@ -2337,5 +2337,7 @@
   "멤버 프로필을 받는 중…": "Đang tải hồ sơ thành viên…",
   "첫 동기화 {n}/{steps}단계: {what}": "Đồng bộ lần đầu, bước {n}/{steps}: {what}",
   "{done}/{total} 받음 · {left}개 남음": "Đã nhận {done}/{total} · còn {left}",
-  "멤버 관리자 기기가 가입을 확정하기를 기다리는 중입니다. 확정되면 들어갈 수 있습니다.": "Đang chờ thiết bị quản lý thành viên xác nhận việc tham gia của bạn. Bạn có thể vào sau khi được xác nhận."
+  "멤버 관리자 기기가 가입을 확정하기를 기다리는 중입니다. 확정되면 들어갈 수 있습니다.": "Đang chờ thiết bị quản lý thành viên xác nhận việc tham gia của bạn. Bạn có thể vào sau khi được xác nhận.",
+  "만료됨": "Đã hết hạn",
+  "다 씀": "Đã dùng hết"
 }

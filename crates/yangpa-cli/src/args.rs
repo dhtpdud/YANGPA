@@ -1059,7 +1059,7 @@ pub enum InviteCmd {
     Create {
         #[command(flatten)]
         crew: CrewArg,
-        /// 만료(예: 24h, never).
+        /// 만료(예: 24h, never). 빼면 만료 없음.
         #[arg(long, value_parser = parse_expiry, value_name = "기간")]
         expires: Option<ExpiryArg>,
         /// 최대 사용 횟수.

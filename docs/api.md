@@ -728,7 +728,8 @@ IP만 보임), 아무도 신뢰하지 않으면 Tor입니다. 크루 신뢰는 �
   볼 역할에서 켭니다
 - `role.delete({space, role}) → {}` (admin, AI면 사람 확인)
 - `invite.create({space, expires_in_secs?, max_uses?, roles?}) → {url}` (AI면 사람 확인) — 크루만, `create_invite`. 0은
-  `1005`. `expires_in_secs`를 주지 않으면 7일 뒤 만료(만료 없는 초대는 없음), `max_uses`가 없으면 횟수 제한 없음.
+  `1005`. `expires_in_secs`를 주지 않으면 만료 없음(폐기할 때까지), `max_uses`가 없으면 횟수 제한 없음. MCP `create_invite`는
+  기한을 빼면 7일을 넣어 보냄.
   `roles`는 `manage_roles`와 내 순위보다 낮은 역할만. 링크에는 크루 이름을 넣지 않고, 상태에는 토큰 해시와 토큰에서 만든
   검증 공개키만 남음(가입 이벤트에도 토큰 대신 그 키로 한 서명만 실림). 링크(`https://dhtpdud.github.io/YANGPA/#invite/…`, 읽을 때는 `yangpa://invite/…`도 받음, decisions.md "링크 형식·웹 초대 페이지")는 2판이고, 크루에 상태
   체크포인트가 있으면 만들 때의 최신 체크포인트(순번, ID)를 고정해 약 40B 길어집니다(protocol.md "상태 체크포인트"). 1판 링크는

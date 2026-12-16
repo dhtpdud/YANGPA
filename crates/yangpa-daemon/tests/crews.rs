@@ -3365,14 +3365,18 @@ async fn invite_expiry_max_uses_and_revoke_are_enforced() {
     connect_both(&a, &b).await;
     connect_both(&a, &c).await;
 
-    // 한 번만 쓸 수 있는 링크.
+    // 한 번만 쓸 수 있는 링크. 기한을 주지 않았으니 만료 없음(화면의 '만료 없음').
     let once = invite(&a, space, Some(1), None).await;
     let r = b.ok::<m::InviteJoin>(UrlParams { url: once.clone() }).await;
     assert_eq!(r.status, InviteJoinStatus::Joined);
     let r = c.call::<m::InviteJoin>(UrlParams { url: once }).await;
     assert_eq!(code(r), ERR_INVALID_INPUT, "다 쓴 링크");
     let views = a.ok::<m::InviteList>(SpaceParams { space }).await;
-    assert!(views.iter().any(|v| v.max_uses == Some(1) && v.uses == 1));
+    assert!(
+        views
+            .iter()
+            .any(|v| v.max_uses == Some(1) && v.uses == 1 && v.expires_at.is_none())
+    );
 
     // 폐기한 링크.
     let revoked = invite(&a, space, None, None).await;

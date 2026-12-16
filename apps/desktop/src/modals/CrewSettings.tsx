@@ -808,6 +808,12 @@ function Invites({ space }: { space: string }) {
               {inv.roles.length > 0 &&
                 ' · ' + t('역할 {list}', { n: inv.roles.length, list: inv.roles.map((r) => emojiPlain(view.roles.find((x) => x.id === r)?.name ?? '?')).join(', ') })}
             </span>
+            {/* 상태는 만료된 초대도 폐기 전까지 들고 있어, 쓸 수 없는 링크가 살아 있는 것처럼 보이지 않게 합니다. */}
+            {inv.expires_at !== undefined && inv.expires_at <= Date.now() ? (
+              <span className="tag">{t('만료됨')}</span>
+            ) : (
+              inv.max_uses !== undefined && inv.uses >= inv.max_uses && <span className="tag">{t('다 씀')}</span>
+            )}
             {inv.copyable && (
               <button
                 type="button"

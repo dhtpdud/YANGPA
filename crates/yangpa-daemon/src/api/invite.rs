@@ -19,9 +19,6 @@ use yangpa_rpc::api::serde_util::TokenHash;
 use yangpa_rpc::api::{InviteJoinResult, InviteJoinStatus, InviteView, UrlResult, m};
 
 use super::{CallCtx, P, R, empty, rpc};
-
-/// 만료를 주지 않은 초대의 수명(링크가 새도 오래 쓰이지 않게). 더 길게 쓰려면 `expires_in_secs`를 줍니다.
-const DEFAULT_INVITE_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 use crate::author::{self, KeyChoice};
 use crate::error::Error;
 use crate::node::Node;
@@ -64,10 +61,10 @@ pub(crate) async fn create(
             ));
         }
     }
-    let ttl = p
+    // 기한을 주지 않으면 만료 없는 초대(폐기할 때까지 씀). 화면의 '만료 없음'·CLI `never`가 이 뜻입니다.
+    let expires_at = p
         .expires_in_secs
-        .map_or(DEFAULT_INVITE_TTL, Duration::from_secs);
-    let expires_at = Some(Timestamp::now().saturating_add(ttl));
+        .map(|s| Timestamp::now().saturating_add(Duration::from_secs(s)));
     let genesis = rpc(spaces::load_genesis(node, &p.space))?
         .ok_or_else(|| RpcError::conflict("이 공간의 시작 이벤트를 아직 모릅니다"))?;
     // 짧은 링크에는 onion이 있어야 하므로, Tor 부트스트랩 전에도 키에서 나오는 onion을 씁니다.

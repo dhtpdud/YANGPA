@@ -2433,5 +2433,7 @@
   "멤버 프로필을 받는 중…": "Mitgliederprofile werden geladen…",
   "첫 동기화 {n}/{steps}단계: {what}": "Erste Synchronisierung, Schritt {n}/{steps}: {what}",
   "{done}/{total} 받음 · {left}개 남음": "{done}/{total} empfangen · {left} übrig",
-  "멤버 관리자 기기가 가입을 확정하기를 기다리는 중입니다. 확정되면 들어갈 수 있습니다.": "Warte darauf, dass das Mitgliederverwaltungsgerät deinen Beitritt bestätigt. Danach kannst du die Crew betreten."
+  "멤버 관리자 기기가 가입을 확정하기를 기다리는 중입니다. 확정되면 들어갈 수 있습니다.": "Warte darauf, dass das Mitgliederverwaltungsgerät deinen Beitritt bestätigt. Danach kannst du die Crew betreten.",
+  "만료됨": "Abgelaufen",
+  "다 씀": "Aufgebraucht"
 }

@@ -305,7 +305,7 @@ pub struct DeleteMessageArgs {
 pub struct CreateInviteArgs {
     /// 공간 이름이나 ID.
     pub space: String,
-    /// 만료까지 초. 빼면 데몬 기본값.
+    /// 만료까지 초. 빼면 7일(AI가 만든 초대가 새도 오래 쓰이지 않게, 만료 없는 초대는 사람이 앱에서 만듭니다).
     #[serde(default)]
     pub expires_in_secs: Option<u64>,
     /// 최대 사용 횟수.
@@ -1302,7 +1302,9 @@ impl YangpaMcp {
                     .daemon
                     .request::<m::InviteCreate>(InviteCreateParams {
                         space,
-                        expires_in_secs: a.expires_in_secs.filter(|s| *s > 0),
+                        expires_in_secs: Some(
+                            a.expires_in_secs.filter(|s| *s > 0).unwrap_or(7 * 86_400),
+                        ),
                         max_uses: a.max_uses,
                         roles,
                     })
