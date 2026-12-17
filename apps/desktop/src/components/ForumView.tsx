@@ -26,7 +26,7 @@ import { anonName, isAnonymousUser } from '../lib/anon';
 import { formatFull, formatRelative } from '../lib/format';
 import { cx, displayName, excerpt, rememberRecent } from '../lib/misc';
 import { hasChannelPerm } from '../lib/perms';
-import { DEFAULT_FORUM_VIEW, MAX_FORUM_VIEWS, chKey, useStore, type ForumViewPrefs } from '../store/store';
+import { DEFAULT_FORUM_VIEW, MAX_FORUM_VIEWS, chKey, useFirstRound, useStore, type ForumViewPrefs } from '../store/store';
 import { Avatar, Empty, Spinner } from './common';
 import { Composer } from './Composer';
 import { ForumCompose } from './ForumCompose';
@@ -404,6 +404,7 @@ function ForumBody({ space, channel }: { space: SpaceView; channel: ChannelView 
   const client = useStore((s) => s.client);
   const me = useStore((s) => s.me);
   const forumTick = useStore((s) => s.forumTick);
+  const firstRound = useFirstRound(space.space);
   const loadLatest = useStore((s) => s.loadLatest);
   const call = useStore((s) => s.call);
   const refreshSpace = useStore((s) => s.refreshSpace);
@@ -435,10 +436,21 @@ function ForumBody({ space, channel }: { space: SpaceView; channel: ChannelView 
     else setPrefs({ forumView: rememberRecent(useStore.getState().prefs.forumView ?? {}, fkey, next, MAX_FORUM_VIEWS) });
   };
 
+  // 지난 기록을 아직 받지 않았거나 받는 중이면 빈 목록이어도 글이 없는 것이 아닙니다. 받기가 끝난 뒤에도 그 뒤에 다시
+  // 읽은 목록이 올 때까지는 불러오는 중으로 둡니다(그 사이에 '아직 글이 없습니다'가 잠깐 보이지 않게).
+  const syncing = !!channel.history_syncing || !!channel.history_later || firstRound;
+  const unsettled = useRef(syncing);
+  if (syncing) unsettled.current = true;
+
   useEffect(() => {
     if (!client) return;
     let stale = false;
     const ids = tagKey ? tagKey.split(',').map(Number) : [];
+    const done = (p: ForumPostView[]) => {
+      if (stale) return;
+      if (!syncing) unsettled.current = false;
+      setPosts(p);
+    };
     client
       .call('forum.list_posts', {
         space: space.space,
@@ -447,12 +459,12 @@ function ForumBody({ space, channel }: { space: SpaceView; channel: ChannelView 
         order: pv.order,
         ...(ids.length ? { tags: ids, tag_match: pv.match } : {}),
       })
-      .then((p) => !stale && setPosts(p))
-      .catch(() => !stale && setPosts([]));
+      .then(done)
+      .catch(() => done([]));
     return () => {
       stale = true;
     };
-  }, [client, space.space, channel.channel, pv.sort, pv.order, pv.match, tagKey, forumTick, reload, space]);
+  }, [client, space.space, channel.channel, pv.sort, pv.order, pv.match, tagKey, forumTick, reload, space, syncing]);
 
   // 검색 결과에서 고른 게시글·댓글: 그 게시글을 열고, 댓글이면 글타래 안에서 찾게 넘깁니다.
   const jump = useStore((s) => (s.jump?.key === fkey && s.jump.post ? s.jump : null));
@@ -658,12 +670,11 @@ function ForumBody({ space, channel }: { space: SpaceView; channel: ChannelView 
             onUnfeature={() => void setFeatured(null)}
           />
         )}
-        {posts === null && (
-          <div className="center pad">
-            <Spinner />
-          </div>
+        {posts === null || (posts.length === 0 && (syncing || unsettled.current)) ? (
+          <Empty icon={<Spinner size={36} />} title={t('채널 내용을 불러오는 중입니다.')} />
+        ) : (
+          posts.length === 0 && <Empty icon={<MessageSquare size={36} />} title={selected.length ? t('고른 태그에 맞는 글이 없습니다') : t('아직 글이 없습니다')} />
         )}
-        {posts?.length === 0 && <Empty icon={<MessageSquare size={36} />} title={selected.length ? t('고른 태그에 맞는 글이 없습니다') : t('아직 글이 없습니다')} />}
         {posts && posts.length > 0 && pv.view === 'gallery' && (
           <div className="post-grid">
             {posts.map((p) => (

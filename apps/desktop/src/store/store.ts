@@ -638,7 +638,31 @@ export function sortChannels(channels: ChannelView[]): ChannelView[] {
   return out;
 }
 
+/** 가입한 크루의 첫 따라잡기 한 바퀴가 아직 도는 중인지. 그동안 빈 채널은 정말 비었는지 아직 모릅니다. */
+export const useFirstRound = (space: SpaceId) => useStore((s) => s.spaces.some((x) => x.space === space && x.first_sync?.step === 'history'));
+
 export const useStore = create<Store>()((set, get) => {
+  // 가입이 확정돼 첫 동기화가 시작된 크루는 들어가 보기 전에 처음 보일 채널의 지난 기록부터 받습니다. 데몬은 채널을 읽을
+  // 때 지난 기록을 받기 시작하므로(`history::open`) 그 채널 목록을 한 번 읽어 줍니다. 앱 실행 한 번에 크루마다 한 번입니다.
+  const firstFetched = new Set<SpaceId>();
+  const prefetchFirst = () => {
+    for (const s of get().spaces) {
+      if (!s.first_sync || s.joining || firstFetched.has(s.space)) continue;
+      firstFetched.add(s.space);
+      void (async () => {
+        const view = await get().ensureSpace(s.space, true);
+        const client = get().client;
+        // 아직 읽지 못했으면 다음 목록 갱신 때 다시 봅니다.
+        if (!view || !client) return void firstFetched.delete(s.space);
+        const c = findChannel({ [s.space]: view }, s.space, defaultChannel(view, get().prefs.lastChannel[s.space]));
+        if (!c) return;
+        const at = { space: s.space, channel: c.channel };
+        if (c.settings.kind === 'forum') await client.call('forum.list_posts', { ...at, sort: 'activity' }).catch(() => undefined);
+        else if (c.settings.kind === 'text') await client.call('message.list', { ...at, limit: 1 }).catch(() => undefined);
+      })();
+    }
+  };
+
   // ───────────── 알림 묶음: 프레임마다 한 번 적용 ─────────────
   let queue: Notification[] = [];
   let scheduled = false;
@@ -649,6 +673,7 @@ export const useStore = create<Store>()((set, get) => {
     if (batch.length === 0) return;
     const { patch, effects } = applyBatch(get(), batch);
     if (Object.keys(patch).length) set(patch as Partial<Store>);
+    if (patch.spaces) prefetchFirst();
     if (patch.channels) scrubReplies();
     for (const e of effects) runEffect(e);
     if (batch.some((n) => n.type === 'device.wiped')) void get().resetAfterWipe();
@@ -1244,7 +1269,9 @@ export const useStore = create<Store>()((set, get) => {
       const client = get().client;
       if (!client) return;
       const spaces = await client.call('space.list', {}).catch(() => null);
-      if (spaces) set({ spaces });
+      if (!Array.isArray(spaces)) return;
+      set({ spaces });
+      prefetchFirst();
     },
 
     refreshSpace(space) {

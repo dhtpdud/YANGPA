@@ -1363,6 +1363,7 @@
   "이보다 큰 첨부는 ‘원본 받기’를 눌러야 받습니다.": "Los adjuntos más grandes solo se descargan al pulsar “Descargar original”.",
   "이전 메시지를 더 읽지 못했습니다": "No se pudieron cargar mensajes anteriores",
   "이전 메시지를 불러오는 중…": "Cargando mensajes anteriores…",
+  "채널 내용을 불러오는 중입니다.": "Cargando el contenido del canal.",
   "이전 메시지를 읽지 못했습니다: {message}": "No se pudieron leer los mensajes anteriores: {message}",
   "이전 쪽": "Página anterior",
   "이제 함께 쓰는 공간이 없어 끄면 다시 켤 수 없습니다.": "Ya no comparten ningún espacio, así que si lo desactivas no podrás volver a activarlo.",

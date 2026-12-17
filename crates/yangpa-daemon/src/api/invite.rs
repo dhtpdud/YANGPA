@@ -237,9 +237,9 @@ pub(crate) async fn join(
     let door = InviteLink::parse_door(&p.url).is_some();
     let (space, joined) = crews::join(node, &p.url).await.map_err(|e| match e {
         // 문 링크는 크루 멤버 기기가 띄운 문 칸 가운데 하나에 닿으면 됩니다. 모두 꺼졌거나 링크가 막 만들어져
-        // 아직 문을 띄운(봉인을 받은) 기기가 없는 때입니다.
+        // 아직 문을 띄운(봉인을 받은) 기기가 없는 때입니다. 까닭은 기본 로그에 남겨 신고를 받으면 볼 수 있게 합니다.
         Error::Network(why) if door => {
-            tracing::debug!(%why, "크루 문에 닿지 못함");
+            tracing::warn!(%why, "크루 문으로 가입하지 못함");
             RpcError::network(
                 "크루에서 지금 켜져 있는 기기에 닿지 못했습니다. 크루 멤버의 기기가 하나라도 켜져 있어야 하고, 방금 만든 링크라면 몇 분 뒤 같은 링크로 다시 시도하세요",
             )

@@ -426,7 +426,7 @@ IP만 보임), 아무도 신뢰하지 않으면 Tor입니다. 크루 신뢰는 �
   `BanView = {user, profile: Profile | null, reason: string | null, banned_by, banned_at}` — `profile`은 받은 적 있는 프로필
 
 ### 채널
-- `channel.list({space}) → ChannelView[]` — `{channel, settings: ChannelSettings, unread, joined?, participants?, api_read_allowed, p2p, p2p_joined, anonymous?, featured_post?, attach_limit?, no_edit?, no_delete?, volatile_cap?, volatile_full?, has_new?, history_syncing?, locked?}`
+- `channel.list({space}) → ChannelView[]` — `{channel, settings: ChannelSettings, unread, joined?, participants?, api_read_allowed, p2p, p2p_joined, anonymous?, featured_post?, attach_limit?, no_edit?, no_delete?, volatile_cap?, volatile_full?, has_new?, history_syncing?, history_later?, locked?}`
   (열람(`view_channel`)할 수 있는 채널과, 열람은 막혔지만 표시(`show_channel`)가 남은 채널. 뒤의 것은 `locked: true`(거짓이면
   빠짐)이고 이름·설정만 실려 `unread`는 0, 참가자·대문 글·`has_new` 같은 내용 흔적은 비어 있습니다. 내용을 읽는 메서드는 그대로
   `1003`입니다.
@@ -441,7 +441,8 @@ IP만 보임), 아무도 신뢰하지 않으면 Tor입니다. 크루 신뢰는 �
   `has_new`는 채널 토픽(`net.channel_topics`)을 쓰는 큰 크루에서 따라가지 않는 이 채널에 이 기기가 아직 받지 않은 새 글이 있음
   (멤버가 알려 준 채널 끝 기준, 수는 모름, 거짓이면 빠짐). 새로 켜지면 `space.updated`, 채널을 열면 꺼지고 그 채널을 받아 옵니다.
   `history_syncing`은 새로 볼 수 있게 된 채널에 들어가 미뤄 둔 지난 기록을 받는 중(거짓이면 빠짐, 켜지고 꺼질 때 `space.updated`,
-  protocol.md "따라잡기" 6))
+  protocol.md "따라잡기" 6)). `history_later`는 지난 기록을 미뤄 두고 아직 받기 시작하지 않은 채널(거짓이면 빠짐, 들어가면 꺼지고
+  `history_syncing`이 켜짐). 둘 중 하나가 켜져 있으면 비어 보여도 글이 없는 것이 아니라 화면은 불러오는 중으로 보입니다
 - `channel.create({space, name, kind, parent?, topic?, security?, join_mode?, ttl_secs?, ttl_on_leave?, history?, link_previews?, private_roles?, position?, forum_tags?, p2p?, overwrites?, anonymous?, attach_limit?, no_edit?, no_delete?}) → {channel}`
   — `manage_channels`. `parent`는 있는 카테고리여야 하고(아니면 `1005`), 카테고리도 다른 카테고리 안에 둘 수 있습니다(단계
   제한 없음). 카테고리의 `parent`는 채널 생성 뒤 `CategoryParentSet`으로 따로 냅니다(protocol.md "카테고리 중첩").
@@ -747,7 +748,7 @@ IP만 보임), 아무도 신뢰하지 않으면 Tor입니다. 크루 신뢰는 �
   상태 키 가운데 최근 64개가, 체크포인트가 없으면 최근 상태 키 64개가 실립니다. 그보다 오래된 키로 쓴 상태 이벤트(체크포인트로 가입했으면 경계 F
   이상인 것만)가 있으면 멤버에게 그 키를 물어(`GetStateKeys`) 받는 동안 5초까지 기다렸다 답합니다(그 안에 못 받으면 `pending`).
   만료·폐기·횟수 초과·주인이 멤버가 아님은 `1005`. 문 링크는 크루 문의 칸 8개를 한꺼번에 두드려 먼저 답한 멤버 기기에게
-  가입하고, 어느 칸에도 닿지 못하면 `1009`("크루에서 지금 켜져 있는 기기에 닿지 못했습니다…": 크루 멤버 기기가 모두 꺼졌거나 막
+  가입하고(답이 없는 칸은 150초 안에서 다시 두드림), 어느 칸에도 닿지 못하면 `1009`("크루에서 지금 켜져 있는 기기에 닿지 못했습니다…": 크루 멤버 기기가 모두 꺼졌거나 막
   만든 링크라 아직 봉인을 받은 기기가 없음, 같은 링크로 다시 시도). 짧은 링크는 만든 기기만 받아 주고, 닿지 못하면 `1009`(문구
   하나로 고정: 그 기기가 꺼졌거나 막 켜서 onion이 몇 분 안 열림, 같은 링크로 다시 시도). 이미 멤버면 지금 상태를 돌려줌.
   받아 준 노드에 체크포인트가 있으면 데몬이 사슬(링크의 고정에서)과 스냅숏을 받아 그 체크포인트로 상태를 세우므로 공간 스트림

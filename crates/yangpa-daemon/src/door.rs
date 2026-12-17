@@ -70,8 +70,18 @@ const SEAL_WAITERS: usize = 2;
 const MAX_HOSTS: usize = 32 * keys::DOOR_SLOTS as usize;
 /// 한 기기가 띄우는 지금 문 수. 넘으면 기기가 적은 크루부터 띄웁니다(큰 크루는 띄울 다른 기기가 많음).
 const MAX_DOORS: usize = 16;
-/// 가입자: 칸 하나에 닿고 답을 받기까지.
+/// 가입자: 문을 여는 전체 시간. 답이 없는 칸은 이 안에서 다시 두드립니다.
 const DIAL_LIMIT: Duration = Duration::from_secs(150);
+/// 가입자: 답이 없는 칸을 다시 두드리는 간격(처음과 최대. 0·15·45·75·105초에 두드림). 실제 Tor에서 닿는 칸은 대개
+/// 7~25초에 답해, 보통은 한두 번 두드려 끝납니다.
+const KNOCK_FIRST: Duration = Duration::from_secs(15);
+const KNOCK_MAX: Duration = Duration::from_secs(30);
+/// 시험용 이음(`door_loopback`)의 전체 시간과 간격(처음, 최대). 답이 곧바로 나므로 짧게 둡니다.
+const LOOPBACK_PACE: (Duration, Duration, Duration) = (
+    Duration::from_secs(30),
+    Duration::from_millis(50),
+    Duration::from_millis(500),
+);
 /// 가입자: 가입 요청의 답(받아 준 기기가 키 갱신을 낸 뒤 묶음을 줌).
 const REDEEM_LIMIT: Duration = Duration::from_secs(120);
 /// 추방·밴 뒤 문을 바꾸기 전에 그 사람을 뺀 크루 키 갱신을 기다리는 시간과 확인 간격.
@@ -576,44 +586,90 @@ pub(crate) struct Opened {
 
 /// 문 링크의 칸을 모두 한꺼번에 두드려 봉인된 긴 링크를 받아 엽니다(`yangpa://invite/…`). 어느 칸에도 닿지 못했으면
 /// `Error::Network`, 닿은 칸이 모두 모르는 링크라 했으면 만료·폐기 오류입니다.
+///
+/// 답이 없는 칸은 전체 시간 안에서 간격을 늘려 가며 다시 두드립니다. 켜진 기기가 띄운 칸도 한 번에 안 닿을 때가 많습니다:
+/// 한 칸을 여러 기기가 띄우면 Tor 디렉터리마다 마지막에 올린 설명서만 남는데, 그 가운데 꺼졌거나 다시 켜진 기기의 옛
+/// 설명서(소개 지점이 사라짐)를 받은 두드림은 30~50초 뒤에 실패합니다(2026-12-17 신고·실측: 켜진 기기의 칸이 여섯 번에
+/// 세 번 실패해, 한 번씩만 두드리던 가입이 실패함). 두드림마다 새 회로로 설명서를 새로 받으므로 다시 두드리면 다른
+/// 디렉터리의 설명서를 받습니다.
 pub(crate) async fn open(node: &Arc<Node>, link: &DoorLink) -> Result<Opened> {
     if !available(node) {
         return Err(Error::Network("Tor 없이 크루 문에 닿을 수 없음".into()));
     }
     let lookup = keys::invite_lookup(&link.secret);
+    let (limit, first, longest) = if node.cfg.door_loopback {
+        LOOPBACK_PACE
+    } else {
+        (DIAL_LIMIT, KNOCK_FIRST, KNOCK_MAX)
+    };
+    let deadline = tokio::time::Instant::now() + limit;
+    // 다음 두드림까지 잠든 칸. 깨면 칸과 잔 시간을 냅니다.
+    let nap = |public: [u8; 32], pause: Duration| async move {
+        tokio::time::sleep(pause).await;
+        (public, pause)
+    };
     let mut tries = FuturesUnordered::new();
+    let mut naps = FuturesUnordered::new();
     for slot in 0..keys::DOOR_SLOTS {
         let public = keys::slot_public(&link.door, slot)
             .ok_or_else(|| Error::invalid("링크의 문 주소가 잘못됨"))?;
-        tries.push(ask(node, public, lookup));
+        tries.push(ask(node, public, lookup, deadline));
+        naps.push(nap(public, first));
     }
     let mut refused = false;
-    while let Some(r) = tries.next().await {
-        match r {
-            Ok((io, sealed)) => {
-                let long = keys::open_invite(&link.secret, &sealed)
-                    .map_err(|_| Error::invalid("문이 준 링크를 열 수 없습니다"))?;
-                if long.len() > MAX_LINK_CHARS || !long.starts_with("yangpa://invite/") {
-                    return Err(Error::invalid("문이 준 링크를 열 수 없습니다"));
+    // 기본 로그에 남길 진단: 닿지 못한 횟수와 까닭들(종류만 담긴 문구라 몇 가지뿐).
+    let (mut missed, mut whys) = (0u32, Vec::<String>::new());
+    loop {
+        tokio::select! {
+            Some(r) = tries.next() => match r {
+                Ok((io, sealed)) => {
+                    let long = keys::open_invite(&link.secret, &sealed)
+                        .map_err(|_| Error::invalid("문이 준 링크를 열 수 없습니다"))?;
+                    if long.len() > MAX_LINK_CHARS || !long.starts_with("yangpa://invite/") {
+                        return Err(Error::invalid("문이 준 링크를 열 수 없습니다"));
+                    }
+                    return Ok(Opened { long, io });
                 }
-                return Ok(Opened { long, io });
+                // 막 만든 링크는 아직 봉인을 받지 못한 멤버도 있어 다른 칸을 마저 기다립니다.
+                Err(Error::InvalidInput(_)) => refused = true,
+                Err(e) => {
+                    debug!(error = %e, "크루 문 칸에 닿지 못함");
+                    missed += 1;
+                    let why = e.to_string();
+                    if !whys.contains(&why) {
+                        whys.push(why);
+                    }
+                }
+            },
+            // 앞선 두드림이 끝나기를 기다리지 않습니다(옛 설명서를 받은 두드림은 오래 뒤에야 실패함). 켜진 멤버 기기가
+            // 모르는 링크라 했으면 더 두드리지 않습니다(만료·폐기된 링크는 다시 물어도 같음).
+            Some((public, pause)) = naps.next(), if !refused => {
+                tries.push(ask(node, public, lookup, deadline));
+                let next = (pause * 2).min(longest);
+                // 답을 받을 시간(첫 간격)이 남을 때만 다음 두드림을 잡습니다.
+                if tokio::time::Instant::now() + next + first < deadline {
+                    naps.push(nap(public, next));
+                }
             }
-            // 막 만든 링크는 아직 봉인을 받지 못한 멤버도 있어 다른 칸을 마저 기다립니다.
-            Err(Error::InvalidInput(_)) => refused = true,
-            Err(e) => debug!(error = %e, "크루 문 칸에 닿지 못함"),
+            else => break,
         }
     }
     if refused {
         Err(Error::invalid("링크가 만료됐거나 폐기됐습니다"))
     } else {
-        Err(Error::Network("크루 문에 닿지 못함".into()))
+        Err(Error::Network(format!(
+            "크루 문에 닿지 못함({missed}번: {})",
+            whys.join(", ")
+        )))
     }
 }
 
+/// 칸 하나에 한 번 묻습니다.
 async fn ask(
     node: &Arc<Node>,
     public: [u8; 32],
     lookup: [u8; 16],
+    deadline: tokio::time::Instant,
 ) -> Result<(DoorStream, Vec<u8>)> {
     let fut = async {
         let mut io = connect(node, public).await?;
@@ -632,21 +688,15 @@ async fn ask(
             _ => Err(Error::Network("문이 답하지 않음".into())),
         }
     };
-    tokio::time::timeout(DIAL_LIMIT, fut)
+    tokio::time::timeout_at(deadline, fut)
         .await
         .map_err(|_| Error::Network("문 시간 초과".into()))?
 }
 
 async fn connect(node: &Arc<Node>, public: [u8; 32]) -> Result<DoorStream> {
     if node.cfg.door_loopback {
-        // 방금 놓은 문은 칸 작업이 아직 등록 전일 수 있어 잠깐 다시 봅니다(Tor라면 onion이 뜨기를 기다리는 셈).
-        for _ in 0..40 {
-            if let Some(st) = loopback::connect(public) {
-                return Ok(st);
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        return Err(Error::Network("문이 꺼져 있음".into()));
+        // 방금 놓은 문은 칸 작업이 아직 등록 전일 수 있습니다(다시 두드릴 때 닿음. Tor라면 onion이 뜨기를 기다리는 셈).
+        return loopback::connect(public).ok_or_else(|| Error::Network("문이 꺼져 있음".into()));
     }
     let host = yangpa_net::addr::onion_host(public)
         .ok_or_else(|| Error::invalid("문 주소를 만들 수 없음"))?;

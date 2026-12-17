@@ -13,7 +13,7 @@ import { t, tn } from '../i18n';
 import { formatDay } from '../lib/format';
 import { gapKey, buildRows, type Row } from '../lib/rows';
 import { cx, hasPerm } from '../lib/misc';
-import { chKey, useStore } from '../store/store';
+import { chKey, useFirstRound, useStore } from '../store/store';
 import { EmojiText, Spinner } from './common';
 import { MessageItem } from './MessageItem';
 import { useTrText } from './Translated';
@@ -82,8 +82,10 @@ export function MessageList({
   const gaps = state?.gaps ?? EMPTY_GAPS;
   const reachedStart = !!state?.reachedStart;
   const loadingOlder = !!state?.loadingOlder;
-  // 지난 기록을 받는 동안은 아직 시작이 아니므로 맨 위에 불러오는 중을 보입니다.
-  const syncing = !!channelView?.history_syncing;
+  // 지난 기록을 받는 동안은 아직 시작이 아니므로 맨 위에 불러오는 중을 보입니다. 가입한 크루의 첫 따라잡기가 도는 동안에는
+  // 빈 채널도 정말 비었는지 아직 모릅니다.
+  const firstRound = useFirstRound(space);
+  const syncing = !!channelView?.history_syncing || !!channelView?.history_later || (firstRound && messages.length === 0);
   const rows = useMemo(
     () => buildRows({ messages, gaps, reachedStart: reachedStart && !syncing, loadingOlder: loadingOlder || syncing, post: thread }),
     [messages, gaps, reachedStart, loadingOlder, syncing, thread],
@@ -311,7 +313,7 @@ export function MessageList({
       case 'loading':
         return (
           <div className="row-loading">
-            <Spinner /> {t('이전 메시지를 불러오는 중…')}
+            <Spinner /> {messages.length === 0 ? t('채널 내용을 불러오는 중입니다.') : t('이전 메시지를 불러오는 중…')}
           </div>
         );
       case 'day':

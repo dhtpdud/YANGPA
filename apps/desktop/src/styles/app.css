@@ -834,8 +834,10 @@ textarea.input {
   fill: none;
   stroke-width: 3px;
 }
+/* 바닥 고리는 레일 배경과 다른 색이어야 0%일 때도 보입니다. */
 .rail-ring .track {
-  stroke: var(--rail-bg);
+  stroke: var(--text-muted);
+  stroke-opacity: 0.45;
 }
 .rail-ring .bar {
   stroke: var(--accent);

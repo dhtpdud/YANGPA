@@ -878,7 +878,7 @@ async fn catch_up_once(n: &TestNode, space: SpaceId, from: &TestNode) {
 }
 
 /// 역할을 받아 새로 볼 수 있게 된 채널의 지난 기록은 그 채널에 들어갈 때(`channel.mark_read`) 받습니다. 그 전에도 볼 수
-/// 있게 된 뒤에 쓴 글은 받고, 받는 동안 켜진 채널 표시(`history_syncing`)는 끝나면 꺼집니다.
+/// 있게 된 뒤에 쓴 글은 받고, 들어가기 전에는 `history_later`가, 받는 동안은 `history_syncing`이 켜졌다가 끝나면 꺼집니다.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn newly_visible_channel_history_waits_until_opened() {
     let cl = Cluster::new();
@@ -916,6 +916,14 @@ async fn newly_visible_channel_history_waits_until_opened() {
         testkit::message_text(&b.node, &old).is_none(),
         "들어가기 전에 지난 기록을 받음"
     );
+    // 아직 받지 않은 채널이라는 표시가 있어 화면이 빈 채널로 보이지 않습니다.
+    let chans = b.ok::<m::ChannelList>(SpaceParams { space }).await;
+    assert!(
+        chans
+            .iter()
+            .any(|ch| ch.channel == secret && ch.history_later),
+        "미뤄 둔 채널에 표시가 없음"
+    );
 
     let mut b_rx = b.subscribe();
     b.ok::<m::ChannelMarkRead>(MarkReadParams {
@@ -941,7 +949,7 @@ async fn newly_visible_channel_history_waits_until_opened() {
         let chans = b.ok::<m::ChannelList>(SpaceParams { space }).await;
         chans
             .iter()
-            .any(|ch| ch.channel == secret && !ch.history_syncing)
+            .any(|ch| ch.channel == secret && !ch.history_syncing && !ch.history_later)
             .then_some(())
     })
     .await;
@@ -1004,17 +1012,20 @@ async fn joiner_gets_forum_history_when_listing() {
         testkit::message_text(&b.node, &old).is_none(),
         "읽기 전에 가입 전 기록을 받음"
     );
-    eventually(
-        "B가 포럼 목록을 읽어 가입 전 글을 받음",
-        || async {
-            posts(&b, space, forum)
-                .await
-                .iter()
-                .any(|p| p.id == old)
-                .then_some(())
-        },
-    )
+    // 목록을 읽으면 받기 시작하고, 받는 중 표시는 글이 목록에 보인 뒤에야 꺼집니다(그 사이 화면이 빈 채널로 보이지 않게).
+    posts(&b, space, forum).await;
+    eventually("받는 중 표시가 꺼짐", || async {
+        let chans = b.ok::<m::ChannelList>(SpaceParams { space }).await;
+        chans
+            .iter()
+            .any(|c| c.channel == forum && !c.history_syncing && !c.history_later)
+            .then_some(())
+    })
     .await;
+    assert!(
+        posts(&b, space, forum).await.iter().any(|p| p.id == old),
+        "받는 중 표시가 꺼졌는데 가입 전 글이 아직 목록에 없음"
+    );
 }
 
 /// 열지 않은 채널도 내주는 시더(헤드리스 시더의 `all_channels`·`prefetch`)는 지난 기록을 미루지 않습니다. 가입 전에 켰으면
@@ -3486,6 +3497,50 @@ async fn crew_door_lets_an_online_member_take_the_join() {
     wait_same_crew_key(&[&a, &b, &c], space).await;
 }
 
+/// 문 칸에 닿지 못하면 가입자가 시간 안에서 다시 두드립니다. 끝까지 닿지 못하면 원인과 할 일을 적은 고정 문구(화면 번역
+/// 키)로 실패하고 대기 기록을 남기지 않습니다. 두드리는 동안 멤버 기기가 닿게 되면 들어옵니다(Tor에서는 켜진 기기의
+/// 칸도 첫 시도에 안 닿을 수 있음. 2026-12-17 신고: 24시간 켜진 봇의 링크가 첫 시도에 실패함).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn crew_door_join_knocks_again_until_a_member_answers() {
+    let cl = Cluster::new();
+    let door = |c: &mut yangpa_daemon::NodeConfig| c.door_loopback = true;
+    let mut a = cl.node_with("a", door).await;
+    let c = cl.node_with("c", door).await;
+    let space = create_crew(&a, "문 크루").await;
+    let url = invite(&a, space, None, None).await;
+    eventually("A가 문을 띄움", || async {
+        testkit::door_link_reachable(&url).then_some(())
+    })
+    .await;
+    a.shutdown().await;
+    eventually("A의 문이 닫힘", || async {
+        (!testkit::door_link_reachable(&url)).then_some(())
+    })
+    .await;
+
+    let e = c
+        .call::<m::InviteJoin>(UrlParams { url: url.clone() })
+        .await
+        .expect_err("멤버 기기가 모두 꺼진 크루의 링크");
+    assert_eq!(e.code, ERR_NETWORK);
+    assert!(
+        e.message
+            .starts_with("크루에서 지금 켜져 있는 기기에 닿지 못했습니다."),
+        "{}",
+        e.message
+    );
+    assert!(!testkit::is_pending_join(&c.node, &space));
+
+    // 문이 닫힌 동안 가입을 걸고, 가입자가 여러 번 두드린 뒤에 A를 켭니다.
+    let (r, ()) = tokio::join!(c.call::<m::InviteJoin>(UrlParams { url }), async {
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        a.start_again().await;
+        connect_both(&a, &c).await;
+    });
+    assert_eq!(r.expect("다시 두드려 가입").space, space);
+    wait_joined(&c, space).await;
+}
+
 /// 추방 뒤 문 교체: 추방한 기기(A)는 그 사람을 뺀 크루 키 갱신이 적용된 뒤 새 문을 놓아, 쫓겨난 C는 새 문 시드를
 /// 읽지 못합니다(크루를 지우지 않게 고친 C라도). 추방 전에 A가 만든 링크는 A가 옛 문의 칸을 띄워 계속 열립니다.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -4999,9 +5054,12 @@ async fn crew_ai_profile_is_served_by_the_holders_other_device() {
         }],
     })
     .await;
-    // 내준 뒤 인증된 A2에게 바로 가고, 그때 연결이 없었으면 다음 인증 때 갑니다.
-    eventually("A2가 크루 AI 키를 받음", || async {
-        if testkit::ai_stored_crew_keys(&a2.node) == vec![(space, prof.id.clone())] {
+    // 내준 뒤 인증된 A2에게 바로 가고, 그때 연결이 없었으면 다음 인증 때 갑니다. 프로필이 실린 상태도 기다립니다:
+    // 키 묶음이 먼저 닿은 채 다시 켜면 시작 정리(`ai::start`)가 내 계정이 내준 키가 아니라고 보고 지웁니다.
+    eventually("A2가 크루 AI 키와 그 상태를 받음", || async {
+        if testkit::ai_stored_crew_keys(&a2.node) == vec![(space, prof.id.clone())]
+            && testkit::ai_has_current_crew_key(&a2.node, space, &prof.id)
+        {
             return Some(());
         }
         let _ = testkit::reauth(&a2.node, a.peer()).await;

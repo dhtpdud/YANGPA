@@ -1402,6 +1402,7 @@
   "이보다 큰 첨부는 ‘원본 받기’를 눌러야 받습니다.": "Attachments larger than this are downloaded only when you click ‘Download original’.",
   "이전 메시지를 더 읽지 못했습니다": "Couldn't load older messages",
   "이전 메시지를 불러오는 중…": "Loading earlier messages…",
+  "채널 내용을 불러오는 중입니다.": "Loading channel content.",
   "이전 메시지를 읽지 못했습니다: {message}": "Couldn't read earlier messages: {message}",
   "이전 쪽": "Previous page",
   "이제 함께 쓰는 공간이 없어 끄면 다시 켤 수 없습니다.": "You no longer share any spaces, so if you turn this off you can't turn it back on.",

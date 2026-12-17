@@ -539,6 +539,19 @@ pub(crate) async fn ask_waiting_now(node: &Arc<Node>, space: SpaceId) {
     futures::future::join_all(asks).await;
 }
 
+/// 이 채널에 채널 뿌리를 기다리는 이벤트가 남았는지(받았지만 아직 열지 못한 지난 글, `history`의 받는 중 표시).
+pub(crate) async fn waits_roots(node: &Arc<Node>, space: SpaceId, channel: ChannelId) -> bool {
+    // 적용 잠금을 먼저([`ask_waiting_now`]와 같은 까닭).
+    let _l = ingest::lock_space(node, space).await;
+    let Some(core) = node.spaces.read().get(&space).map(|rt| rt.core.clone()) else {
+        return false;
+    };
+    core.lock()
+        .waiting
+        .keys()
+        .any(|n| matches!(n, Need::Record(c, _) if *c == channel))
+}
+
 /// 중계받은 뿌리 가운데 물은 채널의 것이고, 받은 키에서 계산한 ID가 아직 기다리는(물은) ID인 것만 저장합니다. 답한
 /// 멤버가 다른 키를 보내도 ID가 키에서 나오므로 그 ID의 메시지를 엉뚱한 키로 열지 못합니다.
 fn take_roots(

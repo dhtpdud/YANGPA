@@ -21,6 +21,10 @@ const PREFIX: &str = "history.later.";
 /// 들어갈 때 차례로 물어볼 멤버 기기 수.
 const BACKFILL_PEERS: usize = 3;
 
+/// 받은 지난 글이 채널 뿌리를 기다리는 동안 받는 중 표시를 켜 두는 상한과 다시 보는 간격([`wait_roots`]).
+const ROOTS_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+const ROOTS_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+
 fn key(space: &SpaceId) -> String {
     format!("{PREFIX}{space}")
 }
@@ -119,6 +123,11 @@ pub(crate) fn is_old(node: &Node, space: &SpaceId, channel: &ChannelId, lamport:
         .is_some_and(|f| lamport < *f)
 }
 
+/// 지난 기록을 미뤄 두고 아직 열지 않은 채널들(`ChannelView::history_later`).
+pub(crate) fn later(node: &Node, space: &SpaceId) -> BTreeMap<ChannelId, u64> {
+    load(node, space)
+}
+
 /// 지난 기록을 받는 중인지(`ChannelView::history_syncing`).
 pub(crate) fn syncing(node: &Node, space: &SpaceId, channel: &ChannelId) -> bool {
     node.sync.backfilling.lock().contains(&(*space, *channel))
@@ -143,9 +152,22 @@ pub(crate) fn open(node: &Arc<Node>, space: &SpaceId, channel: &ChannelId) {
     let (space, channel) = (*space, *channel);
     node.spawn_detached(move |node| async move {
         backfill(&node, space, channel).await;
+        wait_roots(&node, space, channel).await;
         node.sync.backfilling.lock().remove(&(space, channel));
         node.notify.publish(Notification::SpaceUpdated { space });
     });
+}
+
+/// 키 회전 전에 쓴 지난 글은 받은 뒤 멤버에게 채널 뿌리를 물어야 열립니다(`keygroup::relay::ask_roots`, 백그라운드). 그 답이
+/// 오기 전에 받는 중 표시를 끄면 화면이 그사이 빈 채널로 보이므로, 받은 글이 열릴 때까지 기다립니다. 뿌리를 아무도 주지
+/// 않을 수 있어 [`ROOTS_WAIT`]까지만입니다.
+async fn wait_roots(node: &Arc<Node>, space: SpaceId, channel: ChannelId) {
+    let until = tokio::time::Instant::now() + ROOTS_WAIT;
+    while tokio::time::Instant::now() < until
+        && crate::keygroup::relay::waits_roots(node, space, channel).await
+    {
+        tokio::time::sleep(ROOTS_POLL).await;
+    }
 }
 
 /// 연결된 멤버 기기에게 차례로 묻습니다. 아무도 없거나 모두 실패하면 경계를 지웠으므로 다음 따라잡기가 받습니다.

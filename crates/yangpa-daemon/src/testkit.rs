@@ -895,6 +895,16 @@ pub fn cards_settled(node: &Node, space: SpaceId) -> bool {
         && crate::cards::due_in(node, &space).is_empty()
 }
 
+/// 이 사람의 프로필을 잊어, 체크포인트로 막 들어온 것처럼 멤버에게 다시 받아 와야 하게 합니다.
+pub fn cards_forget(node: &Node, space: SpaceId, user: UserId) {
+    crate::cards::forget_for_test(node, space, &user);
+}
+
+/// 경계 아래 프로필 받아 오기를 한 바퀴 돌고 끝나기를 기다립니다(주기나 새 인증이 하는 일).
+pub async fn cards_pull(node: &Arc<Node>, space: SpaceId) {
+    crate::cards::pull_for_test(node, space).await;
+}
+
 /// 그 공간의 작성 기기별 상태 이벤트 버킷이 모두 가득 찼는지.
 pub fn event_buckets_full(node: &Node, space: SpaceId) -> bool {
     let mut l = node.ratelimit.events.lock();

@@ -27,6 +27,9 @@ use crate::node::Node;
 
 /// 건너뛴 공간을 다시 보고 받아오기를 잇는 간격.
 const TICK: Duration = Duration::from_secs(60);
+/// 멤버가 일시 거절하거나 답이 끊기면 다시 묻는 횟수와 첫 기다림(두 배씩 늘어 모두 31초). 그 뒤는 [`TICK`]이 봅니다.
+const RETRIES: u32 = 5;
+const RETRY_FIRST_WAIT: Duration = Duration::from_secs(1);
 const SENT_PREFIX: &str = "cards.sent.";
 const PULL_PREFIX: &str = "cards.pull.";
 
@@ -190,14 +193,23 @@ async fn pull_pending(node: &Arc<Node>) {
     let Ok(_one) = node.cards.pulling.try_lock() else {
         return;
     };
-    let rows = node
-        .store
-        .settings_with_prefix(PULL_PREFIX)
-        .unwrap_or_default();
-    for (_, v) in rows {
-        if let Ok(space) = serde_json::from_value::<SpaceId>(v) {
-            pull(node, space).await;
+    let mut wait = RETRY_FIRST_WAIT;
+    for round in 0..=RETRIES {
+        let rows = node
+            .store
+            .settings_with_prefix(PULL_PREFIX)
+            .unwrap_or_default();
+        let mut again = false;
+        for (_, v) in rows {
+            if let Ok(space) = serde_json::from_value::<SpaceId>(v) {
+                again |= pull(node, space).await;
+            }
         }
+        if !again || round == RETRIES {
+            break;
+        }
+        tokio::time::sleep(wait).await;
+        wait *= 2;
     }
 }
 
@@ -207,6 +219,19 @@ pub(crate) fn pulling(node: &Node, space: &SpaceId) -> bool {
         node.store.get_setting::<SpaceId>(&pull_key(space)),
         Ok(Some(_))
     )
+}
+
+/// 시험용: 이 사람의 프로필을 잊어, 체크포인트로 막 들어온 것처럼 다시 받아 와야 하게 합니다.
+pub(crate) fn forget_for_test(node: &Node, space: SpaceId, user: &UserId) {
+    node.store.delete_profile(user).expect("프로필 지움");
+    node.store
+        .put_setting(&pull_key(&space), &space)
+        .expect("설정 저장");
+}
+
+/// 시험용: 받아 오기를 한 바퀴 돌고 끝나기를 기다립니다(주기나 새 인증이 하는 일, 다시 묻기는 하지 않음).
+pub(crate) async fn pull_for_test(node: &Arc<Node>, space: SpaceId) {
+    pull(node, space).await;
 }
 
 /// 프로필을 모르는 사람인지.
@@ -219,9 +244,11 @@ pub(crate) fn unknown(node: &Node, user: &UserId) -> bool {
 ///
 /// shortcut: 프로필을 이미 아는 멤버의 카드는 묻지 않습니다(친구·다른 크루로 아는 사이면 카드도 그 경로로 받음). 빠지는 일이
 /// 보이면 카드 판을 함께 견주는 요청으로 넓힙니다.
-async fn pull(node: &Arc<Node>, space: SpaceId) {
+///
+/// 받을 사람이 남았는데 답을 끝까지 받지 못한 멤버가 있으면(곧 다시 물어야 함) true.
+async fn pull(node: &Arc<Node>, space: SpaceId) -> bool {
     let (Some(st), Ok(me)) = (node.space_state(&space), node.me()) else {
-        return;
+        return false;
     };
     let mut want: Vec<UserId> = st
         .members
@@ -232,12 +259,14 @@ async fn pull(node: &Arc<Node>, space: SpaceId) {
     let peers = crate::keygroup::relay::candidates(node, &space, |_, d| {
         !node.cards.asked.lock().contains(&(space, *d))
     });
+    let mut again = false;
     for peer in peers {
         if want.is_empty() {
             break;
         }
         let done = ask(node, space, peer, &want).await;
         want.retain(|u| unknown(node, u));
+        again |= !done;
         if done && let Some((_, device)) = node.peers.identity_of(&peer) {
             node.cards.asked.lock().insert((space, device));
         }
@@ -245,10 +274,12 @@ async fn pull(node: &Arc<Node>, space: SpaceId) {
     if want.is_empty() {
         let _ = node.store.delete_setting(&pull_key(&space));
         node.cards.asked.lock().retain(|(s, _)| *s != space);
+        return false;
     }
+    again
 }
 
-/// 끝까지 답을 받았으면(답하지 못하는 피어도) true, 연결이 끊겨 다시 물어야 하면 false.
+/// 끝까지 답을 받았으면(가진 것이 없는 피어도) true, 연결이 끊기거나 일시 거절이라 다시 물어야 하면 false.
 async fn ask(node: &Arc<Node>, space: SpaceId, peer: PeerId, want: &[UserId]) -> bool {
     for page in want.chunks(MAX_MEMBER_CARDS_REQUEST) {
         let req = YpRequest::GetMemberCards {
@@ -257,6 +288,21 @@ async fn ask(node: &Arc<Node>, space: SpaceId, peer: PeerId, want: &[UserId]) ->
         };
         match crate::p2p::request(node, peer, req).await {
             Ok(YpResponse::MemberCards(items)) => accept(node, page, items),
+            // 막 들어온 때는 그쪽이 내 인증이나 가입을 아직 처리하지 못했을 수 있고, 바쁠 수도 있습니다. 다 물은 것으로
+            // 치면 그 멤버에게 다시 묻지 않아, 주인이 직접 이어질 때까지 받아 올 곳이 없어집니다.
+            Ok(
+                YpResponse::Busy { .. }
+                | YpResponse::Error {
+                    code:
+                        WireErrorCode::Unauthenticated
+                        | WireErrorCode::NotMember
+                        | WireErrorCode::NotFound,
+                    ..
+                },
+            ) => {
+                debug!(space = %space.short(), peer = %peer.short(), "멤버가 프로필 요청을 아직 받지 않음");
+                return false;
+            }
             Ok(_) => return true,
             Err(e) => {
                 debug!(space = %space.short(), peer = %peer.short(), error = %e, "멤버 프로필을 묻지 못함");

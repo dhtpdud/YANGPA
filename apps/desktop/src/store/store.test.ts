@@ -46,6 +46,38 @@ describe('앱을 띄운 알림 링크', () => {
   });
 });
 
+describe('가입한 크루의 첫 동기화', () => {
+  it('확정되면 들어가 보기 전에 처음 보일 채널의 지난 기록부터 받게 그 채널 목록을 한 번 읽는다', async () => {
+    const view = {
+      space: 'J',
+      members: [],
+      roles: [],
+      channels: [
+        { channel: 'B', unread: 0, settings: { name: '잡담', kind: 'text', security: 'normal', position: 1 } },
+        { channel: 'A', unread: 0, settings: { name: '공지', kind: 'forum', security: 'normal', position: 0 } },
+      ],
+    };
+    const call = vi.fn(async (method: string, _p?: unknown) => {
+      if (method === 'space.list') {
+        return [
+          { space: 'J', kind: 'crew', first_sync: { step: 'history', done: 0, total: 1 } },
+          { space: 'W', kind: 'crew', joining: true },
+        ];
+      }
+      return method === 'space.get' ? view : [];
+    });
+    useStore.setState({ client: { call } as unknown as ApiClient, views: {}, channels: {}, spaces: [] });
+    await useStore.getState().refreshSpaces();
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith('forum.list_posts', { space: 'J', channel: 'A', sort: 'activity' }));
+    await useStore.getState().refreshSpaces();
+    await Promise.resolve();
+    expect(call.mock.calls.filter(([m]) => m === 'forum.list_posts')).toHaveLength(1);
+    // 확정을 기다리는 크루는 아직 읽을 수 없어 건드리지 않습니다.
+    expect(call).not.toHaveBeenCalledWith('space.get', { space: 'W' });
+    useStore.setState({ client: null, views: {}, spaces: [] });
+  });
+});
+
 describe('휴대폰 뒤로 가기', () => {
   it('라이브러리는 파일 → 폴더 목록 → 홈 순서로 돌아가고 홈에서는 앱에 맡긴다', () => {
     useStore.setState({ modal: null, library: true, mobilePane: 'chat' });

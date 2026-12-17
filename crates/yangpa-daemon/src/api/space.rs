@@ -37,6 +37,7 @@ fn channel_views(
 ) -> Result<Vec<ChannelView>, RpcError> {
     let me = me(node)?;
     let unread = unread_map(node, space)?;
+    let later = crate::history::later(node, space);
     Ok(state
         .channels
         .iter()
@@ -63,6 +64,7 @@ fn channel_views(
                 volatile_full: false,
                 has_new: false,
                 history_syncing: false,
+                history_later: false,
                 locked,
             };
             // 열람할 수 없는 채널은 이름·설정만 보이고 내용의 흔적(안 읽음·참가자·대문 글)은 싣지 않습니다.
@@ -75,6 +77,7 @@ fn channel_views(
             view.no_edit = state.edit_rules(c).no_edit;
             view.no_delete = state.edit_rules(c).no_delete;
             view.history_syncing = crate::history::syncing(node, space, c);
+            view.history_later = later.contains_key(c);
             // 입장 여부·참가자·API 읽기 허용은 휘발성·음성 영역이, P2P 전용 여부·참여는 `p2p`가 채웁니다.
             volatile::fill_channel_view(node, space, state, &mut view);
             voice::fill_channel_view(node, space, state, &mut view);

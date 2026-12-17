@@ -309,6 +309,9 @@ pub struct ChannelView {
     /// 새로 볼 수 있게 된 채널에 들어가 미뤄 둔 지난 기록을 받는 중(protocol.md "따라잡기").
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub history_syncing: bool,
+    /// 지난 기록을 미뤄 두고 아직 받기 시작하지 않은 채널(들어가면 받음). 비어 보여도 글이 없는 것이 아닙니다.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub history_later: bool,
     /// 열람 권한(`view_channel`)은 없고 표시 권한(`show_channel`)만 있어 목록에만 보이는 채널. 내용·참가자·안 읽음은
     /// 비어 있습니다.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1623,6 +1626,7 @@ mod tests {
             volatile_full: false,
             has_new: false,
             history_syncing: false,
+            history_later: false,
             locked: false,
         };
         let mut v = serde_json::to_value(&c).unwrap();

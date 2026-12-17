@@ -1383,6 +1383,7 @@ export class MockBackend {
     if (!stash) return;
     this.later.delete(`${space}/${channel}`);
     const ch = this.channelOf(sp, channel);
+    ch.history_later = false;
     ch.history_syncing = true;
     this.emit({ type: 'space.updated', space });
     const tick = () => {
@@ -3138,6 +3139,7 @@ export class MockBackend {
           const list = crew.messages.get(c.channel);
           if (c.settings.kind !== 'text' || !list || list.length <= 8) continue;
           this.later.set(`${crew.view.space}/${c.channel}`, list.splice(0, list.length - 6));
+          c.history_later = true;
         }
         this.simulateJoinSync(crew.view.space);
         return { space: crew.view.space, status: 'pending' };

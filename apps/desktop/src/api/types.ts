@@ -410,6 +410,8 @@ export interface ChannelView {
   has_new?: boolean;
   /** 새로 볼 수 있게 된 채널에 들어가 미뤄 둔 지난 기록을 받는 중. 거짓이면 생략. */
   history_syncing?: boolean;
+  /** 지난 기록을 미뤄 두고 아직 받기 시작하지 않은 채널(들어가면 받음). 비어 보여도 글이 없는 것이 아닙니다. 거짓이면 생략. */
+  history_later?: boolean;
   /** 열람 권한(`view_channel`)은 없고 표시 권한(`show_channel`)만 있어 목록에만 보이는 채널(내용·참가자·안 읽음 없음). 거짓이면 생략. */
   locked?: boolean;
 }

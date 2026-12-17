@@ -833,15 +833,35 @@ async fn newcomer_from_checkpoint_asks_members_for_buried_profiles_and_badges() 
     )
     .await;
 
+    // 주인 C를 끕니다. 켜 두면 새 멤버가 체크포인트 머리를 견주려고 이어진 멤버와 인증하다(`checkpoint::confirm`)
+    // C와도 이어져, 멤버에게 물어 받았는지 가릴 수 없습니다.
+    c.shutdown().await;
     let d = newcomer(&cl, &a, &b, space).await;
     eventually("새 멤버가 묻힌 프로필·뱃지를 봄", || {
         sees_card(&d, who, shown)
     })
     .await;
-    assert!(
-        !testkit::is_authed(&d.node, c.peer()),
-        "C와 직접 이어지지 않고 멤버에게 물어 받음"
-    );
+
+    // 막 들어온 때는 멤버가 새 멤버의 `Auth` 답을 아직 처리하지 못해 '인증 전'으로 거절할 수 있습니다. 그 멤버를 다
+    // 물은 것으로 치면 다시 묻지 않아 받아 올 곳이 없어지므로, 다음 받아 오기에서 다시 묻습니다.
+    eventually("A·B와 D가 서로 인증함", || async {
+        [&a, &b]
+            .iter()
+            .all(|n| testkit::is_authed(&n.node, d.peer()) && testkit::is_authed(&d.node, n.peer()))
+            .then_some(())
+    })
+    .await;
+    let at_a = testkit::forget_auth(&a.node, d.peer()).expect("A가 D를 인증함");
+    let at_b = testkit::forget_auth(&b.node, d.peer()).expect("B가 D를 인증함");
+    testkit::cards_forget(&d.node, space, who);
+    testkit::cards_pull(&d.node, space).await;
+    testkit::restore_auth(&a.node, d.peer(), at_a);
+    testkit::restore_auth(&b.node, d.peer(), at_b);
+    eventually("거절했던 멤버에게 다시 물어 받음", || async {
+        testkit::cards_pull(&d.node, space).await;
+        sees_card(&d, who, shown).await
+    })
+    .await;
 }
 
 /// 후원 표시는 대신 전할 수 없어, 경계 아래로 묻힌 표시를 주인의 기기가 새 멤버를 보고 다시 냅니다.

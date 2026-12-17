@@ -347,6 +347,76 @@ async fn missed_root_is_asked_again_on_catch_up() {
     assert!(testkit::has_root(&d.node, &root));
 }
 
+/// 지난 글을 받았어도 채널 뿌리를 아직 받지 못해 열지 못한 동안은 받는 중 표시(`history_syncing`)가 켜져 있고, 글이 열린
+/// 뒤에야 꺼집니다. 예전에는 받자마자 꺼서, 뿌리 답이 오기까지 화면이 잠깐 글 없는 채널로 보였습니다. 받을 지난 글이
+/// 없는 채널은 기다리지 않고 바로 꺼집니다.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn history_syncing_stays_on_until_waiting_roots_open() {
+    let cl = Cluster::new();
+    let a = cl.node("a").await;
+    let c = cl.node("c").await;
+    let d = cl.node("d").await;
+    let space = create_crew(&a, "받는 중 크루").await;
+    let open = public_channel(&a, space, "공개 기록").await;
+    let empty = public_channel(&a, space, "빈 채널").await;
+    join(&a, &c, space).await;
+    let old = send_when_ready(&a, space, open, "회전 전 공개 기록").await;
+    let before = wait_same_crew_key(&[&a, &c], space).await;
+    kick(&a, space, c.user()).await;
+    wait_removed_from_crew(&[&a], space, dev(&c)).await;
+    wait_crew_kind(&a, space, before, "rotate").await;
+
+    // D의 뿌리 묻기를 막아 답이 늦게 오는 것처럼 만듭니다.
+    testkit::hold_root_relay(&d.node, true);
+    join(&a, &d, space).await;
+    let syncing = |ch: ChannelId| {
+        let d = &d;
+        async move {
+            d.ok::<m::ChannelList>(SpaceParams { space })
+                .await
+                .iter()
+                .any(|v| v.channel == ch && (v.history_syncing || v.history_later))
+        }
+    };
+    eventually("D가 회전 전 글을 받아 뿌리를 기다림", || async {
+        d.messages(space, open).await;
+        (testkit::get_event(&d.node, &old).ok().flatten().is_some()
+            && testkit::waiting_count(&d.node, &space) > 0)
+            .then_some(())
+    })
+    .await;
+    assert!(
+        syncing(open).await,
+        "지난 글을 아직 열지 못했는데 받는 중 표시가 꺼짐"
+    );
+
+    testkit::hold_root_relay(&d.node, false);
+    testkit::spawn_catch_up(&d.node, space, a.peer());
+    eventually("받는 중 표시가 꺼짐", || async {
+        (!syncing(open).await).then_some(())
+    })
+    .await;
+    assert!(
+        d.messages(space, open)
+            .await
+            .iter()
+            .any(|m| m.text == "회전 전 공개 기록"),
+        "받는 중 표시가 꺼졌는데 지난 글이 아직 보이지 않음"
+    );
+
+    // 글이 없는 채널은 들어가면 곧 표시가 꺼져, 화면이 글 없는 채널로 보입니다.
+    assert!(d.messages(space, empty).await.is_empty());
+    let started = Instant::now();
+    eventually("빈 채널의 받는 중 표시가 꺼짐", || async {
+        (!syncing(empty).await).then_some(())
+    })
+    .await;
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "빈 채널이 뿌리를 기다림"
+    );
+}
+
 // ───────────── 2. 추방 뒤 기록 키 ─────────────
 
 /// 추방된 C는 추방 뒤의 메시지·상태를 받아도 기록 키를 파생하지 못하고(그룹 키가 추방 전 순번에 머묾), 남은 멤버에게

@@ -1989,6 +1989,7 @@ mod tests {
                         volatile_full: false,
                         has_new: false,
                         history_syncing: false,
+                        history_later: false,
                         locked: false,
                     };
                     to_v(vec![

@@ -176,6 +176,50 @@ describe('포럼 글 목록', () => {
     expect(calls(call, 'forum.list_posts')).toHaveLength(2);
   });
 
+  it('지난 기록을 아직 받지 않았거나 받는 중이면 빈 목록 대신 불러오는 중을 보인다', async () => {
+    const { space, channel } = setup(() => []);
+    for (const extra of [{ history_later: true }, { history_syncing: true }]) {
+      const { el } = await render(<ForumView space={space} channel={{ ...channel, ...extra }} />);
+      await vi.waitFor(() => expect(el.textContent).toContain('채널 내용을 불러오는 중입니다.'));
+      expect(el.textContent).not.toContain('아직 글이 없습니다');
+      await cleanup();
+    }
+    // 가입한 크루의 첫 따라잡기가 도는 동안에도 같습니다.
+    useStore.setState({ spaces: [{ space: 'S', first_sync: { step: 'history', done: 0, total: 1 } }] as never });
+    const { el } = await render(<ForumView space={space} channel={channel} />);
+    await vi.waitFor(() => expect(el.textContent).toContain('채널 내용을 불러오는 중입니다.'));
+    await act(async () => useStore.setState({ spaces: [] }));
+    await vi.waitFor(() => expect(el.textContent).toContain('아직 글이 없습니다'));
+  });
+
+  it('받기가 끝나도 그 뒤 다시 읽은 목록이 오기 전에는 글 없음을 보이지 않고, 정말 비었을 때만 보인다', async () => {
+    for (const final of [[post()], []]) {
+      let answer: ForumPostView[] | Promise<ForumPostView[]> = [];
+      const { channel } = setup(() => answer as ForumPostView[], { channel: makeChannel({ history_syncing: true }) });
+      const Live = () => {
+        const v = useStore((s) => s.views.S);
+        return <ForumView space={v} channel={v.channels[0]} />;
+      };
+      const { el } = await render(<Live />);
+      await vi.waitFor(() => expect(el.textContent).toContain('채널 내용을 불러오는 중입니다.'));
+      // 받기가 끝났지만 다시 읽는 목록은 아직 오지 않았습니다.
+      let open!: (p: ForumPostView[]) => void;
+      answer = new Promise((r) => (open = r));
+      await act(async () => useStore.setState({ views: { S: { ...useStore.getState().views.S, channels: [{ ...channel, history_syncing: false }] } } }));
+      expect(el.textContent).toContain('채널 내용을 불러오는 중입니다.');
+      expect(el.textContent).not.toContain('아직 글이 없습니다');
+      await act(async () => open(final));
+      if (final.length) {
+        await vi.waitFor(() => expect(el.querySelector('.post-title-text')?.textContent).toBe('첫 글 제목'));
+        expect(el.textContent).not.toContain('아직 글이 없습니다');
+      } else {
+        await vi.waitFor(() => expect(el.textContent).toContain('아직 글이 없습니다'));
+        expect(el.textContent).not.toContain('채널 내용을 불러오는 중입니다.');
+      }
+      await cleanup();
+    }
+  });
+
   it("익명 글의 글쓴이는 '익명'으로 보인다", async () => {
     const { space, channel } = setup(() => [post({ author: ANONYMOUS_USER, anonymous: true })]);
     const { el } = await render(<ForumView space={space} channel={channel} />);

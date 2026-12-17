@@ -891,6 +891,11 @@ fn tor_error_kind(e: &crate::tor::TorTransportError) -> &'static str {
                 K::ForbiddenStreamTarget => "Tor로 연결할 수 없는 대상(로컬·사설 주소 등)",
                 K::RemoteNetworkTimeout | K::TorNetworkTimeout => "Tor 연결 시간 초과",
                 K::BootstrapRequired | K::TorAccessFailed => "Tor 망에 접속하지 못함",
+                // 띄운 기기가 없는 주소와, 설명서는 있는데 닿지 않는 주소(꺼진 기기의 옛 설명서 등)를 가립니다.
+                K::OnionServiceNotFound => "onion 설명서가 없음",
+                K::OnionServiceNotRunning | K::OnionServiceConnectionFailed => {
+                    "onion 서비스에 닿지 못함"
+                }
                 _ => "Tor 스트림을 열지 못함",
             }
         }
