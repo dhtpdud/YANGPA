@@ -834,13 +834,14 @@ textarea.input {
   fill: none;
   stroke-width: 3px;
 }
-/* 바닥 고리는 레일 배경과 다른 색이어야 0%일 때도 보입니다. */
+/* 바닥 고리는 0%일 때도 로딩바로 읽혀야 합니다. 흐리게 하면 옆 버튼 바탕과 같은 톤이 되어 보이지 않습니다(레일 배경과 3:1 이상). */
 .rail-ring .track {
   stroke: var(--text-muted);
-  stroke-opacity: 0.45;
 }
+/* 찬 부분은 바닥 고리보다 굵게: 밝은 테마에서는 강조색과 바닥 고리의 밝기가 비슷해 색만으로는 구분이 약합니다. */
 .rail-ring .bar {
   stroke: var(--accent);
+  stroke-width: 4px;
   stroke-linecap: round;
   transition: stroke-dashoffset 0.4s;
 }

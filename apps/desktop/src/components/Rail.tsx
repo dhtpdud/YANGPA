@@ -67,7 +67,8 @@ function SyncRing({ pct, label }: { pct: number; label: string }) {
   return (
     <svg className="rail-ring" viewBox="0 0 56 56" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label={label}>
       <circle className="track" cx="28" cy="28" r={r} />
-      <circle className="bar" cx="28" cy="28" r={r} strokeDasharray={len} strokeDashoffset={len * (1 - pct / 100)} />
+      {/* 0%에서도 찬 부분이 보이게 맨 위에 짧은 시작 조각을 둡니다(값은 aria-valuenow 그대로). */}
+      <circle className="bar" cx="28" cy="28" r={r} strokeDasharray={len} strokeDashoffset={len * (1 - Math.max(pct, 3) / 100)} />
     </svg>
   );
 }

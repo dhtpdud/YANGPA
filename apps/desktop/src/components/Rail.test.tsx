@@ -67,6 +67,16 @@ describe('크루 첫 동기화', () => {
     expect(selectSpace).toHaveBeenCalledWith('c1');
   });
 
+  it('0%에서도 고리에 찬 부분이 보인다', async () => {
+    useStore.setState({ spaces: [crew({ first_sync: { step: 'history', done: 0, total: 1 } })] });
+    const { el } = await render(<Rail />);
+    const ring = el.querySelector('.rail-ring')!;
+    expect(ring.getAttribute('aria-valuenow')).toBe('0');
+    expect(ring.querySelector('.track')).not.toBeNull();
+    const bar = ring.querySelector('.bar')!;
+    expect(Number(bar.getAttribute('stroke-dashoffset'))).toBeLessThan(Number(bar.getAttribute('stroke-dasharray')));
+  });
+
   it('스토어도 확정 전 크루로는 들어가지 않는다(알림·검색 등 다른 길)', async () => {
     const ensureSpace = vi.fn(async () => undefined);
     useStore.setState({ spaces: [crew({ joining: true })], ensureSpace });
